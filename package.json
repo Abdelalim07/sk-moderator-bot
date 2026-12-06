@@ -1,0 +1,14 @@
+{
+  "name": "sk-moderator-cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check discord-bot/bot-core.mjs && node --check discord-bot/storage.mjs && node --check discord-bot/tracker.mjs && node --check discord-bot/dashboard-auth.mjs && node --check public/app.js",
+    "test:failover": "node failover/test-failover.mjs"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1"
+  }
+}
