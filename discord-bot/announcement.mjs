@@ -29,6 +29,6 @@ export function mentionIdsFromText(content) {
 }
 
 export function mentionableToken(mentionable) {
-  if (!mentionable || !/^\\d{17,20}$/u.test(String(mentionable.id || ''))) return '';
+  if (!mentionable || !/^\d{17,20}$/u.test(String(mentionable.id || ''))) return '';
   return mentionable.user ? '<@' + mentionable.id + '>' : '<@&' + mentionable.id + '>';
 }
