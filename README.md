@@ -1,28 +1,23 @@
-# SK Moderator Bot
+# SK Moderator
 
-A single-host Discord moderation bot and dashboard for the SK server.
+A premium single-host Discord moderation bot and operations dashboard for Shadow Kings.
 
-## Features
+## Core capabilities
 
-- Discord moderation commands with embed responses.
-- Online presence configured as `SK • !help`.
-- Ban, unban, kick, mute, unmute, warn, warnings, remove-warning, clear, lock, unlock, slowmode, nickname, role add/remove, and voice move commands.
-- English and Arabic aliases where configured.
-- Per-command moderator-role and channel rules shared by Prefix and Slash execution.
-- Strict target-role hierarchy checks, explicit Discord API error messages, and DM delivery status in action logs.
-- OAuth dashboard state is scoped to servers the signed-in user can manage; STATUS_TOKEN is read-only.
-- Validated dashboard config updates and atomic local JSON state writes.
-- Native Node test suite: `npm test`.
-- Automatic command-trigger deletion and optional punishment DMs.
-- Configurable audit-log channels, avatar snapshots, SK-serverlist tracking, player trackers, and new-game alerts.
-- Local dashboard with token-protected APIs and optional Discord OAuth2 login.
-- Local JSON persistence through `BOT_DATA_DIR`.
-- Guild Slash Commands registered automatically when the bot becomes ready.
-- Branded SK embeds using deep black for normal responses and crimson red for errors and punishment actions.
-- Server prefix control and new-game detection controls through both Prefix and Slash Commands.
-- Per-command aliases can be added or removed with `/alias` or the matching Prefix command.
+- Discord.js v14 moderation commands with shared Prefix and Slash execution.
+- DND presence with the activity text "Dev by Abdelalim".
+- Moderator-role policy and a separate Administrator Roles policy for announcements.
+- Interactive Help Command Center with six category views.
+- Prefix-free custom aliases, for example adding `Cls` to `clear` allows `Cls 20`.
+- Player tracking with selectable Channel, DM, or Both notifications.
+- Retry-aware tracker delivery with per-destination delivery state and join-session deduplication.
+- SK Serverlist room metadata, direct room links where available, and honest observed-duration fallback.
+- Administrator-only `announce` / `broadcast` with opt-in mass mentions.
+- Configurable audit-log channels, warnings, avatar snapshots, and new-game alerts.
+- OAuth dashboard state scoped to servers the signed-in user can manage; STATUS_TOKEN is read-only.
+- Atomic local JSON persistence through `BOT_DATA_DIR`.
 
-This build intentionally runs as one normal host. Redis, Upstash, active/standby failover, and shared lease coordination are not used.
+This project intentionally remains a **single-host deployment**. Redis, Upstash, and distributed failover are not used.
 
 ## Requirements
 
@@ -35,56 +30,83 @@ This build intentionally runs as one normal host. Redis, Upstash, active/standby
 ```powershell
 npm ci
 npm run check
+npm test
 $env:DISCORD_TOKEN = "your-discord-bot-token"
 $env:BOT_DATA_DIR = "$PWD\data"
 node server.mjs
 ```
 
-If you use an untracked `.env` file, start with Node's env-file option:
+The dashboard listens on `http://localhost:3000` by default.
 
-```powershell
-node --env-file=".env" server.mjs
-```
+## Commands
 
-The dashboard listens on `http://localhost:3000` by default. Keep the terminal open while the bot is running.
+### Moderation
 
-## Slash Commands
+`/ban`, `/unban`, `/kick`, `/mute`, `/unmute`, `/warn`, `/warnings`, `/removewarn`.
 
-When the bot connects, it registers these commands directly in every guild it can see, so they normally appear immediately in Discord:
+### Members and channels
 
-```text
-/help /ban /unban /kick /mute /unmute /warn /warnings /removewarn
-/clear /lock /unlock /slowmode /nick /role /move /track /tracklist
-/newgamedetect /prefix
-/alias
-```
+`/clear`, `/lock`, `/unlock`, `/slowmode`, `/nick`, `/role`, `/move`.
 
-Guild registration is used instead of global registration so updates are available without waiting for Discord's global command propagation. The bot needs the `applications.commands` scope in its invite in addition to the `bot` scope. Existing moderation-role, channel, and enabled/disabled command rules also apply to Slash Commands.
+### SK tracking
+
+`/track`, `/tracklist`, `/newgamedetect`.
 
 Prefix examples:
 
 ```text
-!prefix ?
-?help
-?newgamedetect on
-?alias ban حظر-جديد add
-?alias ban حظر-جديد remove
+!track "PlayerName" forever dm
+!track "PlayerName" 3 channel #game-alerts
+!track "PlayerName" forever both #game-alerts
+!tracklist
 ```
 
-The same action is available as:
+For backwards compatibility, omitting the destination keeps the previous dual-delivery behavior and uses the current channel for channel notifications. Tracker DMs are sent to the person who created the tracker. Finite notification counts are consumed only after every selected destination succeeds.
+
+Room start timestamps are used only when present in the serverlist response. Otherwise, the embed reports "Observed by SK for" based on the bot's first persisted observation of that room; this is not represented as the real game duration.
+
+### Aliases
 
 ```text
-/alias command:ban alias:حظر-جديد action:Add
-/alias command:ban alias:حظر-جديد action:Remove
+!alias clear Cls add
+Cls 20
+!alias clear Cls remove
 ```
 
-`/help` and `!help` now use a structured command-center embed with separate sections for moderation, channel/member tools, SK tools, and server settings.
+Only explicitly registered custom aliases trigger commands without a prefix. They are case-insensitive and cannot shadow built-in commands or another custom alias.
+
+### Administrator announcements
+
+Use `/announce` or:
+
+```text
+!announce channel #announcements Your message here
+!announce dm @user Your private message
+!announce channel #announcements Maintenance starts in 10 minutes --mass
+```
+
+Only the server owner, members with native Administrator permission, or members with a role configured in **Administrator Roles** can use this command. Moderator permissions do not grant announcement access. User and role mentions are allowlisted; `@here` and `@everyone` require the explicit `--mass` flag (or the Slash Command opt-in).
+
+### Help
+
+`/help` and `!help` open a six-category interactive command menu. Only the user who opened the menu can change its category.
+
+## Dashboard configuration
+
+The Moderation Rules panel supports:
+
+- Moderator Roles.
+- Administrator Roles.
+- Command enabled/disabled state.
+- Per-command allowed/ignored roles and channels.
+- Per-command custom aliases.
+- Logging channels and new-game alert configuration.
+
+Role IDs must be comma-separated. The config API validates and saves `adminRoles` separately from `modRoles`.
 
 ## Environment variables
 
-Copy `.env.example` to the deployment environment. Never commit `.env` or real secrets.
-
-Required for Discord:
+Required:
 
 ```env
 DISCORD_TOKEN=your-discord-bot-token
@@ -101,7 +123,7 @@ SK_SERVERLIST_URL=https://sk-serverlist.pages.dev/
 SK_POLL_MS=12000
 ```
 
-OAuth2 dashboard login is optional:
+Optional OAuth2 dashboard login:
 
 ```env
 DISCORD_CLIENT_ID=your-client-id
@@ -109,9 +131,11 @@ DISCORD_CLIENT_SECRET=your-client-secret
 DISCORD_REDIRECT_URI=https://your-domain.example/auth/discord/callback
 ```
 
-## Discord configuration
+Never commit `.env`, runtime data, Discord tokens, or OAuth secrets.
 
-Enable the required gateway intents in the Developer Portal:
+## Discord application requirements
+
+Enable these Gateway Intents:
 
 - Guilds
 - Guild Members
@@ -119,45 +143,22 @@ Enable the required gateway intents in the Developer Portal:
 - Message Content
 - Guild Presences
 
-Invite the bot with only the permissions needed for the configured commands, including View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Manage Channels, Manage Roles, Kick Members, Ban Members, Moderate Members, Move Members, and View Audit Log. Put the bot role above members it must moderate.
+The bot needs the permissions appropriate to enabled commands, including View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Manage Channels, Manage Roles, Kick Members, Ban Members, Moderate Members, Move Members, and View Audit Log. The bot role must be above members it moderates.
 
-## Health and dashboard endpoints
-
-```text
-GET /health
-GET /api/state
-GET /api/guilds
-PATCH /api/guilds/:id/config
-```
-
-`/health` confirms that the HTTP process is running and reports the Discord bot status. The bot should report `ready` after a successful Gateway login.
-
-Protected dashboard writes require `DASHBOARD_TOKEN` or a valid Discord OAuth2 session.
-
-## Docker
+## Checks
 
 ```bash
-docker build -t sk-moderator .
-docker run -d --name sk-moderator --restart unless-stopped \
-  -p 3000:3000 \
-  -e PORT=3000 \
-  -e DISCORD_TOKEN="your-discord-bot-token" \
-  -e DASHBOARD_TOKEN="your-dashboard-token" \
-  -e STATUS_TOKEN="your-status-token" \
-  -e BOT_DATA_DIR=/app/data \
-  -v sk-moderator-data:/app/data \
-  sk-moderator
+npm ci
+npm run check
+npm test
 ```
 
-Use a persistent volume for `BOT_DATA_DIR` so warnings, settings, snapshots, and tracker state survive restarts.
+The test suite uses local mocks and does not require a real Discord token.
 
-## Production checklist
+## Production notes
 
-- Keep the Discord token and OAuth secrets in the host secret manager.
-- Use HTTPS before enabling OAuth2.
-- Configure automatic restart such as Docker `--restart unless-stopped` or the host's restart policy.
+- Store secrets in the host's secret manager.
 - Use persistent storage for `BOT_DATA_DIR`.
 - Verify `/health` after deployment.
-- Test moderation commands in a private test channel.
-- Confirm bot permissions and role hierarchy.
-- Keep the GitHub repository private and never commit `.env`, runtime data, or `node_modules`.
+- Confirm command permissions and role hierarchy in a private test channel.
+- GitHub Actions success confirms CI only; production readiness requires a separate live health check.
