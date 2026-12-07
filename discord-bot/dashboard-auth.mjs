@@ -3,7 +3,19 @@ const sessions = new Map();
 const oauthStates = new Map();
 const config = { clientId: process.env.DISCORD_CLIENT_ID || '', clientSecret: process.env.DISCORD_CLIENT_SECRET || '', redirectUri: process.env.DISCORD_REDIRECT_URI || '' };
 export const oauthEnabled = Boolean(config.clientId && config.clientSecret && config.redirectUri);
-export function bearerOrSession(request) { const expected = process.env.DASHBOARD_TOKEN || process.env.STATUS_TOKEN; if (expected && request.headers.authorization === `Bearer ${expected}`) return { type: 'token' }; const cookie = (request.headers.cookie || '').split(';').map(value => value.trim()).find(value => value.startsWith('sk_session='))?.slice(11); return cookie && sessions.has(cookie) ? { type: 'oauth', ...sessions.get(cookie) } : null; }
+export function bearerOrSession(request) {
+  const authorization = request.headers.authorization || '';
+  if (process.env.DASHBOARD_TOKEN && authorization === `Bearer ${process.env.DASHBOARD_TOKEN}`) return { type: 'token' };
+  if (process.env.STATUS_TOKEN && authorization === `Bearer ${process.env.STATUS_TOKEN}`) return { type: 'status-token' };
+  const cookie = (request.headers.cookie || '').split(';').map(value => value.trim()).find(value => value.startsWith('sk_session='))?.slice(11);
+  if (!cookie || !sessions.has(cookie)) return null;
+  const session = sessions.get(cookie);
+  if (Date.now() - session.createdAt > 24 * 60 * 60 * 1000) {
+    sessions.delete(cookie);
+    return null;
+  }
+  return { type: 'oauth', ...session };
+}
 export function oauthStart() { const state = randomUUID(); oauthStates.set(state, { createdAt: Date.now() }); const query = new URLSearchParams({ client_id: config.clientId, redirect_uri: config.redirectUri, response_type: 'code', scope: 'identify guilds', state }); return { state, url: `https://discord.com/oauth2/authorize?${query}` }; }
 export async function oauthCallback(code, state) {
   const saved = oauthStates.get(state); oauthStates.delete(state);

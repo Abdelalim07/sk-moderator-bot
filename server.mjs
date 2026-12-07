@@ -60,9 +60,14 @@ function send(response, status, body, type = "application/json", extra = {}) {
   response.end(typeof body === "string" ? body : JSON.stringify(body));
 }
 
-async function jsonBody(request) {
+async function jsonBody(request, maxBytes = 1_048_576) {
   const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > maxBytes) throw Object.assign(new Error("Request body too large"), { statusCode: 413 });
+    chunks.push(chunk);
+  }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); }
   catch { return null; }
 }
@@ -77,8 +82,88 @@ function cookie(request, name) {
 
 function auth(request, write = false) {
   const identity = bearerOrSession(request);
-  if (identity) return identity;
-  return !write && !process.env.DASHBOARD_TOKEN && !oauthEnabled ? { type: "preview" } : null;
+  if (identity && !(write && identity.type === "status-token")) return identity;
+  return !write && !process.env.DASHBOARD_TOKEN && !process.env.STATUS_TOKEN && !oauthEnabled ? { type: "preview" } : null;
+}
+
+function visibleState(identity) {
+  const snapshot = getState();
+  if (identity?.type !== "oauth") return snapshot;
+  const guilds = Object.fromEntries(Object.entries(snapshot.guilds || {}).filter(([id]) => canManageGuild(identity, id)));
+  const ids = new Set(Object.keys(guilds));
+  return {
+    ...snapshot,
+    guilds,
+    trackers: (snapshot.trackers || []).filter(item => ids.has(item.guildId)),
+    logs: (snapshot.logs || []).filter(item => !item.guildId || ids.has(item.guildId)),
+  };
+}
+
+function asObject(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+function cleanString(value, field, max = 100) {
+  if (typeof value !== "string" || value.length > max) throw Object.assign(new Error(`Invalid ${field}`), { statusCode: 400 });
+  return value.trim();
+}
+function cleanList(value, field, maxItems = 100, maxLength = 100) {
+  if (!Array.isArray(value) || value.length > maxItems) throw Object.assign(new Error(`Invalid ${field}`), { statusCode: 400 });
+  return [...new Set(value.map(item => cleanString(String(item), field, maxLength)).filter(Boolean))];
+}
+function sanitizeConfigPatch(patch) {
+  if (!asObject(patch)) throw Object.assign(new Error("Configuration must be an object"), { statusCode: 400 });
+  const clean = {};
+  if (patch.prefix !== undefined) {
+    clean.prefix = cleanString(patch.prefix, "prefix", 3);
+    if (!clean.prefix || /\s/u.test(clean.prefix)) throw Object.assign(new Error("Prefix must be 1–3 non-space characters"), { statusCode: 400 });
+  }
+  if (patch.dmPunishments !== undefined) {
+    if (typeof patch.dmPunishments !== "boolean") throw Object.assign(new Error("dmPunishments must be boolean"), { statusCode: 400 });
+    clean.dmPunishments = patch.dmPunishments;
+  }
+  if (patch.modRoles !== undefined) clean.modRoles = cleanList(patch.modRoles, "modRoles");
+  if (patch.logChannels !== undefined) {
+    if (!asObject(patch.logChannels)) throw Object.assign(new Error("logChannels must be an object"), { statusCode: 400 });
+    clean.logChannels = {};
+    for (const key of ["all", "avatars", "members", "messages"]) if (patch.logChannels[key] !== undefined) clean.logChannels[key] = cleanString(patch.logChannels[key], `logChannels.${key}`);
+  }
+  if (patch.aliases !== undefined) {
+    if (!asObject(patch.aliases)) throw Object.assign(new Error("aliases must be an object"), { statusCode: 400 });
+    clean.aliases = {};
+    for (const [name, values] of Object.entries(patch.aliases)) {
+      if (!/^[a-z0-9_-]{1,32}$/iu.test(name)) throw Object.assign(new Error("Invalid alias command"), { statusCode: 400 });
+      clean.aliases[name] = cleanList(values, `aliases.${name}`, 25, 32);
+    }
+  }
+  if (patch.commands !== undefined) {
+    if (!asObject(patch.commands)) throw Object.assign(new Error("commands must be an object"), { statusCode: 400 });
+    clean.commands = {};
+    for (const [name, rule] of Object.entries(patch.commands)) {
+      if (!/^[a-z0-9_-]{1,32}$/iu.test(name) || !asObject(rule)) throw Object.assign(new Error("Invalid command rule"), { statusCode: 400 });
+      const next = {};
+      for (const key of ["enabled", "autoDelete", "dm"]) if (rule[key] !== undefined) {
+        if (typeof rule[key] !== "boolean") throw Object.assign(new Error(`commands.${name}.${key} must be boolean`), { statusCode: 400 });
+        next[key] = rule[key];
+      }
+      for (const key of ["allowedRoles", "ignoredRoles", "allowedChannels", "ignoredChannels"]) if (rule[key] !== undefined) next[key] = cleanList(rule[key], `commands.${name}.${key}`);
+      clean.commands[name] = next;
+    }
+  }
+  if (patch.newGameDetect !== undefined) {
+    if (!asObject(patch.newGameDetect)) throw Object.assign(new Error("newGameDetect must be an object"), { statusCode: 400 });
+    const next = {};
+    if (patch.newGameDetect.enabled !== undefined) {
+      if (typeof patch.newGameDetect.enabled !== "boolean") throw Object.assign(new Error("newGameDetect.enabled must be boolean"), { statusCode: 400 });
+      next.enabled = patch.newGameDetect.enabled;
+    }
+    if (patch.newGameDetect.channelId !== undefined) next.channelId = cleanString(patch.newGameDetect.channelId, "newGameDetect.channelId");
+    if (patch.newGameDetect.mention !== undefined) {
+      next.mention = cleanString(patch.newGameDetect.mention, "newGameDetect.mention", 32);
+      if (!["", "@here", "@everyone"].includes(next.mention)) throw Object.assign(new Error("Mention must be blank, @here, or @everyone"), { statusCode: 400 });
+    }
+    clean.newGameDetect = next;
+  }
+  return clean;
 }
 
 const guildMatch = pathname => /^\/api\/guilds\/([^/]+)\/config$/u.exec(pathname);
@@ -103,7 +188,7 @@ const server = createServer(async (request, response) => {
       const oauth = oauthStart();
       return response.writeHead(302, {
         location: oauth.url,
-        "set-cookie": `sk_oauth_state=${oauth.state}; HttpOnly; SameSite=None; Secure; Path=/; Max-Age=600`,
+        "set-cookie": `sk_oauth_state=${oauth.state}; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=600`,
       }).end();
     }
 
@@ -112,7 +197,7 @@ const server = createServer(async (request, response) => {
         const result = await oauthCallback(url.searchParams.get("code"), url.searchParams.get("state") || cookie(request, "sk_oauth_state"));
         return response.writeHead(302, {
           location: "/",
-          "set-cookie": `sk_session=${result.sessionId}; HttpOnly; SameSite=None; Secure; Path=/; Max-Age=86400`,
+          "set-cookie": `sk_session=${result.sessionId}; HttpOnly; SameSite=Lax; Secure; Path=/; Max-Age=86400`,
         }).end();
       } catch (error) {
         return send(response, 502, { error: error.message });
@@ -127,7 +212,7 @@ const server = createServer(async (request, response) => {
       if (url.pathname === "/api/state" && request.method === "GET") {
         await refreshState();
         return send(response, 200, {
-          ...getState(),
+          ...visibleState(identity),
           bot: state.bot,
           oauthEnabled,
         });
@@ -135,18 +220,25 @@ const server = createServer(async (request, response) => {
 
       if (url.pathname === "/api/guilds" && request.method === "GET") {
         await refreshState();
-        return send(response, 200, Object.values(getState().guilds));
+        return send(response, 200, Object.values(visibleState(identity).guilds));
       }
 
       const match = guildMatch(url.pathname);
       if (match && request.method === "PATCH") {
         if (!canManageGuild(identity, match[1])) return send(response, 403, { error: "guild_moderator_required" });
         await refreshState();
-        const patch = await jsonBody(request) || {};
+        const body = await jsonBody(request);
+        if (!body) return send(response, 400, { error: "invalid_json" });
+        const patch = sanitizeConfigPatch(body);
         const config = guildConfig(match[1]);
-        for (const key of ["prefix", "modRoles", "logChannels", "aliases", "commands", "dmPunishments", "newGameDetect"]) {
-          if (patch[key] !== undefined) config[key] = patch[key];
+        for (const key of ["prefix", "modRoles", "dmPunishments"]) if (patch[key] !== undefined) config[key] = patch[key];
+        if (patch.logChannels) config.logChannels = { ...(config.logChannels || {}), ...patch.logChannels };
+        if (patch.aliases) config.aliases = { ...(config.aliases || {}), ...patch.aliases };
+        if (patch.commands) {
+          config.commands ||= {};
+          for (const [name, rule] of Object.entries(patch.commands)) config.commands[name] = { ...(config.commands[name] || {}), ...rule };
         }
+        if (patch.newGameDetect) config.newGameDetect = { ...(config.newGameDetect || {}), ...patch.newGameDetect };
         await persist();
         return send(response, 200, config);
       }
@@ -162,8 +254,10 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/manus-routes.json") return await staticFile("manus-routes.json", "application/json", response);
     return send(response, 404, "Not found", "text/plain");
   } catch (error) {
-    // Avoid returning provider responses or environment values that may contain secrets.
-    return send(response, 503, { error: "service_unavailable", message: error?.message || "The request could not be completed." });
+    console.error("[SK Server] Request failed:", error);
+    return send(response, error?.statusCode || 503, {
+      error: error?.statusCode === 413 ? "request_too_large" : error?.statusCode === 400 ? "invalid_request" : "service_unavailable",
+    });
   }
 });
 

@@ -1,5 +1,6 @@
 import { EmbedBuilder } from 'discord.js';
 import { getState, persist, addLog } from './storage.mjs';
+import { sendSafeDM } from './policy.mjs';
 
 const endpoint = process.env.SK_SERVERLIST_URL || 'https://sk-serverlist.pages.dev/';
 const pollMs = Number(process.env.SK_POLL_MS || 12000);
@@ -29,49 +30,112 @@ async function fetchRooms() {
 function channelFor(guild, reference) { if (!reference) return null; const normalized = String(reference).replace(/^#/, ''); return guild.channels.cache.get(normalized) || guild.channels.cache.find(channel => channel.name === normalized); }
 async function announce(tracker, room, name) {
   const remaining = tracker.forever ? 'Forever' : `${Math.max(0, tracker.remaining - 1)} remaining`;
-  const text = `**${name}** joined ${room.mode} · ${room.region} · ${room.count} players\n${room.link}\nTracker: ${remaining}`;
+  const description = `**${name}** joined ${room.mode} · ${room.region} · ${room.count} players\n${room.link || 'Room link unavailable'}\nTracker: ${remaining}`;
+  const notice = { embeds: [new EmbedBuilder().setTitle('Tracked player detected').setDescription(description).setColor(0x23a55a).setTimestamp().setFooter({ text: 'SK Moderator • Shadow Kings' })] };
   const guild = runtime.client.guilds.cache.get(tracker.guildId);
   const channel = channelFor(guild, tracker.channelId);
-  if (channel?.isTextBased()) await channel.send({ embeds: [new EmbedBuilder().setTitle('Tracked player detected').setDescription(text).setColor(0x23a55a).setTimestamp().setFooter({ text: 'SK Moderator • Shadow Kings' })] }).catch(() => {});
+  let delivered = false;
+  if (channel?.isTextBased()) {
+    try { await channel.send(notice); delivered = true; }
+    catch (error) { console.error('[SK Tracker] Channel alert failed:', error); }
+  }
   const user = await runtime.client.users.fetch(tracker.requesterId).catch(() => null);
-  if (user) await user.send({ embeds: [new EmbedBuilder().setTitle('Tracked player detected').setDescription(text).setColor(0x23a55a).setTimestamp().setFooter({ text: 'SK Moderator • Shadow Kings' })] }).catch(() => {});
+  const dmEnabled = getState().guilds[tracker.guildId]?.commands?.track?.dm !== false;
+  if (user) {
+    const dm = await sendSafeDM(user, notice, { enabled: dmEnabled });
+    delivered ||= dm.sent;
+  }
+  return delivered;
 }
+
 async function announceNewGame(room) {
-  for (const config of Object.values(getState().guilds)) {
+  const state = getState();
+  state.newGameDelivered ||= {};
+  let delivered = true;
+  for (const config of Object.values(state.guilds)) {
     if (!config.newGameDetect?.enabled) continue;
     const guild = runtime.client.guilds.cache.get(config.id);
     const channel = channelFor(guild, config.newGameDetect.channelId);
-    if (!channel?.isTextBased()) continue;
+    if (!guild || !channel?.isTextBased()) {
+      delivered = false;
+      continue;
+    }
+    const sentGuilds = new Set(state.newGameDelivered[room.id] || []);
+    if (sentGuilds.has(config.id)) continue;
     const mention = config.newGameDetect.mention || '';
-    await channel.send({ content: mention, embeds: [new EmbedBuilder().setTitle('New SK game detected').setDescription(`**${room.mode}** · ${room.region} · **${room.count}** players\n${room.link || 'Room link unavailable'}`).setColor(0x8b93ff).setTimestamp().setFooter({ text: 'SK Moderator • Shadow Kings' })] }).catch(() => {});
+    try {
+      await channel.send({
+        content: mention,
+        allowedMentions: { parse: mention === '@here' || mention === '@everyone' ? ['everyone'] : [] },
+        embeds: [new EmbedBuilder()
+          .setTitle('New SK game detected')
+          .setDescription(`**${room.mode}** · ${room.region} · **${room.count}** players\n${room.link || 'Room link unavailable'}`)
+          .setColor(0x8b93ff)
+          .setTimestamp()
+          .setFooter({ text: 'SK Moderator • Shadow Kings' })],
+      });
+      sentGuilds.add(config.id);
+      state.newGameDelivered[room.id] = [...sentGuilds];
+    } catch (error) {
+      delivered = false;
+      console.error(`[SK Tracker] New-game alert failed in guild ${config.id}:`, error);
+    }
   }
+  return delivered;
 }
+
+let polling = false;
 async function poll() {
+  if (polling) return;
+  polling = true;
   try {
     const rooms = await fetchRooms();
     const state = getState();
     const roomIds = new Set(rooms.map(room => room.id));
     const newRooms = initialized ? rooms.filter(room => !previousRoomIds.has(room.id)) : [];
-    for (const room of newRooms) { addLog({ type: 'new-game', roomId: room.id, mode: room.mode, region: room.region }); await announceNewGame(room); }
+    state.pendingNewGames ||= [];
+    for (const room of newRooms) {
+      addLog({ type: 'new-game', roomId: room.id, mode: room.mode, region: room.region });
+      if (!state.pendingNewGames.some(item => item.id === room.id)) state.pendingNewGames.push(room);
+    }
+    for (const room of [...state.pendingNewGames]) {
+      if (await announceNewGame(room)) {
+        state.pendingNewGames = state.pendingNewGames.filter(item => item.id !== room.id);
+      }
+    }
     const present = new Set();
-    for (const tracker of [...state.trackers]) for (const room of rooms) {
-      const name = room.players.find(player => normalize(player) === normalize(tracker.playerName));
+    for (const trackerItem of [...state.trackers]) for (const room of rooms) {
+      const name = room.players.find(player => normalize(player) === normalize(trackerItem.playerName));
       if (!name) continue;
-      const dedup = `${room.id}:${normalize(name)}`;
+      const dedup = `${trackerItem.id}:${room.id}:${normalize(name)}`;
       present.add(dedup);
       state.seen ??= [];
       if (state.seen.includes(dedup)) continue;
+      const delivered = await announce(trackerItem, room, name);
+      if (!delivered) continue;
       state.seen.push(dedup);
-      await announce(tracker, room, name);
-      if (!tracker.forever) { tracker.remaining -= 1; if (tracker.remaining <= 0) state.trackers = state.trackers.filter(item => item.id !== tracker.id); }
+      if (!trackerItem.forever) {
+        trackerItem.remaining = Math.max(0, Number(trackerItem.remaining || 1) - 1);
+        if (trackerItem.remaining <= 0) state.trackers = state.trackers.filter(item => item.id !== trackerItem.id);
+      }
     }
     state.seen = (state.seen || []).filter(key => present.has(key));
+    state.pendingNewGames = state.pendingNewGames.slice(-100);
+    const keepRoomIds = new Set([...state.pendingNewGames.map(item => item.id), ...roomIds]);
+    state.newGameDelivered = Object.fromEntries(Object.entries(state.newGameDelivered || {}).filter(([id]) => keepRoomIds.has(id)));
     previousRoomIds = roomIds;
     initialized = true;
     state.rooms = rooms;
     state.telemetry = { ...(state.telemetry || {}), skRooms: rooms.length, skLastSync: new Date().toISOString(), skLastError: null };
     await persist();
-  } catch (error) { getState().telemetry = { ...(getState().telemetry || {}), skLastError: error.message }; await persist(); }
+  } catch (error) {
+    getState().telemetry = { ...(getState().telemetry || {}), skLastError: error.message };
+    await persist();
+    console.error('[SK Tracker] Poll failed; the next cycle will retry:', error);
+  } finally {
+    polling = false;
+  }
 }
+
 export function startTracker(context) { runtime = context; void poll(); const timer = setInterval(() => void poll(), pollMs); timer.unref?.(); return timer; }
 export { poll, fetchRooms };

@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 
 const dataRoot = process.env.BOT_DATA_DIR || path.join(process.cwd(), "data");
@@ -29,11 +29,31 @@ const defaults = {
 let state = structuredClone(defaults);
 let pending = Promise.resolve();
 
+function normalizeGuild(id, saved = {}) {
+  const base = structuredClone(defaults.guilds.demo);
+  return {
+    ...base,
+    ...saved,
+    id,
+    name: saved.name || id,
+    modRoles: Array.isArray(saved.modRoles) ? saved.modRoles : [],
+    logChannels: { ...base.logChannels, ...(saved.logChannels || {}) },
+    aliases: { ...base.aliases, ...(saved.aliases || {}) },
+    commands: saved.commands && typeof saved.commands === "object" ? saved.commands : {},
+    newGameDetect: { ...base.newGameDetect, ...(saved.newGameDetect || {}) },
+    warnings: saved.warnings && typeof saved.warnings === "object" ? saved.warnings : {},
+  };
+}
+
 function mergeState(saved) {
+  const sourceGuilds = saved.guilds && typeof saved.guilds === "object" ? saved.guilds : defaults.guilds;
   return {
     ...structuredClone(defaults),
     ...saved,
-    guilds: saved.guilds && typeof saved.guilds === "object" ? saved.guilds : structuredClone(defaults.guilds),
+    guilds: Object.fromEntries(Object.entries(sourceGuilds).map(([id, guild]) => [id, normalizeGuild(id, guild)])),
+    trackers: Array.isArray(saved.trackers) ? saved.trackers : structuredClone(defaults.trackers),
+    logs: Array.isArray(saved.logs) ? saved.logs : [],
+    rooms: Array.isArray(saved.rooms) ? saved.rooms : structuredClone(defaults.rooms),
     telemetry: { ...structuredClone(defaults.telemetry), ...(saved.telemetry || {}) },
   };
 }
@@ -58,23 +78,17 @@ export function getState() {
 }
 
 export function guildConfig(id) {
-  state.guilds[id] ??= {
-    id,
-    name: id,
-    prefix: "!",
-    modRoles: [],
-    logChannels: {},
-    aliases: {},
-    commands: {},
-    dmPunishments: true,
-  };
+  if (!state.guilds[id]) state.guilds[id] = normalizeGuild(id, { name: id });
+  else state.guilds[id] = normalizeGuild(id, state.guilds[id]);
   return state.guilds[id];
 }
 
 export async function persist() {
   await mkdir(dataRoot, { recursive: true });
-  pending = pending.then(async () => {
-    await writeFile(stateFile, JSON.stringify(state, null, 2), "utf8");
+  pending = pending.catch(() => {}).then(async () => {
+    const temporaryFile = `${stateFile}.tmp`;
+    await writeFile(temporaryFile, JSON.stringify(state, null, 2), "utf8");
+    await rename(temporaryFile, stateFile);
   });
   return pending;
 }
@@ -82,7 +96,7 @@ export async function persist() {
 export function addLog(entry) {
   state.logs.unshift({ ...entry, at: new Date().toISOString() });
   state.logs = state.logs.slice(0, 500);
-  void persist();
+  void persist().catch(error => console.error("[SK Storage] Could not persist audit log:", error));
 }
 
 export { dataRoot };

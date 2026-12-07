@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getState, guildConfig, persist, addLog, dataRoot } from './storage.mjs';
 import { startTracker } from './tracker.mjs';
+import { isModerator, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -48,7 +49,7 @@ const embed = (title, description, color = 0x09090b) => new EmbedBuilder()
   .setAuthor({ name: 'SK MODERATOR • SHADOW KINGS' })
   .setTitle(title)
   .setDescription(description)
-  .setColor([0xef4444, 0xf59e0b].includes(color) ? 0x9f1239 : 0x09090b)
+  .setColor(Number.isInteger(color) ? color : 0x09090b)
   .setTimestamp()
   .setFooter({ text: 'SK Moderator • Secure moderation system' });
 const reply = (message, title, description, color) => message.reply({ embeds: [embed(title, description, color)] }).catch(() => message.channel.send({ embeds: [embed(title, description, color)] }));
@@ -65,13 +66,15 @@ const helpReply = (message, config) => message.reply({ embeds: [new EmbedBuilder
   )
   .setTimestamp()
   .setFooter({ text: 'SK Moderator • Secure moderation system' })] }).catch(() => {});
-const moderator = (message, config) => message.member?.permissions.has(PermissionsBitField.Flags.ManageGuild) || message.member?.permissions.has(PermissionsBitField.Flags.Administrator) || config.modRoles.some(id => message.member?.roles.cache.has(id));
-const allowed = (message, config, name) => {
-  const rule = config.commands?.[name] || {};
-  const roles = [...(message.member?.roles?.cache?.keys?.() ?? [])];
-  return rule.enabled !== false && (!rule.allowedRoles?.length || rule.allowedRoles.some(id => roles.includes(id))) && !rule.ignoredRoles?.some(id => roles.includes(id)) && (!rule.allowedChannels?.length || rule.allowedChannels.includes(message.channel.id)) && !rule.ignoredChannels?.includes(message.channel.id);
+const moderator = (message, config) => isModerator(message.member, config);
+const allowed = (message, config, name) => isCommandAllowed(message, config, name);
+const target = async (message, raw) => {
+  const mentioned = message.mentions.members.first();
+  if (mentioned) return mentioned;
+  const id = String(raw || '').replace(/[<@!>]/gu, '');
+  if (!/^\d{17,20}$/u.test(id)) return null;
+  return message.guild.members.cache.get(id) || await message.guild.members.fetch(id).catch(() => null);
 };
-const target = (message, raw) => message.mentions.members.first() || message.guild.members.cache.get(raw);
 const why = args => args.slice(1).join(' ') || 'No reason provided';
 const channelFor = (guild, reference) => {
   if (!reference) return null;
@@ -90,54 +93,77 @@ function recordAudit(client, entry, { kind = 'all', title = 'Audit event', descr
   if (entry.guildId) void sendAuditLog(client, entry.guildId, kind, title, description, color);
 }
 async function punish(message, config, commandName, label, member, reason, operation) {
-  if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444);
+  if (!member) return reply(message, 'Target required', 'Mention a valid member or provide a valid member ID.', 0xef4444);
+  const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+  const safetyError = targetSafetyError({
+    actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId,
+    requireBotHierarchy: ['ban', 'kick', 'mute', 'unmute'].includes(commandName),
+  });
+  if (safetyError) return reply(message, 'Action blocked', safetyError, 0xef4444);
+  const safeReason = String(reason || 'No reason provided').trim().slice(0, 450) || 'No reason provided';
   try {
     await operation();
-    if (config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false) {
-      await member.send({ embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${reason}`, 0xf59e0b)] }).catch(() => {});
-    }
-    recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: label, executorId: message.author.id, targetId: member.id, reason }, { kind: 'all', title: `${label} action`, description: `<@${member.id}> was ${label}.\n**Reason:** ${reason}`, color: 0xf59e0b });
-    return reply(message, `${label} complete`, `${member.user.tag} was ${label}.\n**Reason:** ${reason}`, 0x23a55a);
+    const dm = await sendSafeDM(member, {
+      embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, 0xf59e0b)],
+    }, { enabled: config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false });
+    const dmStatus = dm.status === 'sent' ? 'delivered'
+      : dm.status === 'disabled' ? 'disabled in server settings'
+      : dm.status === 'recipient-unavailable' ? 'not delivered (recipient DMs closed)'
+      : 'not delivered';
+    recordAudit(message.client, {
+      type: 'moderation', guildId: message.guild.id, action: label, executorId: message.author.id,
+      targetId: member.id, reason: safeReason, dmStatus: dm.status,
+    }, {
+      kind: 'all', title: `${label} action`,
+      description: `<@${member.id}> was ${label}.\n**Reason:** ${safeReason}\n**DM:** ${dmStatus}`,
+      color: 0xf59e0b,
+    });
+    return reply(message, `${label} complete`,
+      `${member.user.tag || member.user.username} was ${label}.\n**Reason:** ${safeReason}\n**DM notice:** ${dmStatus}.`,
+      0x23a55a);
   } catch (error) {
-    return reply(message, 'Action failed', error.message, 0xef4444);
+    return reply(message, 'Action failed', friendlyDiscordError(error), 0xef4444);
   }
 }
 
-function interactionAsMessage(interaction) {
+async function interactionAsMessage(interaction, actorMember) {
   const options = interaction.options;
   const user = options.getUser('user');
-  const member = options.getMember('user') || (user ? interaction.guild?.members.cache.get(user.id) : null);
+  const targetMember = user ? await interaction.guild.members.fetch(user.id).catch(() => null) : null;
   const role = options.getRole('role');
-  const channel = options.getChannel('channel');
-  const args = [];
-  if (interaction.commandName === 'unban') args.push(options.getString('user_id'));
-  else if (['ban', 'kick', 'mute'].includes(interaction.commandName)) { args.push(member?.id); if (interaction.commandName === 'mute') args.push(options.getInteger('minutes') || 10); args.push(options.getString('reason') || 'No reason provided'); }
-  else if (['unmute', 'warnings'].includes(interaction.commandName)) args.push(member?.id);
-  else if (interaction.commandName === 'warn') args.push(member?.id, options.getString('reason') || 'No reason provided');
-  else if (interaction.commandName === 'removewarn') args.push(member?.id, options.getInteger('number'));
-  else if (interaction.commandName === 'clear') args.push(options.getInteger('amount') || 10);
-  else if (interaction.commandName === 'slowmode') args.push(options.getInteger('seconds') || 0);
-  else if (interaction.commandName === 'nick') args.push(member?.id, options.getString('nickname') || '');
-  else if (interaction.commandName === 'role') args.push(options.getString('action'), member?.id);
-  else if (interaction.commandName === 'move') args.push(member?.id);
-  else if (interaction.commandName === 'track') args.push(options.getString('player'), options.getString('duration') || 'forever');
-  else if (interaction.commandName === 'newgamedetect') args.push(options.getBoolean('enabled') ? 'on' : 'off');
-  else if (interaction.commandName === 'prefix') args.push(options.getString('value'));
-  else if (interaction.commandName === 'alias') args.push(options.getString('command'), options.getString('alias'), options.getString('action') || 'add');
-  if (role) args.push(role.id);
+  const selectedChannel = options.getChannel('channel');
+  const name = interaction.commandName;
+  let args = [];
+  if (['ban', 'kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
+  else if (name === 'mute') args = [targetMember?.id, options.getInteger('minutes') || 10, options.getString('reason') || 'No reason provided'];
+  else if (name === 'unban') args = [options.getString('user_id'), options.getString('reason') || 'No reason provided'];
+  else if (['unmute', 'warnings'].includes(name)) args = [targetMember?.id];
+  else if (name === 'removewarn') args = [targetMember?.id, options.getInteger('number')];
+  else if (name === 'clear') args = [options.getInteger('amount') || 10];
+  else if (name === 'slowmode') args = [options.getInteger('seconds') ?? 0];
+  else if (name === 'nick') args = [targetMember?.id, options.getString('nickname') || ''];
+  else if (name === 'role') args = [options.getString('action'), targetMember?.id];
+  else if (name === 'move') args = [targetMember?.id];
+  else if (name === 'track') args = [options.getString('player'), options.getString('duration') || 'forever'];
+  else if (name === 'newgamedetect') args = [options.getBoolean('enabled') ? 'on' : 'off'];
+  else if (name === 'prefix') args = [options.getString('value')];
+  else if (name === 'alias') args = [options.getString('command'), options.getString('alias'), options.getString('action') || 'add'];
   return {
-    guild: interaction.guild,
-    member: interaction.member,
-    author: interaction.user,
-    client: interaction.client,
-    channel: interaction.channel,
-    content: `${guildConfig(interaction.guild.id).prefix || '!'}${interaction.commandName} ${args.filter(value => value !== undefined && value !== null).join(' ')}`,
-    mentions: { members: { first: () => member }, roles: { first: () => role }, channels: { find: predicate => channel && predicate(channel) ? channel : null } },
+    guild: interaction.guild, member: actorMember, author: interaction.user,
+    client: interaction.client, channel: interaction.channel,
+    commandName: name, commandArgs: args,
+    mentions: {
+      members: { first: () => targetMember },
+      roles: { first: () => role },
+      channels: { find: predicate => selectedChannel && predicate(selectedChannel) ? selectedChannel : null },
+    },
     delete: async () => {},
-    reply: payload => interaction.replied || interaction.deferred ? interaction.followUp(payload) : interaction.reply(payload),
+    reply: payload => {
+      const data = { ...payload, ephemeral: payload?.ephemeral ?? true };
+      return interaction.replied || interaction.deferred ? interaction.followUp(data) : interaction.reply(data);
+    },
   };
 }
-
 export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
   let trackerTimer;
@@ -151,18 +177,27 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online' });
     trackerTimer = startTracker({ client });
   });
-  client.on('messageCreate', async message => {
+  let executeCommand;
+  client.on('messageCreate', message => {
+    void executeCommand(message).catch(error => {
+      console.error('[SK Command] Prefix handler failed:', error);
+      void reply(message, 'Command failed', friendlyDiscordError(error), 0xef4444);
+    });
+  });
+  executeCommand = async message => {
     if (!message.guild || message.author.bot) return;
     const config = guildConfig(message.guild.id);
-    const cmd = parse(message, config);
-    if (!cmd || !allowed(message, config, cmd.name)) return;
-    if (config.commands?.[cmd.name]?.autoDelete) await message.delete().catch(() => {});
+    const cmd = message.commandName ? { name: message.commandName, args: message.commandArgs || [] } : parse(message, config);
+    if (!cmd) return;
+    if (!aliases[cmd.name]) return reply(message, 'Unknown command', `Use **${config.prefix}help** to see available commands.`, 0xef4444);
+    if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', 0xef4444);
+    if (config.commands?.[cmd.name]?.autoDelete && typeof message.delete === 'function') await message.delete().catch(() => {});
     if (cmd.name === 'help') return helpReply(message, config);
-    if (!moderator(message, config) && !['track', 'tracklist'].includes(cmd.name)) return;
-    const member = target(message, cmd.args[0]);
+    if (!moderator(message, config) && !['track', 'tracklist'].includes(cmd.name)) return reply(message, 'Moderator access required', 'You need a configured moderator role or Manage Server permission to use this command.', 0xef4444);
+    const member = await target(message, cmd.args[0]);
     if (cmd.name === 'ban') return punish(message, config, 'ban', 'ban', member, why(cmd.args), () => member.ban({ reason: why(cmd.args) }));
     if (cmd.name === 'kick') return punish(message, config, 'kick', 'kick', member, why(cmd.args), () => member.kick(why(cmd.args)));
-    if (cmd.name === 'mute') { const minutes = Math.min(40320, Math.max(1, Number(cmd.args[1]) || 10)); return punish(message, config, 'mute', 'muted', member, why(cmd.args), () => member.timeout(minutes * 60000, why(cmd.args))); }
+    if (cmd.name === 'mute') { const minutes = Math.min(40320, Math.max(1, Number(cmd.args[1]) || 10)); const reason = cmd.args.slice(2).join(' ') || 'No reason provided'; return punish(message, config, 'mute', 'muted', member, reason, () => member.timeout(minutes * 60000, reason)); }
     if (cmd.name === 'unmute') return punish(message, config, 'unmute', 'unmuted', member, 'Manual unmute', () => member.timeout(null));
     if (cmd.name === 'unban') {
       if (!cmd.args[0]) return reply(message, 'User ID required', `Use **${config.prefix}unban <user-id> [reason]**.`, 0xef4444);
@@ -170,17 +205,27 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         await message.guild.members.unban(cmd.args[0], why(cmd.args));
         recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'unban', executorId: message.author.id, targetId: cmd.args[0], reason: why(cmd.args) }, { title: 'Unban action', description: `User **${cmd.args[0]}** can rejoin.`, color: 0x23a55a });
         return reply(message, 'Unban complete', `User **${cmd.args[0]}** can rejoin.`, 0x23a55a);
-      } catch (error) { return reply(message, 'Unban failed', error.message, 0xef4444); }
+      } catch (error) { return reply(message, 'Unban failed', friendlyDiscordError(error), 0xef4444); }
     }
     if (cmd.name === 'warn') {
       if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444);
+      const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+      const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, requireBotHierarchy: false });
+      if (safetyError) return reply(message, 'Warning blocked', safetyError, 0xef4444);
+      const reason = why(cmd.args).slice(0, 450);
       const rows = getState().guilds[message.guild.id].warnings ||= {};
       rows[member.id] ||= [];
-      rows[member.id].push({ by: message.author.id, reason: why(cmd.args), at: new Date().toISOString() });
+      rows[member.id].push({ by: message.author.id, reason, at: new Date().toISOString() });
       await persist();
-      if (config.dmPunishments !== false && config.commands?.warn?.dm !== false) await member.send({ embeds: [embed('You received a warning', `Server: **${message.guild.name}**\nReason: ${why(cmd.args)}`, 0xf59e0b)] }).catch(() => {});
-      recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'warn', executorId: message.author.id, targetId: member.id, reason: why(cmd.args) }, { title: 'Warning issued', description: `<@${member.id}> now has **${rows[member.id].length}** warning(s).\n**Reason:** ${why(cmd.args)}`, color: 0xf59e0b });
-      return reply(message, 'Warning issued', `${member.user.tag} now has **${rows[member.id].length}** warning(s).`, 0xf59e0b);
+      const dm = await sendSafeDM(member, {
+        embeds: [embed('You received a warning', `Server: **${message.guild.name}**\nReason: ${reason}`, 0xf59e0b)],
+      }, { enabled: config.dmPunishments !== false && config.commands?.warn?.dm !== false });
+      recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'warn', executorId: message.author.id, targetId: member.id, reason, dmStatus: dm.status }, {
+        title: 'Warning issued',
+        description: `<@${member.id}> now has **${rows[member.id].length}** warning(s).\n**Reason:** ${reason}\n**DM:** ${dm.status}`,
+        color: 0xf59e0b,
+      });
+      return reply(message, 'Warning issued', `${member.user.tag || member.user.username} now has **${rows[member.id].length}** warning(s).\n**DM notice:** ${dm.status}.`, 0xf59e0b);
     }
     if (cmd.name === 'warnings' || cmd.name === 'removewarn') {
       if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444);
@@ -193,12 +238,12 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'removewarn', executorId: message.author.id, targetId: member.id, reason: removed.reason }, { title: 'Warning removed', description: `Warning **${index}** removed from <@${member.id}>.`, color: 0x23a55a });
       return reply(message, 'Warning removed', `Removed warning **${index}** from ${member.user.tag}.`, 0x23a55a);
     }
-    if (cmd.name === 'clear') { const amount = Math.min(100, Math.max(1, Number(cmd.args[0]) || 10)); await message.channel.bulkDelete(amount, true); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'clear', executorId: message.author.id, amount }, { title: 'Messages cleared', description: `Deleted **${amount}** messages in <#${message.channel.id}>.`, color: 0x23a55a }); return reply(message, 'Messages cleared', `Deleted **${amount}** messages.`, 0x23a55a); }
+    if (cmd.name === 'clear') { const amount = Math.min(100, Math.max(1, Number(cmd.args[0]) || 10)); const deleted = await message.channel.bulkDelete(amount, true); const count = deleted?.size ?? amount; recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'clear', executorId: message.author.id, amount: count }, { title: 'Messages cleared', description: `Deleted **${count}** messages in <#${message.channel.id}>.`, color: 0x23a55a }); return reply(message, 'Messages cleared', `Deleted **${count}** messages.`, 0x23a55a); }
     if (cmd.name === 'lock' || cmd.name === 'unlock') { const locked = cmd.name === 'lock'; await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: !locked }); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: cmd.name, executorId: message.author.id }, { title: locked ? 'Channel locked' : 'Channel unlocked', description: `#${message.channel.name} is now ${locked ? 'read-only' : 'open'}.`, color: locked ? 0xef4444 : 0x23a55a }); return reply(message, locked ? 'Channel locked' : 'Channel unlocked', `#${message.channel.name} is now ${locked ? 'read-only' : 'open'}.`, locked ? 0xef4444 : 0x23a55a); }
     if (cmd.name === 'slowmode') { const seconds = Math.min(21600, Math.max(0, Number(cmd.args[0]) || 0)); await message.channel.setRateLimitPerUser(seconds); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'slowmode', executorId: message.author.id, seconds }, { title: 'Slowmode updated', description: `${seconds} second(s) per user in <#${message.channel.id}>.`, color: 0x8b93ff }); return reply(message, 'Slowmode updated', `${seconds} second(s) per user.`, 0x8b93ff); }
-    if (cmd.name === 'nick') { if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444); await member.setNickname(cmd.args.slice(1).join(' ') || null); return reply(message, 'Nickname updated', `${member.user.tag} has a new nickname.`, 0x23a55a); }
-    if (cmd.name === 'role') { const action = ['remove', 'del'].includes(cmd.args[0]?.toLowerCase()) ? 'remove' : 'add'; const role = message.mentions.roles.first(); if (!member || !role) return reply(message, 'Role syntax', `Use **${config.prefix}role add/remove @user @role**.`, 0xef4444); await member.roles[action](role); return reply(message, action === 'add' ? 'Role added' : 'Role removed', `${role.name} ${action === 'add' ? 'added to' : 'removed from'} ${member.user.tag}.`, 0x23a55a); }
-    if (cmd.name === 'move') { const voice = message.mentions.channels.find(channel => channel.isVoiceBased()); if (!member || !voice) return reply(message, 'Voice move syntax', `Use **${config.prefix}move @user #voice-channel**.`, 0xef4444); await member.voice.setChannel(voice); return reply(message, 'Member moved', `${member.user.tag} → ${voice.name}.`, 0x23a55a); }
+    if (cmd.name === 'nick') { if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444); const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null); const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, requireBotHierarchy: true }); if (safetyError) return reply(message, 'Nickname change blocked', safetyError, 0xef4444); await member.setNickname(cmd.args.slice(1).join(' ') || null); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'nick', executorId: message.author.id, targetId: member.id }, { title: 'Nickname updated', description: `Nickname updated for <@${member.id}>.`, color: 0x23a55a }); return reply(message, 'Nickname updated', `${member.user.tag || member.user.username} has a new nickname.`, 0x23a55a); }
+    if (cmd.name === 'role') { const action = ['remove', 'del'].includes(cmd.args[0]?.toLowerCase()) ? 'remove' : 'add'; const role = message.mentions.roles.first(); if (!member || !role) return reply(message, 'Role syntax', `Use **${config.prefix}role add/remove @user @role**.`, 0xef4444); const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null); const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, requireBotHierarchy: true }); if (safetyError) return reply(message, 'Role change blocked', safetyError, 0xef4444); if (role.position >= (message.member.roles.highest?.position ?? -1) && message.member.id !== message.guild.ownerId) return reply(message, 'Role change blocked', 'You cannot manage a role equal to or above your highest role.', 0xef4444); if (role.position >= (botMember?.roles.highest?.position ?? -1)) return reply(message, 'Role change blocked', 'Move the SK Moderator role above the selected role first.', 0xef4444); await member.roles[action](role); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: `role-${action}`, executorId: message.author.id, targetId: member.id, roleId: role.id }, { title: action === 'add' ? 'Role added' : 'Role removed', description: `${role.name} ${action === 'add' ? 'added to' : 'removed from'} <@${member.id}>.`, color: 0x23a55a }); return reply(message, action === 'add' ? 'Role added' : 'Role removed', `${role.name} ${action === 'add' ? 'added to' : 'removed from'} ${member.user.tag || member.user.username}.`, 0x23a55a); }
+    if (cmd.name === 'move') { const voice = message.mentions.channels.find(channel => channel.isVoiceBased()); if (!member || !voice) return reply(message, 'Voice move syntax', `Use **${config.prefix}move @user #voice-channel**.`, 0xef4444); await member.voice.setChannel(voice); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'voice-move', executorId: message.author.id, targetId: member.id, channelId: voice.id }, { title: 'Member moved', description: `<@${member.id}> moved to <#${voice.id}>.`, color: 0x23a55a }); return reply(message, 'Member moved', `${member.user.tag || member.user.username} → ${voice.name}.`, 0x23a55a); }
     if (cmd.name === 'track') { const forever = String(cmd.args[1] || 'forever').toLowerCase() === 'forever'; const count = Number(cmd.args[1]); getState().trackers.push({ id: randomUUID(), guildId: message.guild.id, requesterId: message.author.id, playerName: cmd.args[0], forever, remaining: forever ? null : (Number.isFinite(count) && count > 0 ? count : 1), channelId: message.channel.id, status: 'Watching / Offline' }); await persist(); return reply(message, 'Tracker armed', `Watching **${cmd.args[0]}** — ${forever ? 'Forever' : `${cmd.args[1]} join(s)`}.`, 0x23a55a); }
     if (cmd.name === 'tracklist') return reply(message, 'Active trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => `**${item.playerName}** · ${item.forever ? 'Forever' : `${item.remaining} remaining`} · ${item.status || 'Watching / Offline'}`).join('\n') || 'No active trackers.'), 0x8b93ff);
     if (cmd.name === 'newgamedetect') { const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(cmd.args[0]).toLowerCase()); config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
@@ -216,14 +261,19 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       await persist();
       return reply(message, `Alias ${action === 'add' ? 'added' : 'removed'}`, `**${aliasValue}** now ${action === 'add' ? 'runs' : 'no longer runs'} **${canonical}**.`, action === 'add' ? 0x23a55a : 0xef4444);
     }
-  });
+  };
   client.on('interactionCreate', async interaction => {
     if (!interaction.isChatInputCommand() || !interaction.guild || interaction.user.bot) return;
-    const config = guildConfig(interaction.guild.id);
-    const message = interactionAsMessage(interaction);
-    if (!allowed(message, config, interaction.commandName)) return interaction.reply({ embeds: [embed('Command unavailable', 'This command is disabled or restricted in this channel.', 0xef4444)], ephemeral: true });
-    if (!moderator(message, config) && !['track', 'tracklist'].includes(interaction.commandName)) return interaction.reply({ embeds: [embed('Moderator access required', 'You do not have permission to use this command.', 0xef4444)], ephemeral: true });
-    client.emit('messageCreate', message);
+    try {
+      const actorMember = await interaction.guild.members.fetch(interaction.user.id);
+      const message = await interactionAsMessage(interaction, actorMember);
+      await executeCommand(message);
+    } catch (error) {
+      console.error('[SK Command] Slash handler failed:', error);
+      const payload = { embeds: [embed('Command failed', friendlyDiscordError(error), 0xef4444)], ephemeral: true };
+      if (interaction.replied || interaction.deferred) await interaction.followUp(payload).catch(() => {});
+      else await interaction.reply(payload).catch(() => {});
+    }
   });
   client.on('guildMemberAdd', member => recordAudit(client, { type: 'member-join', guildId: member.guild.id, userId: member.id }, { kind: 'members', title: 'Member joined', description: `<@${member.id}> joined the server.`, color: 0x23a55a }));
   client.on('guildMemberRemove', member => recordAudit(client, { type: 'member-leave', guildId: member.guild.id, userId: member.id }, { kind: 'members', title: 'Member left', description: `**${member.user?.tag || member.id}** left the server.`, color: 0xef4444 }));

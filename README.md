@@ -8,7 +8,11 @@ A single-host Discord moderation bot and dashboard for the SK server.
 - Online presence configured as `SK • !help`.
 - Ban, unban, kick, mute, unmute, warn, warnings, remove-warning, clear, lock, unlock, slowmode, nickname, role add/remove, and voice move commands.
 - English and Arabic aliases where configured.
-- Per-command moderator-role and channel rules.
+- Per-command moderator-role and channel rules shared by Prefix and Slash execution.
+- Strict target-role hierarchy checks, explicit Discord API error messages, and DM delivery status in action logs.
+- OAuth dashboard state is scoped to servers the signed-in user can manage; STATUS_TOKEN is read-only.
+- Validated dashboard config updates and atomic local JSON state writes.
+- Native Node test suite: `npm test`.
 - Automatic command-trigger deletion and optional punishment DMs.
 - Configurable audit-log channels, avatar snapshots, SK-serverlist tracking, player trackers, and new-game alerts.
 - Local dashboard with token-protected APIs and optional Discord OAuth2 login.
