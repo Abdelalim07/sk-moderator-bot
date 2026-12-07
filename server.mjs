@@ -122,6 +122,7 @@ function sanitizeConfigPatch(patch) {
     clean.dmPunishments = patch.dmPunishments;
   }
   if (patch.modRoles !== undefined) clean.modRoles = cleanList(patch.modRoles, "modRoles");
+  if (patch.adminRoles !== undefined) clean.adminRoles = cleanList(patch.adminRoles, "adminRoles", 100, 24);
   if (patch.logChannels !== undefined) {
     if (!asObject(patch.logChannels)) throw Object.assign(new Error("logChannels must be an object"), { statusCode: 400 });
     clean.logChannels = {};
@@ -231,7 +232,7 @@ const server = createServer(async (request, response) => {
         if (!body) return send(response, 400, { error: "invalid_json" });
         const patch = sanitizeConfigPatch(body);
         const config = guildConfig(match[1]);
-        for (const key of ["prefix", "modRoles", "dmPunishments"]) if (patch[key] !== undefined) config[key] = patch[key];
+        for (const key of ["prefix", "modRoles", "adminRoles", "dmPunishments"]) if (patch[key] !== undefined) config[key] = patch[key];
         if (patch.logChannels) config.logChannels = { ...(config.logChannels || {}), ...patch.logChannels };
         if (patch.aliases) config.aliases = { ...(config.aliases || {}), ...patch.aliases };
         if (patch.commands) {

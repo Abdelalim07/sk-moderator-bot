@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check discord-bot/bot-core.mjs && node --check discord-bot/storage.mjs && node --check discord-bot/tracker.mjs && node --check discord-bot/dashboard-auth.mjs && node --check public/app.js && node --check discord-bot/policy.mjs",
+    "check": "node --check server.mjs && node --check discord-bot/bot-core.mjs && node --check discord-bot/storage.mjs && node --check discord-bot/tracker.mjs && node --check discord-bot/tracker-core.mjs && node --check discord-bot/command-parser.mjs && node --check discord-bot/announcement.mjs && node --check discord-bot/dashboard-auth.mjs && node --check public/app.js && node --check discord-bot/policy.mjs",
     "test": "node --test"
   },
   "dependencies": {

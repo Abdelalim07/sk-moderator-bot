@@ -6,6 +6,14 @@ export function isModerator(member, config = {}) {
   const roles = cache?.keys ? [...cache.keys()] : Array.isArray(member.roles) ? member.roles : [];
   return ids(config.modRoles).some(id => roles.includes(id));
 }
+export function isAdmin(member, config = {}, guildOwnerId) {
+  if (!member) return false;
+  if (member.id && member.id === guildOwnerId) return true;
+  if (member.permissions?.has?.('Administrator')) return true;
+  const cache = member.roles?.cache;
+  const roles = cache?.keys ? [...cache.keys()].map(String) : Array.isArray(member.roles) ? member.roles.map(String) : [];
+  return ids(config.adminRoles).some(id => roles.includes(id));
+}
 export function isCommandAllowed(message, config = {}, commandName) {
   const rule = config.commands?.[String(commandName || '').toLowerCase()] || {};
   const cache = message.member?.roles?.cache;
