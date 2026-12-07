@@ -227,8 +227,8 @@ async function interactionAsMessage(interaction, actorMember) {
     commandName: name, commandArgs: args,
     mentions: {
       members: { first: () => targetMember || (mentionable?.user ? mentionable : null) },
-      users: { first: () => recipient || targetMember?.user || (mentionable?.user || null) },
-      roles: { first: () => role || (mentionable && !mentionable.user ? mentionable : null) },
+      users: { first: () => recipient || targetMember?.user || (duelTarget?.user || mentionable?.user || null) },
+      roles: { first: () => role || (duelTarget && !duelTarget.user ? duelTarget : null) || (mentionable && !mentionable.user ? mentionable : null) },
       channels: { first: () => selectedChannel || destinationChannel || null, find: predicate => [selectedChannel, destinationChannel].find(channel => channel && predicate(channel)) || null },
     },
     delete: async () => {},
