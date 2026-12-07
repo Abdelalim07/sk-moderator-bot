@@ -11,7 +11,7 @@ const aliases = {
   removewarn: ['removewarn', 'unwarn', 'حذف-تحذير', 'ازالة-تحذير'], clear: ['clear', 'مسح'], lock: ['lock', 'قفل'],
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'رتبة'],
   move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'],
-  newgamedetect: ['newgamedetect', 'كشف-لعبة']
+  newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
 const slashCommands = [
@@ -33,6 +33,8 @@ const slashCommands = [
   new SlashCommandBuilder().setName('move').setDescription('Move a member to a voice channel').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addChannelOption(option => option.setName('channel').setDescription('Voice channel').setRequired(true)),
   new SlashCommandBuilder().setName('track').setDescription('Track a player').addStringOption(option => option.setName('player').setDescription('Player name').setRequired(true)).addStringOption(option => option.setName('duration').setDescription('forever or join count')),
   new SlashCommandBuilder().setName('tracklist').setDescription('Show active player trackers'),
+  new SlashCommandBuilder().setName('newgamedetect').setDescription('Enable or disable new-game alerts').addBooleanOption(option => option.setName('enabled').setDescription('Enable detection').setRequired(true)),
+  new SlashCommandBuilder().setName('prefix').setDescription('Change the server command prefix').addStringOption(option => option.setName('value').setDescription('One or more prefix characters').setRequired(true).setMinLength(1).setMaxLength(3)),
 ].map(command => command.toJSON());
 const parse = (message, config) => {
   if (!message.content.startsWith(config.prefix)) return null;
@@ -105,6 +107,8 @@ function interactionAsMessage(interaction) {
   else if (interaction.commandName === 'role') args.push(options.getString('action'), member?.id);
   else if (interaction.commandName === 'move') args.push(member?.id);
   else if (interaction.commandName === 'track') args.push(options.getString('player'), options.getString('duration') || 'forever');
+  else if (interaction.commandName === 'newgamedetect') args.push(options.getBoolean('enabled') ? 'on' : 'off');
+  else if (interaction.commandName === 'prefix') args.push(options.getString('value'));
   if (role) args.push(role.id);
   return {
     guild: interaction.guild,
@@ -112,7 +116,7 @@ function interactionAsMessage(interaction) {
     author: interaction.user,
     client: interaction.client,
     channel: interaction.channel,
-    content: `!${interaction.commandName} ${args.filter(value => value !== undefined && value !== null).join(' ')}`,
+    content: `${guildConfig(interaction.guild.id).prefix || '!'}${interaction.commandName} ${args.filter(value => value !== undefined && value !== null).join(' ')}`,
     mentions: { members: { first: () => member }, roles: { first: () => role }, channels: { find: predicate => channel && predicate(channel) ? channel : null } },
     delete: async () => {},
     reply: payload => interaction.replied || interaction.deferred ? interaction.followUp(payload) : interaction.reply(payload),
@@ -138,7 +142,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     const cmd = parse(message, config);
     if (!cmd || !allowed(message, config, cmd.name)) return;
     if (config.commands?.[cmd.name]?.autoDelete) await message.delete().catch(() => {});
-    if (cmd.name === 'help') return reply(message, 'SK Moderator', `Prefix: **${config.prefix}**\n\`ban\` · \`unban\` · \`kick\` · \`mute\` · \`warn\` · \`removewarn\` · \`clear\` · \`lock\` · \`role\` · \`move\`\nTracker: \`track\` · \`tracklist\` · \`newgamedetect\``, 0x8b93ff);
+    if (cmd.name === 'help') return reply(message, 'SK Moderator', `Prefix: **${config.prefix}**\n\`ban\` · \`unban\` · \`kick\` · \`mute\` · \`warn\` · \`removewarn\` · \`clear\` · \`lock\` · \`role\` · \`move\`\nTracker: \`track\` · \`tracklist\` · \`newgamedetect\`\nSettings: \`prefix\``, 0x8b93ff);
     if (!moderator(message, config) && !['track', 'tracklist'].includes(cmd.name)) return;
     const member = target(message, cmd.args[0]);
     if (cmd.name === 'ban') return punish(message, config, 'ban', 'ban', member, why(cmd.args), () => member.ban({ reason: why(cmd.args) }));
@@ -182,7 +186,8 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (cmd.name === 'move') { const voice = message.mentions.channels.find(channel => channel.isVoiceBased()); if (!member || !voice) return reply(message, 'Voice move syntax', `Use **${config.prefix}move @user #voice-channel**.`, 0xef4444); await member.voice.setChannel(voice); return reply(message, 'Member moved', `${member.user.tag} → ${voice.name}.`, 0x23a55a); }
     if (cmd.name === 'track') { const forever = String(cmd.args[1] || 'forever').toLowerCase() === 'forever'; const count = Number(cmd.args[1]); getState().trackers.push({ id: randomUUID(), guildId: message.guild.id, requesterId: message.author.id, playerName: cmd.args[0], forever, remaining: forever ? null : (Number.isFinite(count) && count > 0 ? count : 1), channelId: message.channel.id, status: 'Watching / Offline' }); await persist(); return reply(message, 'Tracker armed', `Watching **${cmd.args[0]}** — ${forever ? 'Forever' : `${cmd.args[1]} join(s)`}.`, 0x23a55a); }
     if (cmd.name === 'tracklist') return reply(message, 'Active trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => `**${item.playerName}** · ${item.forever ? 'Forever' : `${item.remaining} remaining`} · ${item.status || 'Watching / Offline'}`).join('\n') || 'No active trackers.'), 0x8b93ff);
-    if (cmd.name === 'newgamedetect') { const enabled = cmd.args[0] === 'on'; config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
+    if (cmd.name === 'newgamedetect') { const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(cmd.args[0]).toLowerCase()); config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
+    if (cmd.name === 'prefix') { const value = String(cmd.args[0] || '').trim(); if (!/^[^\s]{1,3}$/u.test(value)) return reply(message, 'Invalid prefix', 'Use one to three non-space characters, for example `!`, `?`, or `sk!`.', 0xef4444); config.prefix = value; await persist(); return reply(message, 'Prefix updated', `The server prefix is now **${value}**.`, 0x23a55a); }
   });
   client.on('interactionCreate', async interaction => {
     if (!interaction.isChatInputCommand() || !interaction.guild || interaction.user.bot) return;
