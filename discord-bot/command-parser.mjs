@@ -1,4 +1,4 @@
-const TOKEN_PATTERN = /(?:[^\\s"]+|"[^"]*")+/gu;
+const TOKEN_PATTERN = /(?:[^\s"]+|"[^"]*")+/gu;
 const ALIAS_PATTERN = /^[a-z0-9_-]{1,32}$/iu;
 
 export function tokenizeCommand(input) {

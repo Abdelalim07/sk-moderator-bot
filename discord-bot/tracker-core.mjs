@@ -1,7 +1,7 @@
 const firstDefined = (...values) => values.find(value => value !== undefined && value !== null && value !== '');
 
 export function normalizePlayerName(value) {
-  return String(value || '').normalize('NFKC').replace(/^\\[[^\\]]+\\]\\s*/u, '').trim().toLocaleLowerCase('en-US');
+  return String(value || '').normalize('NFKC').replace(/^\[[^\]]+\]\s*/u, '').trim().toLocaleLowerCase('en-US');
 }
 
 function toIso(value) {

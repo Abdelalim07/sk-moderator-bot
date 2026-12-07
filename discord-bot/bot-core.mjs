@@ -54,7 +54,7 @@ const reply = (message, title, description, color) => message.reply({ embeds: [e
 const helpCategories = {
   overview: {
     title: 'Command Center',
-    description: config => '**SHADOW KINGS / OPERATIONS**\\nA unified command surface for moderation, server control and SK live radar.\\n\\n**Prefix:** **' + config.prefix + '**\\n**Access tiers:** Public utilities · Configured Moderators · Configured Administrators.',
+    description: config => '**SHADOW KINGS / OPERATIONS**\nA unified command surface for moderation, server control and SK live radar.\n\n**Prefix:** **' + config.prefix + '**\n**Access tiers:** Public utilities · Configured Moderators · Configured Administrators.',
     fields: [
       { name: 'Moderation', value: 'Member safety and moderation workflows.' },
       { name: 'SK Radar', value: 'Track player joins with channel, DM or dual delivery.' },
@@ -63,23 +63,23 @@ const helpCategories = {
   },
   moderation: {
     title: 'Moderation Suite',
-    description: 'ban · unban · kick · mute · unmute\\nwarn · warnings · removewarn',
+    description: 'ban · unban · kick · mute · unmute\nwarn · warnings · removewarn',
     fields: [{ name: 'Usage', value: '!ban @user [reason] · !mute @user 10 [reason] · !warn @user [reason]' }, { name: 'Access', value: 'Configured Moderators or native Manage Server access. Target and bot role hierarchy is enforced.' }],
   },
   members: {
     title: 'Members & Channels',
-    description: 'clear · lock · unlock · slowmode\\nnick · role · move',
+    description: 'clear · lock · unlock · slowmode\nnick · role · move',
     fields: [{ name: 'Usage', value: '!clear 20 · !nick @user New Name · !role add @user @role' }, { name: 'Access', value: 'Configured Moderators and members with the required Discord permissions.' }],
   },
   tracking: {
     title: 'SK Tracking & Radar',
     description: 'track · tracklist · newgamedetect',
-    fields: [{ name: 'Usage', value: '!track "Player" forever dm\\n!track "Player" 3 channel #alerts\\n!track "Player" forever both #alerts' }, { name: 'Access', value: 'Player tracking is available to server members; notifications go to the tracker owner.' }],
+    fields: [{ name: 'Usage', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts' }, { name: 'Access', value: 'Player tracking is available to server members; notifications go to the tracker owner.' }],
   },
   admin: {
     title: 'Admin & Announcements',
     description: 'announce · broadcast',
-    fields: [{ name: 'Usage', value: '!announce channel #news Message here\\n!announce dm @user Private message\\nAdd --mass to explicitly enable @here / @everyone.' }, { name: 'Access', value: 'Server owner, native Administrator, or a role configured under Administrator Roles. Moderator access alone is insufficient.' }],
+    fields: [{ name: 'Usage', value: '!announce channel #news Message here\n!announce dm @user Private message\nAdd --mass to explicitly enable @here / @everyone.' }, { name: 'Access', value: 'Server owner, native Administrator, or a role configured under Administrator Roles. Moderator access alone is insufficient.' }],
   },
   settings: {
     title: 'Server Configuration',
@@ -331,9 +331,9 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         status: 'WATCHING / OFFLINE', createdAt: new Date().toISOString(),
       });
       await persist();
-      return reply(message, 'Tracking Activated', 'Monitoring **' + playerName + '**.\\n**Duration:** ' + (forever ? 'Unlimited' : count + ' join notification(s)') + '\\n**Delivery:** ' + destination.toUpperCase() + (deliveryChannel ? ' → <#' + deliveryChannel.id + '>' : ''), 0x23a55a);
+      return reply(message, 'Tracking Activated', 'Monitoring **' + playerName + '**.\n**Duration:** ' + (forever ? 'Unlimited' : count + ' join notification(s)') + '\n**Delivery:** ' + destination.toUpperCase() + (deliveryChannel ? ' → <#' + deliveryChannel.id + '>' : ''), 0x23a55a);
     }
-    if (cmd.name === 'tracklist') return reply(message, 'Active Player Trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => '**' + item.playerName + '** · ' + (item.forever ? 'Unlimited' : item.remaining + ' notification(s) remaining') + ' · ' + String(item.destination || 'both').toUpperCase() + (item.channelId ? ' → <#' + item.channelId + '>' : '') + ' · ' + (item.status || 'WATCHING / OFFLINE')).join('\\n') || 'No active trackers.'), 0x8b93ff);
+    if (cmd.name === 'tracklist') return reply(message, 'Active Player Trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => '**' + item.playerName + '** · ' + (item.forever ? 'Unlimited' : item.remaining + ' notification(s) remaining') + ' · ' + String(item.destination || 'both').toUpperCase() + (item.channelId ? ' → <#' + item.channelId + '>' : '') + ' · ' + (item.status || 'WATCHING / OFFLINE')).join('\n') || 'No active trackers.'), 0x8b93ff);
     if (cmd.name === 'newgamedetect') { const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(cmd.args[0]).toLowerCase()); config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
     if (cmd.name === 'prefix') { const value = String(cmd.args[0] || '').trim(); if (!/^[^\s]{1,3}$/u.test(value)) return reply(message, 'Invalid prefix', 'Use one to three non-space characters, for example `!`, `?`, or `sk!`.', 0xef4444); config.prefix = value; await persist(); return reply(message, 'Prefix updated', `The server prefix is now **${value}**.`, 0x23a55a); }
     if (cmd.name === 'alias') {

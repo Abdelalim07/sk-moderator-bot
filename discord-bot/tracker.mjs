@@ -11,14 +11,14 @@ let initialized = false;
 let polling = false;
 
 function embeddedJson(text) {
-  for (const match of text.matchAll(/<script[^>]*type=["']application\\/json["'][^>]*>([\\s\\S]*?)<\\/script>/giu)) {
+  for (const match of text.matchAll(/<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/giu)) {
     try { const parsed = normalizeRooms(JSON.parse(match[1])); if (parsed.length) return parsed; } catch {}
   }
   return [];
 }
 function htmlRooms(text) {
   const rows = [];
-  const pattern = /data-(?:room-id|room_id)=["']([^"']+)["'][^>]*data-(?:mode|type)=["']([^"']+)["'][^>]*data-region=["']([^"']+)["'][^>]*data-(?:count|players)=["'](\\d+)["']/giu;
+  const pattern = /data-(?:room-id|room_id)=["']([^"']+)["'][^>]*data-(?:mode|type)=["']([^"']+)["'][^>]*data-region=["']([^"']+)["'][^>]*data-(?:count|players)=["'](\d+)["']/giu;
   for (const match of text.matchAll(pattern)) rows.push({ id: match[1], mode: match[2], region: match[3], count: Number(match[4]), link: '', players: [] });
   return normalizeRooms(rows);
 }
@@ -131,7 +131,7 @@ async function announceNewGame(room) {
         allowedMentions: { parse: mention === '@here' || mention === '@everyone' ? ['everyone'] : [] },
         embeds: [new EmbedBuilder()
           .setTitle('NEW SK GAME DETECTED')
-          .setDescription('**' + (room.name || room.id) + '** · ' + room.mode + ' · ' + room.region + ' · **' + room.count + '** players\\n' + (room.link ? '[Open Game Room](' + room.link + ')' : 'Room link unavailable'))
+          .setDescription('**' + (room.name || room.id) + '** · ' + room.mode + ' · ' + room.region + ' · **' + room.count + '** players\n' + (room.link ? '[Open Game Room](' + room.link + ')' : 'Room link unavailable'))
           .setColor(0x941b2b)
           .setTimestamp()
           .setFooter({ text: 'DEV BY ABDELALIM  •  SHADOW KINGS' })],
