@@ -269,6 +269,79 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', 0xef4444);
     if (config.commands?.[cmd.name]?.autoDelete && typeof message.delete === 'function') await message.delete().catch(() => {});
     if (cmd.name === 'help') return helpReply(message, config);
+    if (cmd.name === 'duel') {
+      const args = cmd.args || [];
+      const owner = message.author.id === message.guild.ownerId;
+      const section = String(args[0] || '').toLowerCase();
+      if (section === 'info') return reply(message, 'SK FLEET DUEL PRESETS',
+        '**EU-1** — Europe\n**NA-1** — America\n**AS-1** — Asia\n\nUse !duel host <preset> or /duel host.', 0x941b2b);
+      if (section === 'access') {
+        if (!owner) return reply(message, 'OWNER ONLY', 'Only this Discord server’s owner can grant, revoke, or list Duel hosting access.', 0xef4444);
+        const action = String(args[1] || '').toLowerCase();
+        const grants = listDuelAccess(config.duelAccess);
+        if (action === 'list') {
+          const users = grants.users.map(row => '<@' + row.id + '> · granted ' + (row.grantedAt || 'date unavailable')).join('\n') || 'None';
+          const roles = grants.roles.map(row => '<@&' + row.id + '> · granted ' + (row.grantedAt || 'date unavailable')).join('\n') || 'None';
+          return reply(message, 'DUEL HOST ACCESS', '**Permanent server owner**\n<@' + message.guild.ownerId + '>\n\n**Authorized users**\n' + users + '\n\n**Authorized roles**\n' + roles, 0x941b2b);
+        }
+        if (!['grant','revoke'].includes(action)) return reply(message, 'DUEL ACCESS SYNTAX', '!duel access grant @user|@role\n!duel access revoke @user|@role\n!duel access list', 0xef4444);
+        const user = message.mentions.users.first();
+        const role = message.mentions.roles.first();
+        const kind = user ? 'users' : role ? 'roles' : null;
+        const target = user || role;
+        if (!target || !kind) return reply(message, 'TARGET REQUIRED', 'Mention one server member or one server role.', 0xef4444);
+        if (user) {
+          if (user.id === message.guild.ownerId) return reply(message, 'OWNER ALREADY AUTHORIZED', 'The server owner has permanent hosting access.', 0xef4444);
+          const member = await message.guild.members.fetch(user.id).catch(() => null);
+          if (!member) return reply(message, 'MEMBER NOT FOUND', 'The selected user must be a current member of this Discord server.', 0xef4444);
+        } else {
+          const guildRole = message.guild.roles.cache.get(role.id);
+          if (!guildRole || guildRole.id === message.guild.id) return reply(message, 'INVALID ROLE', 'Select a valid non-everyone role from this server.', 0xef4444);
+          if (message.member.roles.cache.has(role.id)) return reply(message, 'OWNER ALREADY AUTHORIZED', 'You already have permanent owner access; granting one of your own roles is unnecessary.', 0xef4444);
+        }
+        try {
+          config.duelAccess = action === 'grant'
+            ? grantDuelAccess(config.duelAccess, kind, target.id, message.author.id)
+            : revokeDuelAccess(config.duelAccess, kind, target.id);
+          await persist();
+          recordAudit(message.client, { type: 'duel-access', guildId: message.guild.id, executorId: message.author.id, action, targetType: kind, targetId: target.id }, {
+            title: action === 'grant' ? 'Duel hosting access granted' : 'Duel hosting access revoked',
+            description: (kind === 'users' ? 'User <@' + target.id + '>' : 'Role <@&' + target.id + '>') + ' · ' + action + ' by server owner.',
+            color: action === 'grant' ? 0x23a55a : 0xef4444,
+          });
+          return reply(message, action === 'grant' ? 'DUEL ACCESS GRANTED' : 'DUEL ACCESS REVOKED',
+            (kind === 'users' ? '<@' + target.id + '>' : '<@&' + target.id + '>') + (action === 'grant' ? ' can now host' : ' can no longer host') + ' SK Fleet Duel presets through this bot.', action === 'grant' ? 0x23a55a : 0xef4444);
+        } catch (error) { return reply(message, 'ACCESS UPDATE FAILED', error.message, 0xef4444); }
+      }
+      if (section !== 'host') return reply(message, 'SK DUEL COMMANDS', '!duel host EU-1\n!duel access grant @user|@role\n!duel access revoke @user|@role\n!duel access list\n!duel info', 0x941b2b);
+      const roleIds = message.member?.roles?.cache ? [...message.member.roles.cache.keys()] : [];
+      if (!isDuelAuthorized({ guildOwnerId: message.guild.ownerId, userId: message.author.id, roleIds, access: config.duelAccess }))
+        return reply(message, 'ACCESS DENIED', 'You are not authorized to host Fleet Duel rooms through SK Moderator. Contact the Discord server owner to request access.', 0xef4444);
+      const preset = String(args[1] || '').trim().toUpperCase();
+      if (!resolveDuelPreset(preset)) return reply(message, 'INVALID DUEL PRESET', 'Choose EU-1, NA-1, or AS-1. Use !duel info for details.', 0xef4444);
+      config.duelLaunchAttempts ||= {};
+      const previous = config.duelLaunchAttempts[message.author.id];
+      const attempt = previous && previous.preset === preset && Date.now() - previous.at < 150000
+        ? previous : { preset, key: randomUUID(), at: Date.now() };
+      config.duelLaunchAttempts[message.author.id] = attempt;
+      await persist();
+      try {
+        const room = await hostFleetDuel({ preset, guildId: message.guild.id, discordUserId: message.author.id, requestId: attempt.key });
+        delete config.duelLaunchAttempts[message.author.id];
+        await persist();
+        recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, roomId: room.id, status: room.status }, {
+          title: 'Fleet Duel hosted', description: '**' + preset + '** · ' + room.id + ' · requested by <@' + message.author.id + '>', color: 0x23a55a,
+        });
+        return reply(message, 'SK FLEET DUEL HOSTED', '**Preset:** ' + preset + '\n**Room:** ' + (room.name || preset) + '\n**Room ID:** ' + room.id + '\n**Status:** ' + room.status + '\n**Host:** <@' + message.author.id + '>\n**Join:** ' + room.invite + '\n\nThe Fleet backend confirmed the live room invitation.', 0x23a55a);
+      } catch (error) {
+        if (!error.uncertain && error.status !== 504) { delete config.duelLaunchAttempts[message.author.id]; await persist(); }
+        recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, status: 'failed', code: error.code || 'HOST_FAILED' }, {
+          title: 'Fleet Duel hosting failed', description: '**' + preset + '** · requested by <@' + message.author.id + '> · ' + (error.code || 'HOST_FAILED'), color: 0xef4444,
+        });
+        return reply(message, 'DUEL HOSTING FAILED', (error.message || 'The Fleet hosting service is unavailable.') + '\n\n' + (error.uncertain || error.status === 504 ? 'The result may be uncertain. Re-run the same preset shortly to safely reuse the request ID; check Hosted Rooms before choosing another preset.' : 'No successful hosting confirmation was received.'), 0xef4444);
+      }
+    }
+
     if (cmd.name === 'announce') {
       if (!administrator(message, config)) return reply(message, 'Access Restricted', 'This command is limited to the server owner, native Administrators, and configured Administrator Roles.', 0xef4444);
     } else if (!moderator(message, config) && !['track', 'tracklist'].includes(cmd.name)) {
