@@ -11,7 +11,7 @@ const aliases = {
   removewarn: ['removewarn', 'unwarn', 'حذف-تحذير', 'ازالة-تحذير'], clear: ['clear', 'مسح'], lock: ['lock', 'قفل'],
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'رتبة'],
   move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'],
-  newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة']
+  newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
 const slashCommands = [
@@ -35,6 +35,7 @@ const slashCommands = [
   new SlashCommandBuilder().setName('tracklist').setDescription('Show active player trackers'),
   new SlashCommandBuilder().setName('newgamedetect').setDescription('Enable or disable new-game alerts').addBooleanOption(option => option.setName('enabled').setDescription('Enable detection').setRequired(true)),
   new SlashCommandBuilder().setName('prefix').setDescription('Change the server command prefix').addStringOption(option => option.setName('value').setDescription('One or more prefix characters').setRequired(true).setMinLength(1).setMaxLength(3)),
+  new SlashCommandBuilder().setName('alias').setDescription('Add or remove an alias for a command').addStringOption(option => option.setName('command').setDescription('Command name').setRequired(true)).addStringOption(option => option.setName('alias').setDescription('Alias text').setRequired(true)).addStringOption(option => option.setName('action').setDescription('Add or remove').addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })),
 ].map(command => command.toJSON());
 const parse = (message, config) => {
   if (!message.content.startsWith(config.prefix)) return null;
@@ -51,6 +52,19 @@ const embed = (title, description, color = 0x09090b) => new EmbedBuilder()
   .setTimestamp()
   .setFooter({ text: 'SK Moderator • Secure moderation system' });
 const reply = (message, title, description, color) => message.reply({ embeds: [embed(title, description, color)] }).catch(() => message.channel.send({ embeds: [embed(title, description, color)] }));
+const helpReply = (message, config) => message.reply({ embeds: [new EmbedBuilder()
+  .setAuthor({ name: 'SK MODERATOR • SHADOW KINGS' })
+  .setTitle('SK Moderator Command Center')
+  .setDescription(`Prefix: **${config.prefix}**\nUse Slash Commands with **/** or type **${config.prefix}help <command>** for guidance.`)
+  .setColor(0x09090b)
+  .addFields(
+    { name: 'Moderation', value: '`ban` · `unban` · `kick` · `mute` · `unmute`\n`warn` · `warnings` · `removewarn`', inline: false },
+    { name: 'Channel & Members', value: '`clear` · `lock` · `unlock` · `slowmode`\n`nick` · `role` · `move`', inline: false },
+    { name: 'SK Tools', value: '`track` · `tracklist` · `newgamedetect`', inline: false },
+    { name: 'Server Settings', value: '`prefix` · `alias`', inline: false },
+  )
+  .setTimestamp()
+  .setFooter({ text: 'SK Moderator • Secure moderation system' })] }).catch(() => {});
 const moderator = (message, config) => message.member?.permissions.has(PermissionsBitField.Flags.ManageGuild) || message.member?.permissions.has(PermissionsBitField.Flags.Administrator) || config.modRoles.some(id => message.member?.roles.cache.has(id));
 const allowed = (message, config, name) => {
   const rule = config.commands?.[name] || {};
@@ -109,6 +123,7 @@ function interactionAsMessage(interaction) {
   else if (interaction.commandName === 'track') args.push(options.getString('player'), options.getString('duration') || 'forever');
   else if (interaction.commandName === 'newgamedetect') args.push(options.getBoolean('enabled') ? 'on' : 'off');
   else if (interaction.commandName === 'prefix') args.push(options.getString('value'));
+  else if (interaction.commandName === 'alias') args.push(options.getString('command'), options.getString('alias'), options.getString('action') || 'add');
   if (role) args.push(role.id);
   return {
     guild: interaction.guild,
@@ -142,7 +157,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     const cmd = parse(message, config);
     if (!cmd || !allowed(message, config, cmd.name)) return;
     if (config.commands?.[cmd.name]?.autoDelete) await message.delete().catch(() => {});
-    if (cmd.name === 'help') return reply(message, 'SK Moderator', `Prefix: **${config.prefix}**\n\`ban\` · \`unban\` · \`kick\` · \`mute\` · \`warn\` · \`removewarn\` · \`clear\` · \`lock\` · \`role\` · \`move\`\nTracker: \`track\` · \`tracklist\` · \`newgamedetect\`\nSettings: \`prefix\``, 0x8b93ff);
+    if (cmd.name === 'help') return helpReply(message, config);
     if (!moderator(message, config) && !['track', 'tracklist'].includes(cmd.name)) return;
     const member = target(message, cmd.args[0]);
     if (cmd.name === 'ban') return punish(message, config, 'ban', 'ban', member, why(cmd.args), () => member.ban({ reason: why(cmd.args) }));
@@ -188,6 +203,19 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (cmd.name === 'tracklist') return reply(message, 'Active trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => `**${item.playerName}** · ${item.forever ? 'Forever' : `${item.remaining} remaining`} · ${item.status || 'Watching / Offline'}`).join('\n') || 'No active trackers.'), 0x8b93ff);
     if (cmd.name === 'newgamedetect') { const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(cmd.args[0]).toLowerCase()); config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
     if (cmd.name === 'prefix') { const value = String(cmd.args[0] || '').trim(); if (!/^[^\s]{1,3}$/u.test(value)) return reply(message, 'Invalid prefix', 'Use one to three non-space characters, for example `!`, `?`, or `sk!`.', 0xef4444); config.prefix = value; await persist(); return reply(message, 'Prefix updated', `The server prefix is now **${value}**.`, 0x23a55a); }
+    if (cmd.name === 'alias') {
+      const requestedCommand = String(cmd.args[0] || '').toLowerCase();
+      const canonical = aliases[requestedCommand] ? requestedCommand : commandMap.get(requestedCommand) || requestedCommand;
+      const aliasValue = String(cmd.args[1] || '').trim().toLowerCase();
+      const action = String(cmd.args[2] || 'add').toLowerCase() === 'remove' ? 'remove' : 'add';
+      if (!aliases[canonical] || !aliasValue || !/^[^\s]{1,32}$/u.test(aliasValue)) return reply(message, 'Alias syntax', `Use **${config.prefix}alias <command> <alias> [add|remove]**.`, 0xef4444);
+      config.aliases ||= {};
+      const current = new Set(Array.isArray(config.aliases[canonical]) ? config.aliases[canonical].map(value => String(value).toLowerCase()) : []);
+      if (action === 'add') current.add(aliasValue); else current.delete(aliasValue);
+      config.aliases[canonical] = [...current];
+      await persist();
+      return reply(message, `Alias ${action === 'add' ? 'added' : 'removed'}`, `**${aliasValue}** now ${action === 'add' ? 'runs' : 'no longer runs'} **${canonical}**.`, action === 'add' ? 0x23a55a : 0xef4444);
+    }
   });
   client.on('interactionCreate', async interaction => {
     if (!interaction.isChatInputCommand() || !interaction.guild || interaction.user.bot) return;

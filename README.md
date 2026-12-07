@@ -16,6 +16,7 @@ A single-host Discord moderation bot and dashboard for the SK server.
 - Guild Slash Commands registered automatically when the bot becomes ready.
 - Branded SK embeds using deep black for normal responses and crimson red for errors and punishment actions.
 - Server prefix control and new-game detection controls through both Prefix and Slash Commands.
+- Per-command aliases can be added or removed with `/alias` or the matching Prefix command.
 
 This build intentionally runs as one normal host. Redis, Upstash, active/standby failover, and shared lease coordination are not used.
 
@@ -51,6 +52,7 @@ When the bot connects, it registers these commands directly in every guild it ca
 /help /ban /unban /kick /mute /unmute /warn /warnings /removewarn
 /clear /lock /unlock /slowmode /nick /role /move /track /tracklist
 /newgamedetect /prefix
+/alias
 ```
 
 Guild registration is used instead of global registration so updates are available without waiting for Discord's global command propagation. The bot needs the `applications.commands` scope in its invite in addition to the `bot` scope. Existing moderation-role, channel, and enabled/disabled command rules also apply to Slash Commands.
@@ -61,7 +63,18 @@ Prefix examples:
 !prefix ?
 ?help
 ?newgamedetect on
+?alias ban حظر-جديد add
+?alias ban حظر-جديد remove
 ```
+
+The same action is available as:
+
+```text
+/alias command:ban alias:حظر-جديد action:Add
+/alias command:ban alias:حظر-جديد action:Remove
+```
+
+`/help` and `!help` now use a structured command-center embed with separate sections for moderation, channel/member tools, SK tools, and server settings.
 
 ## Environment variables
 
