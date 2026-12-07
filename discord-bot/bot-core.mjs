@@ -74,7 +74,7 @@ const helpCategories = {
   tracking: {
     title: 'SK Tracking & Radar',
     description: 'track · tracklist · newgamedetect',
-    fields: [{ name: 'Usage', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts' }, { name: 'Access', value: 'Player tracking is available to server members; notifications go to the tracker owner.' }],
+    fields: [{ name: 'Usage', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts' }, { name: 'Access', value: 'track and tracklist are available to server members. newgamedetect is a Moderator-level server setting. Notifications are delivered to the tracker owner and selected channel.' }],
   },
   admin: {
     title: 'Admin & Announcements',
