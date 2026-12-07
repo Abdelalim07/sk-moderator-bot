@@ -192,7 +192,7 @@ async function interactionAsMessage(interaction, actorMember) {
   const destinationChannel = options.getChannel('destination_channel');
   const recipient = options.getUser('recipient');
   const mentionable = options.getMentionable('mention');
-  const duelTarget = name === 'duel' ? options.getMentionable('target') : null;
+  const duelTarget = interaction.commandName === 'duel' ? options.getMentionable('target') : null;
   const name = interaction.commandName;
   let args = [];
   if (['ban', 'kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
