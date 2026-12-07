@@ -344,7 +344,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
 
     if (cmd.name === 'announce') {
       if (!administrator(message, config)) return reply(message, 'Access Restricted', 'This command is limited to the server owner, native Administrators, and configured Administrator Roles.', 0xef4444);
-    } else if (!moderator(message, config) && !['track', 'tracklist'].includes(cmd.name)) {
+    } else if (!moderator(message, config) && !['track', 'tracklist', 'duel'].includes(cmd.name)) {
       return reply(message, 'Moderator Access Required', 'You need a configured Moderator role or Manage Server permission to use this command.', 0xef4444);
     }
     const member = await target(message, cmd.args[0]);
