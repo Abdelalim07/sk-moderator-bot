@@ -1,68 +1,136 @@
-# SK Moderator — cloud dashboard and multi-host runtime
+# SK Moderator Bot
 
-SK Moderator is a Node.js 22 / discord.js 14 application with a web control panel and an optional Discord Gateway client.
+A single-host Discord moderation bot and dashboard for the SK server.
 
-- With no `DISCORD_TOKEN`, the dashboard runs in preview mode and does not connect to Discord.
-- With `DISCORD_TOKEN` but no shared Redis credentials, the Gateway stays disabled with status `redis-required`.
-- When both are configured, the host must acquire the shared Redis lease before it logs in to Discord. Other hosts remain in standby and do not create a second Gateway session.
+## Features
 
-## Validate and run locally
+- Discord moderation commands with embed responses.
+- Online presence configured as `SK • !help`.
+- Ban, unban, kick, mute, unmute, warn, warnings, remove-warning, clear, lock, unlock, slowmode, nickname, role add/remove, and voice move commands.
+- English and Arabic aliases where configured.
+- Per-command moderator-role and channel rules.
+- Automatic command-trigger deletion and optional punishment DMs.
+- Configurable audit-log channels, avatar snapshots, SK-serverlist tracking, player trackers, and new-game alerts.
+- Local dashboard with token-protected APIs and optional Discord OAuth2 login.
+- Local JSON persistence through `BOT_DATA_DIR`.
+- Guild Slash Commands registered automatically when the bot becomes ready.
+- Branded SK embeds using deep black for normal responses and crimson red for errors and punishment actions.
 
-```bash
+This build intentionally runs as one normal host. Redis, Upstash, active/standby failover, and shared lease coordination are not used.
+
+## Requirements
+
+- Node.js 20.6 or newer.
+- A Discord application and bot token.
+- A host that can keep a Node.js process running.
+
+## Install and run locally
+
+```powershell
 npm ci
 npm run check
-npm run test:failover
-npm run dev
+$env:DISCORD_TOKEN = "your-discord-bot-token"
+$env:BOT_DATA_DIR = "$PWD\data"
+node server.mjs
 ```
 
-The service listens on `PORT` (default `3000`). Use `GET /health` as the platform health check. Dashboard API routes include `GET /api/state`, `GET /api/guilds`, `GET /api/failover/status`, protected `PATCH /api/guilds/:id/config`, and protected `POST /api/failover`.
+If you use an untracked `.env` file, start with Node's env-file option:
 
-## Required environment variables
+```powershell
+node --env-file=".env" server.mjs
+```
 
-Set secrets in each provider's secret/environment settings, never in Git:
+The dashboard listens on `http://localhost:3000` by default. Keep the terminal open while the bot is running.
 
-| Variable | Purpose |
-| --- | --- |
-| `DISCORD_TOKEN` | Same newly rotated bot token on every host |
-| `REDIS_REST_URL` | Upstash Redis REST endpoint shared by all hosts |
-| `REDIS_REST_TOKEN` | Upstash Redis REST token shared by all hosts |
-| `DASHBOARD_TOKEN` | Secret Bearer token for dashboard/API access |
-| `HOST_ID` | Unique name for each host |
-| `NODE_PRIORITY` | Lower number wins the preferred election |
-| `BOT_DATA_DIR` | Local data/cache folder; use a persistent mount where available |
+## Slash Commands
 
-Recommended failover settings:
+When the bot connects, it registers these commands directly in every guild it can see, so they normally appear immediately in Discord:
+
+```text
+/help /ban /unban /kick /mute /unmute /warn /warnings /removewarn
+/clear /lock /unlock /slowmode /nick /role /move /track /tracklist
+```
+
+Guild registration is used instead of global registration so updates are available without waiting for Discord's global command propagation. The bot needs the `applications.commands` scope in its invite in addition to the `bot` scope. Existing moderation-role, channel, and enabled/disabled command rules also apply to Slash Commands.
+
+## Environment variables
+
+Copy `.env.example` to the deployment environment. Never commit `.env` or real secrets.
+
+Required for Discord:
 
 ```env
-FAILOVER_LEASE_KEY=sk-moderator:gateway:leader:v1
-FAILOVER_STATE_KEY=sk-moderator:state:v1
-FAILOVER_LEASE_MS=45000
-FAILOVER_HEARTBEAT_MS=15000
-FAILOVER_POLL_MS=25000
+DISCORD_TOKEN=your-discord-bot-token
 ```
 
-All hosts must use exactly the same `DISCORD_TOKEN`, `REDIS_REST_URL`, `REDIS_REST_TOKEN`, `FAILOVER_LEASE_KEY`, and `FAILOVER_STATE_KEY`. Each host must use a different `HOST_ID` and `NODE_PRIORITY`.
+Recommended:
 
-Suggested order:
+```env
+PORT=3000
+BOT_DATA_DIR=./data
+DASHBOARD_TOKEN=long-random-dashboard-token
+STATUS_TOKEN=another-long-random-status-token
+SK_SERVERLIST_URL=https://sk-serverlist.pages.dev/
+SK_POLL_MS=12000
+```
 
-| Provider | HOST_ID | NODE_PRIORITY |
-| --- | --- | ---: |
-| Railway | `railway-primary` | 1 |
-| Northflank | `northflank-standby` | 2 |
-| Oracle Cloud Always Free VM | `oracle-standby` | 3 |
+OAuth2 dashboard login is optional:
 
-Only the host holding the Redis lease creates a Discord client. It renews the lease periodically; when renewal fails, it destroys its Discord client and returns to standby. A standby polls Redis and acquires the lease after it becomes free. `POST /api/failover` asks the active host to release the lease for a planned handoff. `GET /api/failover/status` and `/health` expose the current host state.
+```env
+DISCORD_CLIENT_ID=your-client-id
+DISCORD_CLIENT_SECRET=your-client-secret
+DISCORD_REDIRECT_URI=https://your-domain.example/auth/discord/callback
+```
 
-## Free-tier limits and reliability
+## Discord configuration
 
-The lease settings above use approximately 380,160 Redis commands per 30-day month for three hosts (one leader heartbeat every 15 seconds and two standby checks every 25 seconds), before ordinary dashboard/state traffic. Upstash's Free plan currently includes 500,000 commands per month, 250 MB of data, and 10 GB of bandwidth. If the command quota is exhausted, Redis requests are rejected; the bot deliberately fails closed rather than allowing multiple hosts to log in. Do not add a payment method to an Upstash account intended to remain on its Free tier: Upstash says adding one upgrades free databases to Pay-as-You-Go.
+Enable the required gateway intents in the Developer Portal:
 
-This is an active/standby failover mechanism, not zero-downtime failover. With a 45-second lease and 25-second standby poll, takeover may take up to about 70 seconds after the last successful lease renewal. The shared Redis service remains a dependency and a single point of failure on its Free tier; for stronger production availability use a highly available coordination store and test the real provider failure path. Each free host provider can also suspend, sleep, or change its quotas, so verify its current terms before relying on it.
+- Guilds
+- Guild Members
+- Guild Messages
+- Message Content
+- Guild Presences
 
-## Discord setup
+Invite the bot with only the permissions needed for the configured commands, including View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Manage Channels, Manage Roles, Kick Members, Ban Members, Moderate Members, Move Members, and View Audit Log. Put the bot role above members it must moderate.
 
-Enable the required Gateway intents in the Discord Developer Portal: Guilds, Guild Members, Guild Messages, Message Content, and Guild Presences. Grant only the moderation permissions needed in the target server. For the optional dashboard Discord OAuth login, set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, and an exact `DISCORD_REDIRECT_URI`.
+## Health and dashboard endpoints
 
-The control panel includes command configuration, aliases, moderator roles, logging, punishment DMs, tracking, and new-game alerts. The SK serverlist tracker reads `SK_SERVERLIST_URL` (default `https://sk-serverlist.pages.dev/`) and polls every `SK_POLL_MS` milliseconds.
+```text
+GET /health
+GET /api/state
+GET /api/guilds
+PATCH /api/guilds/:id/config
+```
 
-Never commit real Discord tokens, OAuth secrets, Redis credentials, or hosting-provider credentials.
+`/health` confirms that the HTTP process is running and reports the Discord bot status. The bot should report `ready` after a successful Gateway login.
+
+Protected dashboard writes require `DASHBOARD_TOKEN` or a valid Discord OAuth2 session.
+
+## Docker
+
+```bash
+docker build -t sk-moderator .
+docker run -d --name sk-moderator --restart unless-stopped \
+  -p 3000:3000 \
+  -e PORT=3000 \
+  -e DISCORD_TOKEN="your-discord-bot-token" \
+  -e DASHBOARD_TOKEN="your-dashboard-token" \
+  -e STATUS_TOKEN="your-status-token" \
+  -e BOT_DATA_DIR=/app/data \
+  -v sk-moderator-data:/app/data \
+  sk-moderator
+```
+
+Use a persistent volume for `BOT_DATA_DIR` so warnings, settings, snapshots, and tracker state survive restarts.
+
+## Production checklist
+
+- Keep the Discord token and OAuth secrets in the host secret manager.
+- Use HTTPS before enabling OAuth2.
+- Configure automatic restart such as Docker `--restart unless-stopped` or the host's restart policy.
+- Use persistent storage for `BOT_DATA_DIR`.
+- Verify `/health` after deployment.
+- Test moderation commands in a private test channel.
+- Confirm bot permissions and role hierarchy.
+- Keep the GitHub repository private and never commit `.env`, runtime data, or `node_modules`.

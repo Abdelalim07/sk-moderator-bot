@@ -3,8 +3,6 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { loadState, refreshState, getState, guildConfig, persist } from "./discord-bot/storage.mjs";
 import { createDiscordBot } from "./discord-bot/bot-core.mjs";
-import { FailoverCoordinator } from "./discord-bot/failover-coordinator.mjs";
-import { redisConfigured } from "./discord-bot/redis-rest.mjs";
 import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } from "./discord-bot/dashboard-auth.mjs";
 
 const port = Number(process.env.PORT || 3000);
@@ -12,22 +10,11 @@ const root = path.join(process.cwd(), "public");
 const token = String(process.env.DISCORD_TOKEN || "").trim();
 const state = {
   bot: { ready: false, status: token ? "starting" : "token-required", username: null, guilds: 0 },
-  failover: {
-    nodeId: process.env.HOST_ID || process.env.HOSTNAME || "cloud-preview",
-    priority: Number(process.env.NODE_PRIORITY || 1),
-    role: "standby",
-    isLeader: false,
-    leaseOwner: null,
-    leaseTtlMs: Number(process.env.FAILOVER_LEASE_MS || 45000),
-    lastTransition: "initializing",
-    lastError: null,
-  },
   startedAt: Date.now(),
 };
 
 await loadState();
 let bot;
-let coordinator;
 
 function updateBotStatus(status) {
   state.bot = { ...state.bot, ...status };
@@ -36,13 +23,11 @@ function updateBotStatus(status) {
     ...(shared.telemetry || {}),
     botStatus: state.bot.status,
     botLatencyMs: bot?.client?.ws?.ping ?? 0,
-    activeHost: coordinator?.status?.leaseOwner || null,
   };
 }
 
 async function startDiscordClient() {
   if (!token) throw new Error("DISCORD_TOKEN is not configured.");
-  if (!redisConfigured()) throw new Error("Shared Redis is required before starting a Discord Gateway host.");
   state.bot = { ready: false, status: "connecting", username: null, guilds: 0 };
   const instance = createDiscordBot({ onStatus: updateBotStatus });
   bot = instance;
@@ -64,30 +49,10 @@ async function stopDiscordClient(reason = "standby") {
   state.bot = { ready: false, status: reason === "shutdown" ? "stopped" : "standby", username: null, guilds: 0 };
 }
 
-function updateFailoverStatus(status) {
-  state.failover = status;
-  const shared = getState();
-  shared.telemetry = {
-    ...(shared.telemetry || {}),
-    activeHost: status.leaseOwner || null,
-    standbyHost: status.nodeId,
-  };
-}
-
 if (!token) {
   state.bot = { ready: false, status: "preview-mode", username: null, guilds: 0 };
-  state.failover.lastTransition = "waiting-for-secrets";
-} else if (!redisConfigured()) {
-  state.bot = { ready: false, status: "redis-required", username: null, guilds: 0 };
-  state.failover.lastTransition = "waiting-for-shared-redis";
-  state.failover.lastError = "Set REDIS_REST_URL and REDIS_REST_TOKEN before setting DISCORD_TOKEN.";
 } else {
-  coordinator = new FailoverCoordinator({
-    onAcquire: startDiscordClient,
-    onRelease: stopDiscordClient,
-    onState: updateFailoverStatus,
-  });
-  await coordinator.start();
+  void startDiscordClient().catch(error => updateBotStatus({ status: "error", lastError: error?.message || "Discord login failed." }));
 }
 
 function send(response, status, body, type = "application/json", extra = {}) {
@@ -129,7 +94,6 @@ const server = createServer(async (request, response) => {
       return send(response, 200, {
         ready: true,
         bot: state.bot,
-        failover: coordinator?.status || state.failover,
         uptimeS: Math.round((Date.now() - state.startedAt) / 1000),
       });
     }
@@ -165,13 +129,8 @@ const server = createServer(async (request, response) => {
         return send(response, 200, {
           ...getState(),
           bot: state.bot,
-          failover: coordinator?.status || state.failover,
           oauthEnabled,
         });
-      }
-
-      if (url.pathname === "/api/failover/status" && request.method === "GET") {
-        return send(response, 200, coordinator?.status || state.failover);
       }
 
       if (url.pathname === "/api/guilds" && request.method === "GET") {
@@ -181,9 +140,6 @@ const server = createServer(async (request, response) => {
 
       const match = guildMatch(url.pathname);
       if (match && request.method === "PATCH") {
-        if (token && !coordinator?.isLeader) {
-          return send(response, 409, { error: "standby_read_only", message: "Configuration writes are accepted by the active host only." });
-        }
         if (!canManageGuild(identity, match[1])) return send(response, 403, { error: "guild_moderator_required" });
         await refreshState();
         const patch = await jsonBody(request) || {};
@@ -193,14 +149,6 @@ const server = createServer(async (request, response) => {
         }
         await persist();
         return send(response, 200, config);
-      }
-
-      if (url.pathname === "/api/failover" && request.method === "POST") {
-        if (!coordinator) return send(response, 409, { error: "failover_not_configured", message: "Configure shared Redis and Discord credentials on each host first." });
-        if (!coordinator.isLeader) return send(response, 409, { error: "not_active_host", message: "Only the active host can initiate a handoff." });
-        send(response, 202, { accepted: true, message: "The active Gateway is yielding its shared lease.", failover: coordinator.status });
-        void coordinator.yield();
-        return;
       }
 
       return send(response, 404, { error: "not_found" });
@@ -222,8 +170,7 @@ const server = createServer(async (request, response) => {
 server.listen(port, "0.0.0.0", () => console.log(`SK Moderator dashboard on :${port}`));
 
 async function shutdown() {
-  await coordinator?.stop();
-  if (!coordinator) await stopDiscordClient("shutdown");
+  await stopDiscordClient("shutdown");
   server.close(() => process.exit(0));
 }
 process.once("SIGTERM", () => { void shutdown(); });

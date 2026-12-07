@@ -1,10 +1,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { readSharedState, redisConfigured, writeSharedState } from "./redis-rest.mjs";
 
 const dataRoot = process.env.BOT_DATA_DIR || path.join(process.cwd(), "data");
 const stateFile = path.join(dataRoot, "state.json");
-const sharedStateKey = process.env.FAILOVER_STATE_KEY || "sk-moderator:state:v1";
 const defaults = {
   guilds: {
     demo: {
@@ -21,7 +19,7 @@ const defaults = {
   },
   trackers: [{ id: "preview-1", guildId: "demo", playerName: "Abdelalim", forever: true, remaining: null, requesterId: "preview", channelId: "game-links", status: "Watching / Offline" }],
   logs: [],
-  telemetry: { skRooms: 3, skLastSync: new Date().toISOString(), activeHost: process.env.HOST_ID || "cloud-preview", standbyHost: "not configured", botLatencyMs: 42 },
+  telemetry: { skRooms: 3, skLastSync: new Date().toISOString(), botLatencyMs: 42 },
   rooms: [
     { id: "room-7F2A", mode: "Survival", region: "EU", count: 7, link: "https://sk-serverlist.pages.dev/room/room-7F2A" },
     { id: "room-A19C", mode: "Team Mode", region: "NA", count: 12, link: "https://sk-serverlist.pages.dev/room/room-A19C" },
@@ -42,12 +40,6 @@ function mergeState(saved) {
 
 export async function loadState() {
   await mkdir(dataRoot, { recursive: true });
-  if (redisConfigured()) {
-    const shared = await readSharedState(sharedStateKey);
-    if (shared && typeof shared === "object" && !Array.isArray(shared)) state = mergeState(shared);
-    else await writeSharedState(state, sharedStateKey);
-    return state;
-  }
   try {
     const saved = JSON.parse(await readFile(stateFile, "utf8"));
     if (saved && typeof saved === "object" && !Array.isArray(saved)) state = mergeState(saved);
@@ -58,9 +50,6 @@ export async function loadState() {
 }
 
 export async function refreshState() {
-  if (!redisConfigured()) return state;
-  const shared = await readSharedState(sharedStateKey);
-  if (shared && typeof shared === "object" && !Array.isArray(shared)) state = mergeState(shared);
   return state;
 }
 
@@ -85,8 +74,7 @@ export function guildConfig(id) {
 export async function persist() {
   await mkdir(dataRoot, { recursive: true });
   pending = pending.then(async () => {
-    if (redisConfigured()) await writeSharedState(state, sharedStateKey);
-    else await writeFile(stateFile, JSON.stringify(state, null, 2), "utf8");
+    await writeFile(stateFile, JSON.stringify(state, null, 2), "utf8");
   });
   return pending;
 }

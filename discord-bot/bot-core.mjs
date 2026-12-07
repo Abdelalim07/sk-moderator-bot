@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, Partials, EmbedBuilder, PermissionsBitField } from 'discord.js';
+import { Client, GatewayIntentBits, Partials, EmbedBuilder, PermissionsBitField, SlashCommandBuilder } from 'discord.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -14,6 +14,26 @@ const aliases = {
   newgamedetect: ['newgamedetect', 'كشف-لعبة']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
+const slashCommands = [
+  new SlashCommandBuilder().setName('help').setDescription('Show SK Moderator commands'),
+  new SlashCommandBuilder().setName('ban').setDescription('Ban a member').addUserOption(option => option.setName('user').setDescription('Member to ban').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('unban').setDescription('Unban a user ID').addStringOption(option => option.setName('user_id').setDescription('User ID').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('kick').setDescription('Kick a member').addUserOption(option => option.setName('user').setDescription('Member to kick').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('mute').setDescription('Timeout a member').addUserOption(option => option.setName('user').setDescription('Member to mute').setRequired(true)).addIntegerOption(option => option.setName('minutes').setDescription('Minutes').setMinValue(1).setMaxValue(40320)).addStringOption(option => option.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('unmute').setDescription('Remove a timeout').addUserOption(option => option.setName('user').setDescription('Member to unmute').setRequired(true)),
+  new SlashCommandBuilder().setName('warn').setDescription('Warn a member').addUserOption(option => option.setName('user').setDescription('Member to warn').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason').setRequired(true)),
+  new SlashCommandBuilder().setName('warnings').setDescription('Show a member warning history').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)),
+  new SlashCommandBuilder().setName('removewarn').setDescription('Remove a warning').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addIntegerOption(option => option.setName('number').setDescription('Warning number').setRequired(true).setMinValue(1)),
+  new SlashCommandBuilder().setName('clear').setDescription('Delete recent messages').addIntegerOption(option => option.setName('amount').setDescription('1-100 messages').setMinValue(1).setMaxValue(100)),
+  new SlashCommandBuilder().setName('lock').setDescription('Lock the current channel'),
+  new SlashCommandBuilder().setName('unlock').setDescription('Unlock the current channel'),
+  new SlashCommandBuilder().setName('slowmode').setDescription('Set channel slowmode').addIntegerOption(option => option.setName('seconds').setDescription('0-21600 seconds').setMinValue(0).setMaxValue(21600)),
+  new SlashCommandBuilder().setName('nick').setDescription('Change a member nickname').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addStringOption(option => option.setName('nickname').setDescription('New nickname')),
+  new SlashCommandBuilder().setName('role').setDescription('Add or remove a role').addStringOption(option => option.setName('action').setDescription('Action').setRequired(true).addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })).addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addRoleOption(option => option.setName('role').setDescription('Role').setRequired(true)),
+  new SlashCommandBuilder().setName('move').setDescription('Move a member to a voice channel').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addChannelOption(option => option.setName('channel').setDescription('Voice channel').setRequired(true)),
+  new SlashCommandBuilder().setName('track').setDescription('Track a player').addStringOption(option => option.setName('player').setDescription('Player name').setRequired(true)).addStringOption(option => option.setName('duration').setDescription('forever or join count')),
+  new SlashCommandBuilder().setName('tracklist').setDescription('Show active player trackers'),
+].map(command => command.toJSON());
 const parse = (message, config) => {
   if (!message.content.startsWith(config.prefix)) return null;
   const parts = message.content.slice(config.prefix.length).trim().match(/(?:[^\s"]+|"[^"]*")+/g) || [];
@@ -21,7 +41,13 @@ const parse = (message, config) => {
   const custom = Object.entries(config.aliases || {}).find(([, values]) => Array.isArray(values) && values.map(String).map(value => value.toLowerCase()).includes(raw));
   return { name: custom?.[0] || commandMap.get(raw) || raw, args: parts.map(value => value.replace(/^"|"$/g, '')) };
 };
-const embed = (title, description, color = 0x5865f2) => new EmbedBuilder().setTitle(title).setDescription(description).setColor(color).setTimestamp().setFooter({ text: 'SK Moderator • Shadow Kings' });
+const embed = (title, description, color = 0x09090b) => new EmbedBuilder()
+  .setAuthor({ name: 'SK MODERATOR • SHADOW KINGS' })
+  .setTitle(title)
+  .setDescription(description)
+  .setColor([0xef4444, 0xf59e0b].includes(color) ? 0x9f1239 : 0x09090b)
+  .setTimestamp()
+  .setFooter({ text: 'SK Moderator • Secure moderation system' });
 const reply = (message, title, description, color) => message.reply({ embeds: [embed(title, description, color)] }).catch(() => message.channel.send({ embeds: [embed(title, description, color)] }));
 const moderator = (message, config) => message.member?.permissions.has(PermissionsBitField.Flags.ManageGuild) || message.member?.permissions.has(PermissionsBitField.Flags.Administrator) || config.modRoles.some(id => message.member?.roles.cache.has(id));
 const allowed = (message, config, name) => {
@@ -61,12 +87,47 @@ async function punish(message, config, commandName, label, member, reason, opera
   }
 }
 
+function interactionAsMessage(interaction) {
+  const options = interaction.options;
+  const user = options.getUser('user');
+  const member = options.getMember('user') || (user ? interaction.guild?.members.cache.get(user.id) : null);
+  const role = options.getRole('role');
+  const channel = options.getChannel('channel');
+  const args = [];
+  if (interaction.commandName === 'unban') args.push(options.getString('user_id'));
+  else if (['ban', 'kick', 'mute'].includes(interaction.commandName)) { args.push(member?.id); if (interaction.commandName === 'mute') args.push(options.getInteger('minutes') || 10); args.push(options.getString('reason') || 'No reason provided'); }
+  else if (['unmute', 'warnings'].includes(interaction.commandName)) args.push(member?.id);
+  else if (interaction.commandName === 'warn') args.push(member?.id, options.getString('reason') || 'No reason provided');
+  else if (interaction.commandName === 'removewarn') args.push(member?.id, options.getInteger('number'));
+  else if (interaction.commandName === 'clear') args.push(options.getInteger('amount') || 10);
+  else if (interaction.commandName === 'slowmode') args.push(options.getInteger('seconds') || 0);
+  else if (interaction.commandName === 'nick') args.push(member?.id, options.getString('nickname') || '');
+  else if (interaction.commandName === 'role') args.push(options.getString('action'), member?.id);
+  else if (interaction.commandName === 'move') args.push(member?.id);
+  else if (interaction.commandName === 'track') args.push(options.getString('player'), options.getString('duration') || 'forever');
+  if (role) args.push(role.id);
+  return {
+    guild: interaction.guild,
+    member: interaction.member,
+    author: interaction.user,
+    client: interaction.client,
+    channel: interaction.channel,
+    content: `!${interaction.commandName} ${args.filter(value => value !== undefined && value !== null).join(' ')}`,
+    mentions: { members: { first: () => member }, roles: { first: () => role }, channels: { find: predicate => channel && predicate(channel) ? channel : null } },
+    delete: async () => {},
+    reply: payload => interaction.replied || interaction.deferred ? interaction.followUp(payload) : interaction.reply(payload),
+  };
+}
+
 export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
   let trackerTimer;
   client.once('ready', async () => {
     client.user.setPresence({ status: 'online', activities: [{ name: 'SK • !help', type: 0 }] });
-    for (const guild of client.guilds.cache.values()) guildConfig(guild.id);
+    for (const guild of client.guilds.cache.values()) {
+      guildConfig(guild.id);
+      await guild.commands.set(slashCommands).catch(() => {});
+    }
     await persist();
     onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online' });
     trackerTimer = startTracker({ client });
@@ -122,6 +183,14 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (cmd.name === 'track') { const forever = String(cmd.args[1] || 'forever').toLowerCase() === 'forever'; const count = Number(cmd.args[1]); getState().trackers.push({ id: randomUUID(), guildId: message.guild.id, requesterId: message.author.id, playerName: cmd.args[0], forever, remaining: forever ? null : (Number.isFinite(count) && count > 0 ? count : 1), channelId: message.channel.id, status: 'Watching / Offline' }); await persist(); return reply(message, 'Tracker armed', `Watching **${cmd.args[0]}** — ${forever ? 'Forever' : `${cmd.args[1]} join(s)`}.`, 0x23a55a); }
     if (cmd.name === 'tracklist') return reply(message, 'Active trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => `**${item.playerName}** · ${item.forever ? 'Forever' : `${item.remaining} remaining`} · ${item.status || 'Watching / Offline'}`).join('\n') || 'No active trackers.'), 0x8b93ff);
     if (cmd.name === 'newgamedetect') { const enabled = cmd.args[0] === 'on'; config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
+  });
+  client.on('interactionCreate', async interaction => {
+    if (!interaction.isChatInputCommand() || !interaction.guild || interaction.user.bot) return;
+    const config = guildConfig(interaction.guild.id);
+    const message = interactionAsMessage(interaction);
+    if (!allowed(message, config, interaction.commandName)) return interaction.reply({ embeds: [embed('Command unavailable', 'This command is disabled or restricted in this channel.', 0xef4444)], ephemeral: true });
+    if (!moderator(message, config) && !['track', 'tracklist'].includes(interaction.commandName)) return interaction.reply({ embeds: [embed('Moderator access required', 'You do not have permission to use this command.', 0xef4444)], ephemeral: true });
+    client.emit('messageCreate', message);
   });
   client.on('guildMemberAdd', member => recordAudit(client, { type: 'member-join', guildId: member.guild.id, userId: member.id }, { kind: 'members', title: 'Member joined', description: `<@${member.id}> joined the server.`, color: 0x23a55a }));
   client.on('guildMemberRemove', member => recordAudit(client, { type: 'member-leave', guildId: member.guild.id, userId: member.id }, { kind: 'members', title: 'Member left', description: `**${member.user?.tag || member.id}** left the server.`, color: 0xef4444 }));
