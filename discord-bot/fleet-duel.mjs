@@ -32,8 +32,7 @@ export async function hostFleetDuel({ preset, guildId, discordUserId, requestId,
       'Idempotency-Key': idempotencyKey,
     },
     body: JSON.stringify({
-      guildId, discordUserId, preset: String(preset).trim().toUpperCase(),
-      region: selected.region, name: selected.name, requestId: idempotencyKey,
+      guildId, discordUserId, preset: String(preset).trim().toUpperCase(), requestId: idempotencyKey,
     }),
     signal: AbortSignal.timeout(82000),
   });
