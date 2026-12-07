@@ -5,47 +5,85 @@ import { normalizeRooms, normalizePlayerName, gameDurationLabel, trackerDestinat
 
 const endpoint = process.env.SK_SERVERLIST_URL || 'https://sk-serverlist.pages.dev/';
 const pollMs = Math.max(5000, Number(process.env.SK_POLL_MS || 12000));
+const serverFeedPaths = [
+  '/api/radar/official/simstatus',
+  '/api/radar/community/simstatus',
+  '/api/radar/pixel/simstatus',
+  '/api/radar/site/servers',
+];
 let runtime;
 let previousRoomIds = new Set();
 let initialized = false;
 let polling = false;
 
-function embeddedJson(text) {
-  for (const match of text.matchAll(/<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/giu)) {
-    try { const parsed = normalizeRooms(JSON.parse(match[1])); if (parsed.length) return parsed; } catch {}
-  }
-  return [];
+function endpointUrl(path) {
+  return new URL(path, endpoint).toString();
 }
-function htmlRooms(text) {
-  const rows = [];
-  const pattern = /data-(?:room-id|room_id)=["']([^"']+)["'][^>]*data-(?:mode|type)=["']([^"']+)["'][^>]*data-region=["']([^"']+)["'][^>]*data-(?:count|players)=["'](\d+)["']/giu;
-  for (const match of text.matchAll(pattern)) rows.push({ id: match[1], mode: match[2], region: match[3], count: Number(match[4]), link: '', players: [] });
-  return normalizeRooms(rows);
-}
-async function fetchRooms() {
-  const response = await fetch(endpoint, { headers: { accept: 'application/json,text/html' }, signal: AbortSignal.timeout(8000) });
-  if (!response.ok) throw new Error('SK serverlist HTTP ' + response.status);
+
+async function fetchJson(path) {
+  const response = await fetch(endpointUrl(path), {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error('SK Serverlist API ' + path + ' returned HTTP ' + response.status);
   const text = await response.text();
-  try {
-    const parsed = normalizeRooms(JSON.parse(text));
-    if (parsed.length || text.trim().startsWith('{') || text.trim().startsWith('[')) return parsed;
-  } catch {}
-  const embedded = embeddedJson(text);
-  if (embedded.length) return embedded;
-  const cards = htmlRooms(text);
-  if (cards.length) return cards;
-  throw new Error('SK serverlist returned no supported room data.');
+  if (text.length > 8 * 1024 * 1024) throw new Error('SK Serverlist response exceeded the 8 MB safety limit.');
+  try { return JSON.parse(text); }
+  catch { throw new Error('SK Serverlist API ' + path + ' returned invalid JSON.'); }
 }
+
+function serverRows(value) {
+  if (Array.isArray(value)) return value;
+  if (Array.isArray(value?.servers)) return value.servers;
+  if (Array.isArray(value?.data?.servers)) return value.data.servers;
+  return null;
+}
+
+async function fetchServerList() {
+  let emptyResult = null;
+  const failures = [];
+  for (const path of serverFeedPaths) {
+    try {
+      const data = await fetchJson(path);
+      const rows = serverRows(data);
+      if (!rows) throw new Error('Unexpected server-list response shape.');
+      if (rows.length) return data;
+      emptyResult = data;
+    } catch (error) {
+      failures.push(path + ': ' + error.message);
+    }
+  }
+  if (emptyResult) return emptyResult;
+  throw new Error('All SK room-list sources failed: ' + failures.join(' | '));
+}
+
+async function fetchRooms() {
+  const [serverList, scoreResult] = await Promise.all([
+    fetchServerList(),
+    fetchJson('/api/radar/pixel/games').catch(error => {
+      throw new Error('SK player-score feed unavailable: ' + error.message);
+    }),
+  ]);
+  if (!Array.isArray(scoreResult)) throw new Error('SK player-score feed returned an unsupported response shape.');
+  const rooms = normalizeRooms(serverList, scoreResult);
+  if (rooms.some(room => room.count > 0) && scoreResult.length > 0 && !rooms.some(room => room.players.length > 0)) {
+    throw new Error('SK player-score feed contained no recognized player roster fields; retaining the last tracker snapshot.');
+  }
+  return rooms;
+}
+
 function channelFor(guild, reference) {
   if (!guild || !reference) return null;
   const normalized = String(reference).replace(/^<#?|>$/gu, '');
   return guild.channels.cache.get(normalized) || guild.channels.cache.find(channel => channel.name === normalized) || null;
 }
+
 function trackerNotice(tracker, room, playerName, observedAt) {
+  const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\b\p{L}/gu, value => value.toUpperCase());
   const fields = [
     { name: 'PLAYER', value: '**' + playerName + '**', inline: true },
-    { name: 'GAME', value: String(room.name || room.id).slice(0, 1024), inline: true },
-    { name: 'GAME MODE', value: String(room.mode || 'Unknown').slice(0, 1024), inline: true },
+    { name: 'GAME', value: String(room.name || room.roomId || room.id).slice(0, 1024), inline: true },
+    { name: 'GAME MODE', value: mode.slice(0, 1024), inline: true },
     { name: 'REGION', value: String(room.region || 'Unknown').slice(0, 1024), inline: true },
     { name: 'PLAYERS', value: String(Number.isFinite(room.count) ? room.count : 'Unknown'), inline: true },
     { name: 'GAME DURATION', value: gameDurationLabel(room, observedAt), inline: true },
@@ -62,6 +100,7 @@ function trackerNotice(tracker, room, playerName, observedAt) {
     allowedMentions: { parse: [], repliedUser: false },
   };
 }
+
 async function deliverDestination(tracker, room, playerName, observedAt, destination) {
   const guild = runtime.client.guilds.cache.get(tracker.guildId);
   const notice = trackerNotice(tracker, room, playerName, observedAt);
@@ -76,6 +115,7 @@ async function deliverDestination(tracker, room, playerName, observedAt, destina
   const result = await sendSafeDM(user, notice);
   return { sent: result.sent, status: result.status };
 }
+
 async function processTrackerPresence(state, tracker, room, playerName, now) {
   const key = tracker.id + ':' + room.id + ':' + normalizePlayerName(playerName);
   state.trackerSessions ||= {};
@@ -131,7 +171,7 @@ async function announceNewGame(room) {
         allowedMentions: { parse: mention === '@here' || mention === '@everyone' ? ['everyone'] : [] },
         embeds: [new EmbedBuilder()
           .setTitle('NEW SK GAME DETECTED')
-          .setDescription('**' + (room.name || room.id) + '** · ' + room.mode + ' · ' + room.region + ' · **' + room.count + '** players\n' + (room.link ? '[Open Game Room](' + room.link + ')' : 'Room link unavailable'))
+          .setDescription('**' + (room.name || room.roomId || room.id) + '** · ' + room.mode + ' · ' + room.region + ' · **' + room.count + '** players\n' + (room.link ? '[Open Game Room](' + room.link + ')' : 'Room link unavailable'))
           .setColor(0x941b2b)
           .setTimestamp()
           .setFooter({ text: 'DEV BY ABDELALIM  •  SHADOW KINGS' })],

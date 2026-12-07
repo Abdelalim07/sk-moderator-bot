@@ -35,6 +35,43 @@ test('administrator authorization is independent from moderator authorization', 
   assert.equal(isAdmin({ ...adminRole, id: 'owner', roles: { cache: new Map() } }, {}, 'owner'), true);
 });
 
+test('tracking consumes the SK Serverlist grouped simstatus and Pixelmelt roster contract', () => {
+  const address = '203.0.113.12:443';
+  const rooms = normalizeRooms([{
+    address,
+    location: 'Europe',
+    current_players: 3,
+    systems: [{
+      id: 741,
+      name: 'SK Public Arena',
+      mode: 'team',
+      players: 3,
+      time: 865,
+      open: true,
+      unlisted: false,
+    }],
+  }], [{
+    compositeId: '741@' + address,
+    name: 'SK Public Arena',
+    updatedAt: '2026-12-07T12:00:00.000Z',
+    players: {
+      one: { player_name: '[SK] Abdelalim' },
+      two: { player_name: 'PilotTwo' },
+      three: { name: 'PilotThree' },
+    },
+  }]);
+  assert.equal(rooms.length, 1);
+  assert.equal(rooms[0].id, '741@' + address);
+  assert.equal(rooms[0].name, 'SK Public Arena');
+  assert.equal(rooms[0].mode, 'team');
+  assert.equal(rooms[0].region, 'Europe');
+  assert.equal(rooms[0].count, 3);
+  assert.deepEqual(rooms[0].players, ['[SK] Abdelalim', 'PilotTwo', 'PilotThree']);
+  assert.equal(rooms[0].durationSeconds, 865);
+  assert.equal(rooms[0].link, 'https://starblast.io/#741@' + address);
+  assert.equal(gameDurationLabel(rooms[0], '2026-12-07T12:00:00.000Z'), 'Game duration: 00:14:25');
+});
+
 test('tracking normalizes clan-tagged names and reliable room fields', () => {
   assert.equal(normalizePlayerName('[SK] Abdelalim'), 'abdelalim');
   const rooms = normalizeRooms({ rooms: [{ id: 'r1', name: 'EU Room', mode: 'Team Mode', players: ['[SK] Abdelalim'], startTime: '2026-12-07T10:00:00Z', link: 'https://example.com/room/r1' }] });
