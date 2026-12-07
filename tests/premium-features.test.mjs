@@ -53,7 +53,7 @@ test('tracking consumes the SK Serverlist grouped simstatus and Pixelmelt roster
   }], [{
     compositeId: '741@' + address,
     name: 'SK Public Arena',
-    updatedAt: '2026-12-07T12:00:00.000Z',
+    updatedAt: new Date().toISOString(),
     players: {
       one: { player_name: '[SK] Abdelalim' },
       two: { player_name: 'PilotTwo' },
