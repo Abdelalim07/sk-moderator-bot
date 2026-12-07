@@ -7,6 +7,8 @@ import { startTracker } from './tracker.mjs';
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
+import { isDuelAuthorized, grantDuelAccess, revokeDuelAccess, listDuelAccess } from './duel-access.mjs';
+import { hostFleetDuel, resolveDuelPreset } from './fleet-duel.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -15,7 +17,7 @@ const aliases = {
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'رتبة'],
   move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'],
   newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
-  announce: ['announce', 'broadcast', 'اعلان']
+  announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
 const slashCommands = [
@@ -41,6 +43,13 @@ const slashCommands = [
   new SlashCommandBuilder().setName('prefix').setDescription('Change the server command prefix').addStringOption(option => option.setName('value').setDescription('One or more prefix characters').setRequired(true).setMinLength(1).setMaxLength(3)),
   new SlashCommandBuilder().setName('alias').setDescription('Add or remove a command alias').addStringOption(option => option.setName('command').setDescription('Command name').setRequired(true)).addStringOption(option => option.setName('alias').setDescription('Alias text').setRequired(true)).addStringOption(option => option.setName('action').setDescription('Add or remove').addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })),
   new SlashCommandBuilder().setName('announce').setDescription('Send an administrator announcement').addStringOption(option => option.setName('destination').setDescription('Delivery destination').setRequired(true).addChoices({ name: 'Channel', value: 'channel' }, { name: 'Direct message', value: 'dm' })).addStringOption(option => option.setName('message').setDescription('Announcement text').setRequired(true).setMaxLength(2000)).addChannelOption(option => option.setName('channel').setDescription('Destination text channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)).addUserOption(option => option.setName('recipient').setDescription('DM recipient')).addMentionableOption(option => option.setName('mention').setDescription('Optional user or role to mention')).addBooleanOption(option => option.setName('mass_mentions').setDescription('Explicitly allow @here and @everyone')),
+  new SlashCommandBuilder().setName('duel').setDescription('Host SK Fleet Duel presets from Discord')
+    .addSubcommand(sub => sub.setName('host').setDescription('Host an SK Fleet Duel preset').addStringOption(option => option.setName('room').setDescription('Fleet Duel preset').setRequired(true).addChoices({ name: 'EU-1 Europe', value: 'EU-1' }, { name: 'NA-1 America', value: 'NA-1' }, { name: 'AS-1 Asia', value: 'AS-1' })))
+    .addSubcommand(sub => sub.setName('info').setDescription('Show available Duel presets'))
+    .addSubcommandGroup(group => group.setName('access').setDescription('Owner-managed Duel hosting permissions')
+      .addSubcommand(sub => sub.setName('grant').setDescription('Grant a user or role permission to host').addMentionableOption(option => option.setName('target').setDescription('User or role').setRequired(true)))
+      .addSubcommand(sub => sub.setName('revoke').setDescription('Revoke a user or role hosting permission').addMentionableOption(option => option.setName('target').setDescription('User or role').setRequired(true)))
+      .addSubcommand(sub => sub.setName('list').setDescription('List authorized Duel hosts'))),
 ].map(command => command.toJSON());
 const parse = (message, config) => parseCommand(message.content, config, aliases);
 const embed = (title, description, color = 0x09090b) => new EmbedBuilder()
@@ -183,6 +192,7 @@ async function interactionAsMessage(interaction, actorMember) {
   const destinationChannel = options.getChannel('destination_channel');
   const recipient = options.getUser('recipient');
   const mentionable = options.getMentionable('mention');
+  const duelTarget = interaction.commandName === 'duel' ? options.getMentionable('target') : null;
   const name = interaction.commandName;
   let args = [];
   if (['ban', 'kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
@@ -205,14 +215,20 @@ async function interactionAsMessage(interaction, actorMember) {
     const mentionText = mentionableToken(mentionable);
     args = [destination, targetId, options.getString('message') || '', mentionText, ...(options.getBoolean('mass_mentions') ? ['--mass'] : [])];
   }
+  else if (name === 'duel') {
+    const group = options.getSubcommandGroup(false);
+    const subcommand = options.getSubcommand(false);
+    if (group === 'access') args = ['access', subcommand, duelTarget?.user ? 'user' : 'role', duelTarget?.id || ''];
+    else args = [subcommand, options.getString('room') || ''];
+  }
   return {
     guild: interaction.guild, member: actorMember, author: interaction.user,
     client: interaction.client, channel: interaction.channel,
     commandName: name, commandArgs: args,
     mentions: {
       members: { first: () => targetMember || (mentionable?.user ? mentionable : null) },
-      users: { first: () => recipient || targetMember?.user || (mentionable?.user || null) },
-      roles: { first: () => role || (mentionable && !mentionable.user ? mentionable : null) },
+      users: { first: () => recipient || targetMember?.user || (duelTarget?.user || mentionable?.user || null) },
+      roles: { first: () => role || (duelTarget && !duelTarget.user ? duelTarget : null) || (mentionable && !mentionable.user ? mentionable : null) },
       channels: { first: () => selectedChannel || destinationChannel || null, find: predicate => [selectedChannel, destinationChannel].find(channel => channel && predicate(channel)) || null },
     },
     delete: async () => {},
@@ -253,9 +269,96 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', 0xef4444);
     if (config.commands?.[cmd.name]?.autoDelete && typeof message.delete === 'function') await message.delete().catch(() => {});
     if (cmd.name === 'help') return helpReply(message, config);
+    if (cmd.name === 'duel') {
+      const args = cmd.args || [];
+      const owner = message.author.id === message.guild.ownerId;
+      const section = String(args[0] || '').toLowerCase();
+      if (section === 'info') return reply(message, 'SK FLEET DUEL PRESETS',
+        '**EU-1** — Europe\n**NA-1** — America\n**AS-1** — Asia\n\nUse !duel host <preset> or /duel host.', 0x941b2b);
+      if (section === 'access') {
+        if (!owner) return reply(message, 'OWNER ONLY', 'Only this Discord server’s owner can grant, revoke, or list Duel hosting access.', 0xef4444);
+        const action = String(args[1] || '').toLowerCase();
+        const grants = listDuelAccess(config.duelAccess);
+        if (action === 'list') {
+          const users = grants.users.map(row => '<@' + row.id + '> · granted ' + (row.grantedAt || 'date unavailable')).join('\n') || 'None';
+          const roles = grants.roles.map(row => '<@&' + row.id + '> · granted ' + (row.grantedAt || 'date unavailable')).join('\n') || 'None';
+          return reply(message, 'DUEL HOST ACCESS', '**Permanent server owner**\n<@' + message.guild.ownerId + '>\n\n**Authorized users**\n' + users + '\n\n**Authorized roles**\n' + roles, 0x941b2b);
+        }
+        if (!['grant','revoke'].includes(action)) return reply(message, 'DUEL ACCESS SYNTAX', '!duel access grant @user|@role\n!duel access revoke @user|@role\n!duel access list', 0xef4444);
+        const user = message.mentions.users.first();
+        const role = message.mentions.roles.first();
+        const kind = user ? 'users' : role ? 'roles' : null;
+        const target = user || role;
+        if (!target || !kind) return reply(message, 'TARGET REQUIRED', 'Mention one server member or one server role.', 0xef4444);
+        if (user) {
+          if (user.id === message.guild.ownerId) return reply(message, 'OWNER ALREADY AUTHORIZED', 'The server owner has permanent hosting access.', 0xef4444);
+          const member = await message.guild.members.fetch(user.id).catch(() => null);
+          if (!member) return reply(message, 'MEMBER NOT FOUND', 'The selected user must be a current member of this Discord server.', 0xef4444);
+        } else {
+          const guildRole = message.guild.roles.cache.get(role.id);
+          if (!guildRole || guildRole.id === message.guild.id) return reply(message, 'INVALID ROLE', 'Select a valid non-everyone role from this server.', 0xef4444);
+          if (message.member.roles.cache.has(role.id)) return reply(message, 'OWNER ALREADY AUTHORIZED', 'You already have permanent owner access; granting one of your own roles is unnecessary.', 0xef4444);
+        }
+        try {
+          config.duelAccess = action === 'grant'
+            ? grantDuelAccess(config.duelAccess, kind, target.id, message.author.id)
+            : revokeDuelAccess(config.duelAccess, kind, target.id);
+          await persist();
+          recordAudit(message.client, { type: 'duel-access', guildId: message.guild.id, executorId: message.author.id, action, targetType: kind, targetId: target.id }, {
+            title: action === 'grant' ? 'Duel hosting access granted' : 'Duel hosting access revoked',
+            description: (kind === 'users' ? 'User <@' + target.id + '>' : 'Role <@&' + target.id + '>') + ' · ' + action + ' by server owner.',
+            color: action === 'grant' ? 0x23a55a : 0xef4444,
+          });
+          return reply(message, action === 'grant' ? 'DUEL ACCESS GRANTED' : 'DUEL ACCESS REVOKED',
+            (kind === 'users' ? '<@' + target.id + '>' : '<@&' + target.id + '>') + (action === 'grant' ? ' can now host' : ' can no longer host') + ' SK Fleet Duel presets through this bot.', action === 'grant' ? 0x23a55a : 0xef4444);
+        } catch (error) { return reply(message, 'ACCESS UPDATE FAILED', error.message, 0xef4444); }
+      }
+      if (section !== 'host') return reply(message, 'SK DUEL COMMANDS', '!duel host EU-1\n!duel access grant @user|@role\n!duel access revoke @user|@role\n!duel access list\n!duel info', 0x941b2b);
+      const roleIds = message.member?.roles?.cache ? [...message.member.roles.cache.keys()] : [];
+      if (!isDuelAuthorized({ guildOwnerId: message.guild.ownerId, userId: message.author.id, roleIds, access: config.duelAccess }))
+        return reply(message, 'ACCESS DENIED', 'You are not authorized to host Fleet Duel rooms through SK Moderator. Contact the Discord server owner to request access.', 0xef4444);
+      const preset = String(args[1] || '').trim().toUpperCase();
+      if (!resolveDuelPreset(preset)) return reply(message, 'INVALID DUEL PRESET', 'Choose EU-1, NA-1, or AS-1. Use !duel info for details.', 0xef4444);
+      const rateNow = Date.now();
+      config.duelLaunchAttempts ||= {};
+      const previous = config.duelLaunchAttempts[message.author.id];
+      const replay = previous && previous.preset === preset && rateNow - previous.at < 7200000;
+      if (!replay) {
+        config.duelRateLimit ||= { users: {}, guild: { startedAt: rateNow, count: 0 } };
+        config.duelRateLimit.users ||= {};
+        config.duelRateLimit.guild ||= { startedAt: rateNow, count: 0 };
+        const rate = config.duelRateLimit;
+        if (rateNow - Number(rate.users[message.author.id] || 0) < 15000)
+          return reply(message, 'DUEL RATE LIMIT', 'Please wait 15 seconds between new Duel hosting requests.', 0xef4444);
+        if (rateNow - Number(rate.guild.startedAt || 0) >= 60000) rate.guild = { startedAt: rateNow, count: 0 };
+        if (Number(rate.guild.count || 0) >= 4)
+          return reply(message, 'GUILD RATE LIMIT', 'This server has reached its four new Duel launches per minute limit. Try again shortly.', 0xef4444);
+        rate.users[message.author.id] = rateNow;
+        rate.guild.count = Number(rate.guild.count || 0) + 1;
+      }
+      const attempt = replay ? previous : { preset, key: randomUUID(), at: rateNow };
+      config.duelLaunchAttempts[message.author.id] = attempt;
+      await persist();
+      try {
+        const room = await hostFleetDuel({ preset, guildId: message.guild.id, discordUserId: message.author.id, requestId: attempt.key });
+        delete config.duelLaunchAttempts[message.author.id];
+        await persist();
+        recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, roomId: room.id, status: room.status }, {
+          title: 'Fleet Duel hosted', description: '**' + preset + '** · ' + room.id + ' · requested by <@' + message.author.id + '>', color: 0x23a55a,
+        });
+        return reply(message, 'SK FLEET DUEL HOSTED', '**Preset:** ' + preset + '\n**Room:** ' + (room.name || preset) + '\n**Room ID:** ' + room.id + '\n**Status:** ' + room.status + '\n**Host:** <@' + message.author.id + '>\n**Join:** ' + room.invite + '\n\nThe Fleet backend confirmed the live room invitation.', 0x23a55a);
+      } catch (error) {
+        if (!error.uncertain && error.status !== 504) { delete config.duelLaunchAttempts[message.author.id]; await persist(); }
+        recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, status: 'failed', code: error.code || 'HOST_FAILED' }, {
+          title: 'Fleet Duel hosting failed', description: '**' + preset + '** · requested by <@' + message.author.id + '> · ' + (error.code || 'HOST_FAILED'), color: 0xef4444,
+        });
+        return reply(message, 'DUEL HOSTING FAILED', (error.message || 'The Fleet hosting service is unavailable.') + '\n\n' + (error.uncertain || error.status === 504 ? 'The result may be uncertain. Re-run the same preset shortly to safely reuse the request ID; check Hosted Rooms before choosing another preset.' : 'No successful hosting confirmation was received.'), 0xef4444);
+      }
+    }
+
     if (cmd.name === 'announce') {
       if (!administrator(message, config)) return reply(message, 'Access Restricted', 'This command is limited to the server owner, native Administrators, and configured Administrator Roles.', 0xef4444);
-    } else if (!moderator(message, config) && !['track', 'tracklist'].includes(cmd.name)) {
+    } else if (!moderator(message, config) && !['track', 'tracklist', 'duel'].includes(cmd.name)) {
       return reply(message, 'Moderator Access Required', 'You need a configured Moderator role or Manage Server permission to use this command.', 0xef4444);
     }
     const member = await target(message, cmd.args[0]);

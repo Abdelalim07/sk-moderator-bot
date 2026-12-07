@@ -11,6 +11,7 @@ const defaults = {
       prefix: "!",
       modRoles: [],
       adminRoles: [],
+      duelAccess: { users: [], roles: [] },
       logChannels: { all: "mod-logs", avatars: "avatar-logs", members: "member-logs", messages: "message-logs" },
       aliases: { ban: ["حظر"], clear: ["مسح"], mute: ["اسكات"] },
       commands: {},
@@ -39,6 +40,10 @@ function normalizeGuild(id, saved = {}) {
     name: saved.name || id,
     modRoles: Array.isArray(saved.modRoles) ? saved.modRoles : [],
     adminRoles: Array.isArray(saved.adminRoles) ? saved.adminRoles : [],
+    duelAccess: {
+      users: Array.isArray(saved.duelAccess?.users) ? saved.duelAccess.users : [],
+      roles: Array.isArray(saved.duelAccess?.roles) ? saved.duelAccess.roles : [],
+    },
     logChannels: { ...base.logChannels, ...(saved.logChannels || {}) },
     aliases: { ...base.aliases, ...(saved.aliases || {}) },
     commands: saved.commands && typeof saved.commands === "object" ? saved.commands : {},

@@ -13,6 +13,7 @@ A premium single-host Discord moderation bot and operations dashboard for Shadow
 - Retry-aware tracker delivery with per-destination delivery state and join-session deduplication.
 - SK Serverlist room metadata, direct room links where available, and honest observed-duration fallback.
 - Administrator-only `announce` / `broadcast` with opt-in mass mentions.
+- Direct Discord hosting for the existing SK Fleet Tools Duel presets, with server-owner-managed user/role access.
 - Configurable audit-log channels, warnings, avatar snapshots, and new-game alerts.
 - OAuth dashboard state scoped to servers the signed-in user can manage; STATUS_TOKEN is read-only.
 - Atomic local JSON persistence through `BOT_DATA_DIR`.
@@ -65,7 +66,33 @@ For backwards compatibility, omitting the destination keeps the previous dual-de
 
 Room start timestamps are used only when present in the serverlist response. Otherwise, the embed reports "Observed by SK for" based on the bot's first persisted observation of that room; this is not represented as the real game duration.
 
-### Aliases
+### SK Fleet Duel hosting
+
+The server owner is the only authorized host by default. Discord Administrator and moderator permissions do not grant Duel access.
+
+```text
+!duel info
+!duel host EU-1
+!duel host NA-1
+!duel host AS-1
+!duel access grant @user
+!duel access grant @role
+!duel access revoke @user
+!duel access revoke @role
+!duel access list
+```
+
+The equivalent slash commands are available under `/duel`. Access grants are stored in the bot's persistent `BOT_DATA_DIR` state file. The bot calls the authenticated SK Serverlist gateway, which starts the same SK Duel backend session as Fleet Tools; it does not create a parallel hosting engine. A successful reply requires a backend-confirmed Starblast invitation.
+
+Required Railway variables:
+
+```env
+SK_FLEET_BOT_SECRET=<same-long-random-secret-configured-in-Cloudflare>
+SK_FLEET_BOT_URL=https://sk-serverlist.pages.dev/api/bot/duel/host
+```
+
+Configure the matching `DUEL_BOT_SECRET` Cloudflare Pages secret and `DUEL_BOT_GUILD_IDS` allowlist on the Serverlist Worker. The gateway also requires the existing `HOST_API_URL` and `HOST_API_SECRET` bindings to reach the private Railway Duel host. Keep the bot secret identical on Railway and Cloudflare, at least 32 characters, and never commit it.
+
 
 ```text
 !alias clear Cls add
