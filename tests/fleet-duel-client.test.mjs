@@ -22,7 +22,7 @@ test('sends an authenticated, idempotent Fleet preset request', async () => {
   assert.equal(request.options.headers.Authorization, 'Bearer test-secret');
   assert.equal(request.options.headers['Idempotency-Key'], key);
   assert.deepEqual(JSON.parse(request.options.body), {
-    guildId, discordUserId: userId, preset: 'EU-1', region: 'Europe', name: 'EU-1', requestId: key,
+    guildId, discordUserId: userId, preset: 'EU-1', requestId: key,
   });
 });
 
