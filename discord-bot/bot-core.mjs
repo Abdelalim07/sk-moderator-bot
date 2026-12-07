@@ -63,12 +63,13 @@ async function punish(message, config, commandName, label, member, reason, opera
 
 export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
+  let trackerTimer;
   client.once('ready', async () => {
     client.user.setPresence({ status: 'online', activities: [{ name: 'SK • !help', type: 0 }] });
     for (const guild of client.guilds.cache.values()) guildConfig(guild.id);
     await persist();
     onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online' });
-    startTracker({ client });
+    trackerTimer = startTracker({ client });
   });
   client.on('messageCreate', async message => {
     if (!message.guild || message.author.bot) return;
@@ -135,5 +136,5 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     for (const [label, url] of [['old', oldUrl], ['new', newUrl]]) { const response = await fetch(url).catch(() => null); if (response?.ok) await writeFile(path.join(dir, `${after.id}-${Date.now()}-${label}.png`), Buffer.from(await response.arrayBuffer())); }
     for (const guild of client.guilds.cache.values()) if (guild.members.cache.has(after.id)) recordAudit(client, { type: 'avatar-change', guildId: guild.id, userId: after.id }, { kind: 'avatars', title: 'Avatar changed', description: `<@${after.id}> · ${after.id}\nOld and new avatar snapshots saved to the bot cache.`, color: 0x8b93ff });
   });
-  return { client, async login(token) { await client.login(token); }, destroy() { return client.destroy(); } };
+  return { client, async login(token) { await client.login(token); }, destroy() { if (trackerTimer) clearInterval(trackerTimer); trackerTimer = undefined; return client.destroy(); } };
 }
