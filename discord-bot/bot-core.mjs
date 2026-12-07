@@ -297,7 +297,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         } else {
           const guildRole = message.guild.roles.cache.get(role.id);
           if (!guildRole || guildRole.id === message.guild.id) return reply(message, 'INVALID ROLE', 'Select a valid non-everyone role from this server.', 0xef4444);
-          if (message.member.roles.cache.has(role.id)) return reply(message, 'OWNER ALREADY AUTHORIZED', 'You already have permanent owner access; granting one of your own roles is unnecessary.', 0xef4444);
+          if (action === 'grant' && message.member.roles.cache.has(role.id)) return reply(message, 'OWNER ALREADY AUTHORIZED', 'You already have permanent owner access; granting one of your own roles is unnecessary.', 0xef4444);
         }
         try {
           config.duelAccess = action === 'grant'
