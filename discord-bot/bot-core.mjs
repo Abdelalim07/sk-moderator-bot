@@ -7,6 +7,8 @@ import { startTracker } from './tracker.mjs';
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
+import { isDuelAuthorized, grantDuelAccess, revokeDuelAccess, listDuelAccess } from './duel-access.mjs';
+import { hostFleetDuel, resolveDuelPreset } from './fleet-duel.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -15,7 +17,7 @@ const aliases = {
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'رتبة'],
   move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'],
   newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
-  announce: ['announce', 'broadcast', 'اعلان']
+  announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
 const slashCommands = [
@@ -41,6 +43,13 @@ const slashCommands = [
   new SlashCommandBuilder().setName('prefix').setDescription('Change the server command prefix').addStringOption(option => option.setName('value').setDescription('One or more prefix characters').setRequired(true).setMinLength(1).setMaxLength(3)),
   new SlashCommandBuilder().setName('alias').setDescription('Add or remove a command alias').addStringOption(option => option.setName('command').setDescription('Command name').setRequired(true)).addStringOption(option => option.setName('alias').setDescription('Alias text').setRequired(true)).addStringOption(option => option.setName('action').setDescription('Add or remove').addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })),
   new SlashCommandBuilder().setName('announce').setDescription('Send an administrator announcement').addStringOption(option => option.setName('destination').setDescription('Delivery destination').setRequired(true).addChoices({ name: 'Channel', value: 'channel' }, { name: 'Direct message', value: 'dm' })).addStringOption(option => option.setName('message').setDescription('Announcement text').setRequired(true).setMaxLength(2000)).addChannelOption(option => option.setName('channel').setDescription('Destination text channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)).addUserOption(option => option.setName('recipient').setDescription('DM recipient')).addMentionableOption(option => option.setName('mention').setDescription('Optional user or role to mention')).addBooleanOption(option => option.setName('mass_mentions').setDescription('Explicitly allow @here and @everyone')),
+  new SlashCommandBuilder().setName('duel').setDescription('Host SK Fleet Duel presets from Discord')
+    .addSubcommand(sub => sub.setName('host').setDescription('Host an SK Fleet Duel preset').addStringOption(option => option.setName('room').setDescription('Fleet Duel preset').setRequired(true).addChoices({ name: 'EU-1 Europe', value: 'EU-1' }, { name: 'NA-1 America', value: 'NA-1' }, { name: 'AS-1 Asia', value: 'AS-1' })))
+    .addSubcommand(sub => sub.setName('info').setDescription('Show available Duel presets'))
+    .addSubcommandGroup(group => group.setName('access').setDescription('Owner-managed Duel hosting permissions')
+      .addSubcommand(sub => sub.setName('grant').setDescription('Grant a user or role permission to host').addMentionableOption(option => option.setName('target').setDescription('User or role').setRequired(true)))
+      .addSubcommand(sub => sub.setName('revoke').setDescription('Revoke a user or role hosting permission').addMentionableOption(option => option.setName('target').setDescription('User or role').setRequired(true)))
+      .addSubcommand(sub => sub.setName('list').setDescription('List authorized Duel hosts'))),
 ].map(command => command.toJSON());
 const parse = (message, config) => parseCommand(message.content, config, aliases);
 const embed = (title, description, color = 0x09090b) => new EmbedBuilder()
@@ -183,6 +192,7 @@ async function interactionAsMessage(interaction, actorMember) {
   const destinationChannel = options.getChannel('destination_channel');
   const recipient = options.getUser('recipient');
   const mentionable = options.getMentionable('mention');
+  const duelTarget = name === 'duel' ? options.getMentionable('target') : null;
   const name = interaction.commandName;
   let args = [];
   if (['ban', 'kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
@@ -204,6 +214,12 @@ async function interactionAsMessage(interaction, actorMember) {
     const targetId = destination === 'channel' ? (selectedChannel?.id || '') : (recipient?.id || '');
     const mentionText = mentionableToken(mentionable);
     args = [destination, targetId, options.getString('message') || '', mentionText, ...(options.getBoolean('mass_mentions') ? ['--mass'] : [])];
+  }
+  else if (name === 'duel') {
+    const group = options.getSubcommandGroup(false);
+    const subcommand = options.getSubcommand(false);
+    if (group === 'access') args = ['access', subcommand, duelTarget?.user ? 'user' : 'role', duelTarget?.id || ''];
+    else args = [subcommand, options.getString('room') || ''];
   }
   return {
     guild: interaction.guild, member: actorMember, author: interaction.user,
