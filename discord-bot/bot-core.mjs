@@ -319,6 +319,18 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         return reply(message, 'ACCESS DENIED', 'You are not authorized to host Fleet Duel rooms through SK Moderator. Contact the Discord server owner to request access.', 0xef4444);
       const preset = String(args[1] || '').trim().toUpperCase();
       if (!resolveDuelPreset(preset)) return reply(message, 'INVALID DUEL PRESET', 'Choose EU-1, NA-1, or AS-1. Use !duel info for details.', 0xef4444);
+      const rateNow = Date.now();
+      config.duelRateLimit ||= { users: {}, guild: { startedAt: rateNow, count: 0 } };
+      config.duelRateLimit.users ||= {};
+      config.duelRateLimit.guild ||= { startedAt: rateNow, count: 0 };
+      const rate = config.duelRateLimit;
+      if (rateNow - Number(rate.users[message.author.id] || 0) < 15000)
+        return reply(message, 'DUEL RATE LIMIT', 'Please wait 15 seconds between your Duel hosting requests.', 0xef4444);
+      if (rateNow - Number(rate.guild.startedAt || 0) >= 60000) rate.guild = { startedAt: rateNow, count: 0 };
+      if (Number(rate.guild.count || 0) >= 4)
+        return reply(message, 'GUILD RATE LIMIT', 'This server has reached its four Duel launches per minute limit. Try again shortly.', 0xef4444);
+      rate.users[message.author.id] = rateNow;
+      rate.guild.count = Number(rate.guild.count || 0) + 1;
       config.duelLaunchAttempts ||= {};
       const previous = config.duelLaunchAttempts[message.author.id];
       const attempt = previous && previous.preset === preset && Date.now() - previous.at < 150000
