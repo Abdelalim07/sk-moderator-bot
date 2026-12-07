@@ -28,6 +28,10 @@ export function normalizeRooms(value) {
       typeof player === 'string' ? player : String(firstDefined(player?.name, player?.username, player?.nick, ''))
     ).filter(Boolean) : [];
     const startedAt = toIso(firstDefined(row.startedAt, row.startTime, row.start_time, row.createdAt, row.created_at, row.started_at));
+    const durationMsValue = firstDefined(row.durationMs, row.duration_ms);
+    const durationSecondsValue = firstDefined(row.durationSeconds, row.duration_seconds);
+    const durationMs = Number(durationMsValue);
+    const durationSeconds = Number(durationSecondsValue);
     const rawUrl = String(firstDefined(row.link, row.url, row.roomUrl, row.room_url, '')).trim();
     let link = '';
     try { const parsed = new URL(rawUrl); if (['http:', 'https:'].includes(parsed.protocol)) link = parsed.href; } catch {}
@@ -40,6 +44,8 @@ export function normalizeRooms(value) {
       link,
       players,
       startedAt,
+      durationMs: Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : null,
+      durationSeconds: Number.isFinite(durationSeconds) && durationSeconds >= 0 ? durationSeconds : null,
     };
   }).filter(row => row && row.id);
 }
@@ -53,6 +59,8 @@ export function formatDuration(milliseconds) {
 }
 
 export function gameDurationLabel(room, observedAt, now = Date.now()) {
+  if (Number.isFinite(room?.durationMs) && room.durationMs >= 0) return `Game duration: ${formatDuration(room.durationMs)}`;
+  if (Number.isFinite(room?.durationSeconds) && room.durationSeconds >= 0) return `Game duration: ${formatDuration(room.durationSeconds * 1000)}`;
   if (room?.startedAt) {
     const start = new Date(room.startedAt).getTime();
     if (Number.isFinite(start) && start <= now) return `Game running for: ${formatDuration(now - start)}`;

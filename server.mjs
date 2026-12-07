@@ -122,7 +122,10 @@ function sanitizeConfigPatch(patch) {
     clean.dmPunishments = patch.dmPunishments;
   }
   if (patch.modRoles !== undefined) clean.modRoles = cleanList(patch.modRoles, "modRoles");
-  if (patch.adminRoles !== undefined) clean.adminRoles = cleanList(patch.adminRoles, "adminRoles", 100, 24);
+  if (patch.adminRoles !== undefined) {
+    clean.adminRoles = cleanList(patch.adminRoles, "adminRoles", 100, 24);
+    if (clean.adminRoles.some(id => !/^\\d{17,20}$/u.test(id))) throw Object.assign(new Error("Administrator roles must be valid Discord role IDs"), { statusCode: 400 });
+  }
   if (patch.logChannels !== undefined) {
     if (!asObject(patch.logChannels)) throw Object.assign(new Error("logChannels must be an object"), { statusCode: 400 });
     clean.logChannels = {};

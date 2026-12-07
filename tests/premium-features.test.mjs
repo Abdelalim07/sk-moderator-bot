@@ -43,6 +43,7 @@ test('tracking normalizes clan-tagged names and reliable room fields', () => {
   assert.equal(rooms[0].players[0], '[SK] Abdelalim');
   assert.equal(formatDuration(3_723_000), '01:02:03');
   assert.match(gameDurationLabel({}, '2026-12-07T10:00:00Z', Date.parse('2026-12-07T10:01:05Z')), /Observed by SK for: 00:01:05/);
+  assert.equal(gameDurationLabel({ durationSeconds: 95 }, '2026-12-07T10:00:00Z', Date.parse('2026-12-07T10:05:00Z')), 'Game duration: 00:01:35');
 });
 
 test('tracking completion requires every selected destination', () => {
@@ -57,6 +58,7 @@ test('announcement parsing and real mention allowlists are explicit', () => {
     destination: 'channel', targetId: '12345678901234567', content: 'Hello world', massMentions: true
   });
   assert.throws(() => parseAnnouncementArgs(['dm', 'not-a-user', 'Hello']), /valid Discord/);
+  assert.deepEqual(parseAnnouncementArgs(['channel', '#game-alerts', 'Hello']), { destination: 'channel', targetId: 'game-alerts', content: 'Hello', massMentions: false });
   assert.deepEqual(mentionIdsFromText('Hi <@12345678901234567> <@&12345678901234568>'), {
     userIds: ['12345678901234567'], roleIds: ['12345678901234568']
   });

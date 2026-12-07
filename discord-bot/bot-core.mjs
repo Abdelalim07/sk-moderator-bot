@@ -233,7 +233,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       await guild.commands.set(slashCommands).catch(() => {});
     }
     await persist();
-    onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online' });
+    onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online', discordPresence: 'dnd', activity: 'Dev by Abdelalim' });
     trackerTimer = startTracker({ client });
   });
   client.on('shardResume', () => applyPresence());
