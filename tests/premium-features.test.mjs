@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addCustomAlias, parseCommand, removeCustomAlias } from '../discord-bot/command-parser.mjs';
-import { buildAllowedMentions, mentionIdsFromText, parseAnnouncementArgs } from '../discord-bot/announcement.mjs';
-import { formatDuration, gameDurationLabel, isDeliveryComplete, normalizePlayerName, normalizeRooms, trackerDestinations } from '../discord-bot/tracker-core.mjs';
+import { buildAllowedMentions, mentionIdsFromText, parseAnnouncementArgs, mentionableToken } from '../discord-bot/announcement.mjs';
+import { formatDuration, gameDurationLabel, isDeliveryComplete, normalizePlayerName, normalizeRooms, trackerDestinations, trackerSessionExpired } from '../discord-bot/tracker-core.mjs';
 import { isAdmin, isModerator } from '../discord-bot/policy.mjs';
 
 const commands = { clear: ['clear', 'مسح'], track: ['track'], announce: ['announce', 'broadcast'] };
@@ -103,4 +103,17 @@ test('announcement parsing and real mention allowlists are explicit', () => {
     parse: [], users: ['12345678901234567'], roles: ['12345678901234568'], repliedUser: false
   });
   assert.deepEqual(buildAllowedMentions({ allowMassMentions: true }).parse, ['everyone']);
+});
+
+test('Discord mentionable selections preserve the actual user or role type', () => {
+  assert.equal(mentionableToken({ id: '12345678901234567', user: { id: '12345678901234567' } }), '<@12345678901234567>');
+  assert.equal(mentionableToken({ id: '12345678901234568', name: 'Announcements' }), '<@&12345678901234568>');
+  assert.equal(mentionableToken(null), '');
+});
+
+test('tracker sessions tolerate one or two delayed roster refreshes before declaring a leave', () => {
+  const now = Date.parse('2026-12-07T12:00:30.000Z');
+  const session = { lastSeenAt: '2026-12-07T12:00:00.000Z' };
+  assert.equal(trackerSessionExpired(session, now, 24_000), true);
+  assert.equal(trackerSessionExpired(session, now - 10_000, 24_000), false);
 });

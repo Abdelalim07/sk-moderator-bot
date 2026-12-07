@@ -178,3 +178,8 @@ export function isDeliveryComplete(tracker, delivery = {}) {
 export function shouldRetryDelivery(record, now = Date.now()) {
   return !record?.sent && Number(record?.nextAttemptAt || 0) <= now;
 }
+
+export function trackerSessionExpired(session, now = Date.now(), graceMs = 24_000) {
+  const lastSeen = new Date(session?.lastSeenAt || session?.observedAt || 0).getTime();
+  return !Number.isFinite(lastSeen) || now - lastSeen > graceMs;
+}

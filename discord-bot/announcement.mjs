@@ -27,3 +27,8 @@ export function mentionIdsFromText(content) {
   const roles = [...String(content).matchAll(/<@&(\d{17,20})>/gu)].map(match => match[1]);
   return { userIds: [...new Set(users)], roleIds: [...new Set(roles)] };
 }
+
+export function mentionableToken(mentionable) {
+  if (!mentionable || !/^\\d{17,20}$/u.test(String(mentionable.id || ''))) return '';
+  return mentionable.user ? '<@' + mentionable.id + '>' : '<@&' + mentionable.id + '>';
+}

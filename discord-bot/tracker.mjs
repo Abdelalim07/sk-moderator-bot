@@ -1,7 +1,7 @@
 import { EmbedBuilder } from 'discord.js';
 import { getState, persist, addLog } from './storage.mjs';
 import { sendSafeDM } from './policy.mjs';
-import { normalizeRooms, normalizePlayerName, gameDurationLabel, trackerDestinations, isDeliveryComplete, shouldRetryDelivery } from './tracker-core.mjs';
+import { normalizeRooms, normalizePlayerName, gameDurationLabel, trackerDestinations, isDeliveryComplete, shouldRetryDelivery, trackerSessionExpired } from './tracker-core.mjs';
 
 const endpoint = process.env.SK_SERVERLIST_URL || 'https://sk-serverlist.pages.dev/';
 const pollMs = Math.max(5000, Number(process.env.SK_POLL_MS || 12000));
@@ -222,7 +222,10 @@ async function poll() {
     }
 
     state.trackerSessions ||= {};
-    for (const key of Object.keys(state.trackerSessions)) if (!presentSessions.has(key)) delete state.trackerSessions[key];
+    const leaveGraceMs = Math.max(24_000, pollMs * 2);
+    for (const [key, session] of Object.entries(state.trackerSessions)) {
+      if (!presentSessions.has(key) && trackerSessionExpired(session, now.getTime(), leaveGraceMs)) delete state.trackerSessions[key];
+    }
     state.pendingNewGames = state.pendingNewGames.slice(-100);
     state.roomObservedAt = Object.fromEntries(Object.entries(state.roomObservedAt).filter(([id]) => roomIds.has(id)));
     const keepRoomIds = new Set([...state.pendingNewGames.map(item => item.id), ...roomIds]);

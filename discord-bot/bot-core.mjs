@@ -6,7 +6,7 @@ import { getState, guildConfig, persist, addLog, dataRoot } from './storage.mjs'
 import { startTracker } from './tracker.mjs';
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
-import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText } from './announcement.mjs';
+import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -202,7 +202,7 @@ async function interactionAsMessage(interaction, actorMember) {
   else if (name === 'announce') {
     const destination = options.getString('destination');
     const targetId = destination === 'channel' ? (selectedChannel?.id || '') : (recipient?.id || '');
-    const mentionText = mentionable ? (mentionable.roles ? '<@&' + mentionable.id + '>' : '<@' + mentionable.id + '>') : '';
+    const mentionText = mentionableToken(mentionable);
     args = [destination, targetId, options.getString('message') || '', mentionText, ...(options.getBoolean('mass_mentions') ? ['--mass'] : [])];
   }
   return {
@@ -210,9 +210,9 @@ async function interactionAsMessage(interaction, actorMember) {
     client: interaction.client, channel: interaction.channel,
     commandName: name, commandArgs: args,
     mentions: {
-      members: { first: () => targetMember },
-      users: { first: () => recipient || targetMember?.user || null },
-      roles: { first: () => role || (mentionable?.roles ? mentionable : null) },
+      members: { first: () => targetMember || (mentionable?.user ? mentionable : null) },
+      users: { first: () => recipient || targetMember?.user || (mentionable?.user || null) },
+      roles: { first: () => role || (mentionable && !mentionable.user ? mentionable : null) },
       channels: { first: () => selectedChannel || destinationChannel || null, find: predicate => [selectedChannel, destinationChannel].find(channel => channel && predicate(channel)) || null },
     },
     delete: async () => {},
