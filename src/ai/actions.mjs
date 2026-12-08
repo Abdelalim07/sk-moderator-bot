@@ -4,7 +4,7 @@ const pending = new Map();
 const ACTION_ALLOWLIST = new Set([
   'create_text_channel', 'delete_text_channel', 'send_channel_message', 'manage_member_role',
   'create_role', 'delete_role', 'moderate_member', 'remember_server_fact', 'forget_server_fact',
-  'fleet_room_action', 'fleet_stop_room'
+  'fleet_room_action', 'fleet_stop_room', 'fleet_host_duel'
 ]);
 
 function digest(value) {
@@ -41,8 +41,9 @@ function describeAction(action, args) {
   if (action === 'delete_role') return 'Delete Discord role ' + (args.roleName || args.roleId);
   if (action === 'delete_text_channel') return 'Delete channel #' + (args.channelName || args.channelId);
   if (action === 'moderate_member') return String(args.operation || 'moderate') + ' member ' + (args.memberLabel || args.memberId);
-  if (action === 'fleet_room_action') return 'Fleet room ' + args.roomId + ': ' + args.fleetAction;
-  if (action === 'fleet_stop_room') return 'Stop Fleet room ' + args.roomId;
+  if (action === 'fleet_host_duel') return 'Host private SK Duel room ' + args.preset + (args.channelName ? ' named ' + args.channelName : '');
+  if (action === 'fleet_room_action') return 'Fleet room ' + (args.roomName || args.roomId) + ': ' + args.fleetAction;
+  if (action === 'fleet_stop_room') return 'Stop Fleet room ' + (args.roomName || args.roomId);
   if (action === 'remember_server_fact') return 'Save server memory [' + args.key + ']: ' + args.content.slice(0, 180);
   if (action === 'forget_server_fact') return 'Delete server memory [' + args.key + ']';
   return 'Execute an administrative action';

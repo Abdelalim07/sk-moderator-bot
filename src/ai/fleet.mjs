@@ -32,19 +32,23 @@ function cleanPayload(value) {
 }
 
 export function createFleetClient({ env = process.env, fetchImpl = fetch } = {}) {
-  const secret = String(env.SK_FLEET_SECRET || env.SK_FLEET_BOT_SECRET || '').trim();
+  const secret = String(env.SK_FLEET_BOT_SECRET || env.SK_FLEET_SECRET || '').trim();
   const base = endpointFromEnv(env);
-  if (!secret) throw new Error('Fleet control is not configured. Set SK_FLEET_SECRET.');
+  if (!secret) throw new Error('Fleet control is not configured. Set SK_FLEET_BOT_SECRET.');
 
-  async function request(method, path, body, identity) {
+  async function request(method, path, body, identity, idempotencyKey = randomUUID()) {
     assertIdentity(identity.guildId, identity.discordUserId);
     const url = new URL(base);
-    url.pathname = url.pathname.replace(/\/$/u, '') + path;
+    const queryIndex = String(path).indexOf('?');
+    const routePath = queryIndex < 0 ? String(path) : String(path).slice(0, queryIndex);
+    const query = queryIndex < 0 ? '' : String(path).slice(queryIndex);
+    url.pathname = url.pathname.replace(/\/$/u, '') + routePath;
+    url.search = query;
     const headers = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
       Authorization: `Bearer ${secret}`,
-      'Idempotency-Key': randomUUID()
+      'Idempotency-Key': String(idempotencyKey || randomUUID())
     };
     const response = await fetchImpl(url, {
       method,
@@ -65,14 +69,14 @@ export function createFleetClient({ env = process.env, fetchImpl = fetch } = {})
       assertRoomId(roomId);
       return request('GET', `/${encodeURIComponent(roomId)}?guildId=${encodeURIComponent(identity.guildId)}&discordUserId=${encodeURIComponent(identity.discordUserId)}`, undefined, identity);
     },
-    async control(roomId, action, args, identity) {
+    async control(roomId, action, args, identity, idempotencyKey) {
       assertRoomId(roomId);
       if (!CONTROL_ACTIONS.has(String(action))) throw new Error('Unsupported Fleet control action.');
-      return request('POST', `/${encodeURIComponent(roomId)}/actions?guildId=${encodeURIComponent(identity.guildId)}&discordUserId=${encodeURIComponent(identity.discordUserId)}`, { action: String(action), ...cleanPayload(args) }, identity);
+      return request('POST', `/${encodeURIComponent(roomId)}/actions?guildId=${encodeURIComponent(identity.guildId)}&discordUserId=${encodeURIComponent(identity.discordUserId)}`, { action: String(action), ...cleanPayload(args) }, identity, idempotencyKey);
     },
-    async stop(roomId, identity) {
+    async stop(roomId, identity, idempotencyKey) {
       assertRoomId(roomId);
-      return request('DELETE', `/${encodeURIComponent(roomId)}?guildId=${encodeURIComponent(identity.guildId)}&discordUserId=${encodeURIComponent(identity.discordUserId)}`, undefined, identity);
+      return request('DELETE', `/${encodeURIComponent(roomId)}?guildId=${encodeURIComponent(identity.guildId)}&discordUserId=${encodeURIComponent(identity.discordUserId)}`, undefined, identity, idempotencyKey);
     }
   };
 }

@@ -2,10 +2,36 @@ import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { createPendingAction } from './actions.mjs';
 import { resolveRoleOperations, roleHierarchyError, applyRoleOperations, withRoleMutationLock } from '../../discord-bot/role-management.mjs';
 import { createFleetClient } from './fleet.mjs';
+import { hostFleetDuel } from '../../discord-bot/fleet-duel.mjs';
+import { resolveNamedEntity, normalizeEntityName, inferChannelName } from './names.mjs';
 
-const SNOWFLAKE = /^\d{17,22}$/u;
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
-const safeName = value => String(value || '').toLowerCase().trim().replace(/[^\p{L}\p{N}_-]/gu, '-').replace(/-+/gu, '-').replace(/^-|-$/gu, '').slice(0, 90);
+const safeName = value => String(value || '').normalize('NFKC').trim().replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 90);
+function resolveNamed(items, requested, label, getName = item => item?.name) {
+  const result = resolveNamedEntity(items, requested, { getName });
+  if (result.status === 'matched') return result.item;
+  if (result.status === 'ambiguous') throw new Error('AMBIGUOUS_' + label.toUpperCase() + ': choose one: ' + result.options.join(' / '));
+  throw new Error('No ' + label + ' matched “' + String(requested || '').slice(0, 80) + '”.');
+}
+function collectionValues(collection) {
+  return collection?.values ? [...collection.values()] : Array.isArray(collection) ? collection : [];
+}
+async function resolveMemberByName(guild, requested) {
+  const query = String(requested || '').trim();
+  if (!query) throw new Error('Provide the member name.');
+  const members = collectionValues(guild.members.cache);
+  const found = resolveNamedEntity(members, query, { getName: member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || 'unknown-user') + ')' });
+  if (found.status === 'matched') return found.item;
+  if (found.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + found.options.join(' / '));
+  if (typeof guild.members.search === 'function') {
+    const fetched = await guild.members.search({ query, limit: 10 }).catch(() => null);
+    const remote = collectionValues(fetched);
+    const match = resolveNamedEntity(remote, query, { getName: member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || member.id) + ')' });
+    if (match.status === 'matched') return match.item;
+    if (match.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + match.options.join(' / '));
+  }
+  throw new Error('No server member matched “' + query.slice(0, 80) + '”.');
+}
 function targetSafetyError({ actor, target, botMember, guildOwnerId }) {
   if (!target || !botMember) return 'Could not resolve the target member or bot member.';
   if (target.id === guildOwnerId) return 'The server owner cannot be moderated by the bot.';
@@ -75,9 +101,9 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
       parameters: {
         type: 'object',
         properties: {
-          name: { type: 'string', minLength: 2, maxLength: 90 },
+          name: { type: 'string', minLength: 2, maxLength: 90, description: 'Human-readable channel name. Never supply a Discord ID.' },
           topic: { type: 'string', maxLength: 1024 },
-          parent_category_id: { type: 'string', maxLength: 22 }
+          category_name: { type: 'string', maxLength: 100, description: 'Human-readable parent category name; omit for no category.' }
         },
         required: ['name'],
         additionalProperties: false
@@ -92,10 +118,10 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
       parameters: {
         type: 'object',
         properties: {
-          channel_id: { type: 'string', minLength: 17, maxLength: 22 },
+          channel_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable channel name, never an ID.' },
           content: { type: 'string', minLength: 1, maxLength: 1500 }
         },
-        required: ['channel_id', 'content'],
+        required: ['channel_name', 'content'],
         additionalProperties: false
       }
     }
@@ -108,11 +134,11 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
       parameters: {
         type: 'object',
         properties: {
-          member_id: { type: 'string', minLength: 17, maxLength: 22 },
-          role_id: { type: 'string', minLength: 17, maxLength: 22 },
+          member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name.' },
+          role_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable role name, never a Discord ID.' },
           operation: { type: 'string', enum: ['add', 'remove'] }
         },
-        required: ['member_id', 'role_id', 'operation'],
+        required: ['member_name', 'role_name', 'operation'],
         additionalProperties: false
       }
     }
@@ -130,7 +156,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'delete_text_channel',
       description: 'Prepare deleting a text channel. Requires Manage Channels and one-time confirmation.',
-      parameters: { type: 'object', properties: { channel_id: { type: 'string', minLength: 17, maxLength: 22 } }, required: ['channel_id'], additionalProperties: false }
+      parameters: { type: 'object', properties: { channel_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable channel name, never an ID.' } }, required: ['channel_name'], additionalProperties: false }
     }
   },
   {
@@ -146,7 +172,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'delete_role',
       description: 'Prepare deleting a Discord role after hierarchy and managed-role checks. Requires confirmation.',
-      parameters: { type: 'object', properties: { role_id: { type: 'string', minLength: 17, maxLength: 22 } }, required: ['role_id'], additionalProperties: false }
+      parameters: { type: 'object', properties: { role_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable role name, never an ID.' } }, required: ['role_name'], additionalProperties: false }
     }
   },
   {
@@ -154,7 +180,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'moderate_member',
       description: 'Prepare kicking, banning, or timing out a member. Requires Discord permissions, hierarchy checks, and confirmation.',
-      parameters: { type: 'object', properties: { member_id: { type: 'string', minLength: 17, maxLength: 22 }, operation: { type: 'string', enum: ['kick', 'ban', 'timeout'] }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 60, maximum: 2419200 } }, required: ['member_id', 'operation'], additionalProperties: false }
+      parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'timeout'] }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 60, maximum: 2419200 } }, required: ['member_name', 'operation'], additionalProperties: false }
     }
   },
   {
@@ -170,7 +196,15 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'fleet_room_action',
       description: 'Prepare a validated Fleet Tools room action such as kick, ban, force_spec, or broadcast. Requires confirmation.',
-      parameters: { type: 'object', properties: { room_id: { type: 'string', minLength: 1, maxLength: 100 }, fleet_action: { type: 'string', enum: ['kick', 'ban', 'unban', 'force_spec', 'give_admin', 'remove_admin', 'ghost', 'give_ship', 'private_message', 'bf_ban', 'force_spec_all', 'broadcast', 'require_ship', 'unrequire_ship', 'afk_on', 'afk_off', 'set_public', 'set_tick_throttle', 'set_rate_limit'] }, id: { type: 'integer', minimum: 0, maximum: 255 }, uuid: { type: 'string', maxLength: 128 }, name: { type: 'string', maxLength: 128 }, reason: { type: 'string', maxLength: 160 }, text: { type: 'string', maxLength: 240 }, public: { type: 'boolean' }, shipType: { type: 'integer', minimum: 101, maximum: 704 }, value: { type: 'integer', minimum: 0, maximum: 60 } }, required: ['room_id', 'fleet_action'], additionalProperties: false }
+      parameters: { type: 'object', properties: { room_id: { type: 'string', minLength: 1, maxLength: 100 }, fleet_action: { type: 'string', enum: ['kick', 'ban', 'unban', 'force_spec', 'give_admin', 'remove_admin', 'ghost', 'give_ship', 'private_message', 'bf_ban', 'force_spec_all', 'broadcast', 'require_ship', 'unrequire_ship', 'afk_on', 'afk_off', 'set_public', 'set_tick_throttle', 'set_rate_limit'] }, player_name: { type: 'string', maxLength: 128, description: 'Current player name from the room roster; never use a player ID or session UUID.' }, reason: { type: 'string', maxLength: 160 }, text: { type: 'string', maxLength: 240 }, public: { type: 'boolean' }, shipType: { type: 'integer', minimum: 101, maximum: 704 }, value: { type: 'integer', minimum: 0, maximum: 60 } }, required: ['room_id', 'fleet_action'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fleet_host_duel',
+      description: 'Prepare hosting a new private SK Duel room. Requires a server administrator and one-time confirmation. Use a supported preset and a natural room name.',
+      parameters: { type: 'object', properties: { preset: { type: 'string', enum: ['EU-1', 'NA-1', 'AS-1'] }, channel_name: { type: 'string', maxLength: 64 } }, required: ['preset'], additionalProperties: false }
     }
   },
   {
@@ -205,39 +239,49 @@ async function fetchActorContext(guild, actorId) {
   return { actor, botMember };
 }
 
-async function assertAdmin(context) {
-  const { guild, actor, getGuildConfig, isAdmin } = context;
-  const config = getGuildConfig(guild.id);
-  if (!isAdmin(actor, config, guild.ownerId)) throw new Error('Administrator access is required for this action.');
-  return { config, actor };
-}
-
-async function validateAction(context, action, args, db) {
+async function validateAction(context, action, args, db, getFleetClient = () => createFleetClient()) {
   const { guild, actorId } = context;
   const { actor, botMember } = await fetchActorContext(guild, actorId);
-  const { config } = await assertAdmin({ ...context, actor });
+  const config = context.getGuildConfig(guild.id);
+  const serverAdmin = Boolean(context.isAdmin(actor, config, guild.ownerId));
+  const fleetRoomAction = action === 'fleet_room_action' || action === 'fleet_stop_room';
+  if (!serverAdmin && !fleetRoomAction) throw new Error('Administrator access is required for this action.');
 
   if (action === 'create_text_channel') {
     if (!hasPermission(actor, PermissionFlagsBits.ManageChannels)) throw new Error('Your Discord account needs Manage Channels.');
     if (!hasPermission(botMember, PermissionFlagsBits.ManageChannels)) throw new Error('SK Moderator needs Manage Channels.');
-    const name = safeName(args.name);
+    const categories = collectionValues(guild.channels.cache).filter(channel => channel.type === ChannelType.GuildCategory);
+    const categoryId = args.parentCategoryId || args.parent_category_id;
+    const categoryName = args.category_name || args.parent_category_name;
+    const parent = categoryId
+      ? await guild.channels.fetch(String(categoryId), { force: true })
+      : categoryName ? resolveNamed(categories, categoryName, 'category', item => {
+          const count = collectionValues(guild.channels.cache).filter(channel => channel.parentId === item.id).length;
+          return item.name + ' (position ' + item.position + ', ' + count + ' channels)';
+        }) : null;
+    if (parent && parent.type !== ChannelType.GuildCategory) throw new Error('The selected parent must be a category in this server.');
+    if (parent && parent.guildId !== guild.id) throw new Error('The selected category does not belong to this server.');
+    const siblings = collectionValues(guild.channels.cache)
+      .filter(channel => (channel.parentId || null) === (parent?.id || null))
+      .map(channel => channel.name);
+    const name = safeName(inferChannelName(args.name, siblings));
     if (name.length < 2) throw new Error('Channel name must contain at least two valid characters.');
-    let parent = null;
-    const parentCategoryId = args.parent_category_id || args.parentCategoryId;
-    if (parentCategoryId) {
-      if (!SNOWFLAKE.test(String(parentCategoryId))) throw new Error('Invalid category ID.');
-      parent = await guild.channels.fetch(String(parentCategoryId), { force: true });
-      if (!parent || parent.type !== ChannelType.GuildCategory || parent.guildId !== guild.id) throw new Error('The selected parent must be a category in this server.');
-    }
-    return { args: { name, topic: String(args.topic || '').replace(/\u0000/gu, '').slice(0, 1024), parentCategoryId: parent?.id || null }, actor, botMember, config };
+    const duplicate = collectionValues(guild.channels.cache).find(channel =>
+      channel.type !== ChannelType.GuildCategory &&
+      (channel.parentId || null) === (parent?.id || null) &&
+      normalizeEntityName(channel.name) === normalizeEntityName(name)
+    );
+    if (duplicate) throw new Error('A channel named “' + duplicate.name + '” already exists in this category.');
+    return { args: { name, topic: String(args.topic || '').replace(/\u0000/gu, '').slice(0, 1024), parentCategoryId: parent?.id || null, categoryName: parent?.name || null }, actor, botMember, config };
   }
 
   if (action === 'delete_text_channel') {
     if (!hasPermission(actor, PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) throw new Error('Manage Channels is required for both you and SK Moderator.');
-    const channelId = args.channel_id || args.channelId;
-    if (!SNOWFLAKE.test(String(channelId))) throw new Error('Invalid channel ID.');
-    const channel = await guild.channels.fetch(String(channelId), { force: true });
-    if (!channel || channel.guildId !== guild.id || !channel.delete) throw new Error('Choose a deletable channel in this server.');
+    const channel = resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel', item => {
+      const parentName = item.parent?.name || guild.channels.cache.get?.(item.parentId)?.name;
+      return parentName ? item.name + ' — ' + parentName : item.name;
+    });
+    if (channel.guildId !== guild.id || !channel.delete) throw new Error('Choose a deletable channel in this server.');
     if (channel.id === guild.systemChannelId || channel.id === guild.rulesChannelId) throw new Error('System and rules channels must be changed manually first.');
     return { args: { channelId: channel.id, channelName: channel.name }, actor, botMember, config };
   }
@@ -252,9 +296,7 @@ async function validateAction(context, action, args, db) {
 
   if (action === 'delete_role') {
     if (!hasPermission(actor, PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
-    const roleId = args.role_id || args.roleId;
-    if (!SNOWFLAKE.test(String(roleId))) throw new Error('Invalid role ID.');
-    const role = await guild.roles.fetch(String(roleId), { force: true });
+    const role = resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role', item => item.name + ' (position ' + item.position + ')');
     if (!role || role.id === guild.id || role.managed) throw new Error('The selected role cannot be deleted.');
     if (Number(role.position) >= Number(botMember.roles.highest.position)) throw new Error('Move SK Moderator above this role first.');
     if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && actor.id !== guild.ownerId) throw new Error('Only the server owner may delete an Administrator role.');
@@ -266,9 +308,9 @@ async function validateAction(context, action, args, db) {
     const permissions = { kick: PermissionFlagsBits.KickMembers, ban: PermissionFlagsBits.BanMembers, timeout: PermissionFlagsBits.ModerateMembers };
     if (!permissions[operation]) throw new Error('Unsupported member moderation operation.');
     if (!hasPermission(actor, permissions[operation]) || !hasPermission(botMember, permissions[operation])) throw new Error('The required Discord moderation permission is missing.');
-    const memberId = args.member_id || args.memberId;
-    if (!SNOWFLAKE.test(String(memberId))) throw new Error('Invalid member ID.');
-    const member = await guild.members.fetch({ user: String(memberId), force: true });
+    const member = args.memberId
+      ? await guild.members.fetch({ user: String(args.memberId), force: true })
+      : await resolveMemberByName(guild, args.member_name || args.memberName);
     const safety = targetSafetyError({ actor, target: member, botMember, guildOwnerId: guild.ownerId });
     if (safety) throw new Error(safety);
     const reason = String(args.reason || 'SK AI moderation action').replace(/[\r\n\u0000]/gu, ' ').slice(0, 300);
@@ -276,26 +318,64 @@ async function validateAction(context, action, args, db) {
     return { args: { memberId: member.id, memberLabel: member.displayName, operation, reason, durationSeconds }, actor, botMember, config };
   }
 
+  if (action === 'fleet_host_duel') {
+    if (!serverAdmin) throw new Error('Only a Discord server administrator can create a Fleet Duel room.');
+    const preset = String(args.preset || '').trim().toUpperCase();
+    if (!['EU-1', 'NA-1', 'AS-1'].includes(preset)) throw new Error('Choose EU-1, NA-1, or AS-1.');
+    const channelName = String(args.channel_name || args.channelName || '').normalize('NFKC').trim().replace(/\s+/gu, ' ');
+    if (channelName.length > 64 || /[\u0000-\u001f\u007f]/u.test(channelName)) throw new Error('Fleet room name must contain at most 64 printable characters.');
+    return { args: { preset, channelName: channelName || undefined }, actor, botMember, config };
+  }
+
   if (action === 'fleet_room_action' || action === 'fleet_stop_room') {
     const roomId = String(args.room_id || args.roomId || '').trim();
-    if (!/^[a-zA-Z0-9-]{1,100}$/u.test(roomId)) throw new Error('Invalid Fleet room ID.');
-    if (action === 'fleet_stop_room') return { args: { roomId }, actor, botMember, config };
+    if (!/^[a-zA-Z0-9-]{1,100}$/u.test(roomId)) throw new Error('Invalid Fleet room reference.');
+    // The Fleet bot gateway has a privileged service identity; enforce the invoking user's Discord/Fleet ownership here.
+    const identity = { guildId: guild.id, discordUserId: actorId };
+    const fleet = await getFleetClient();
+    const roomResponse = await fleet.getRoom(roomId, identity);
+    const room = roomResponse?.room || roomResponse;
+    if (!room || String(room.id) !== roomId) throw new Error('Fleet did not return the requested room.');
+    const roomOwner = String(room.ownerId || '') === String(actorId);
+    if (!serverAdmin && !roomOwner) throw new Error('Only a Discord server administrator or this Fleet room owner may control the room.');
+    if (action === 'fleet_stop_room') return { args: { roomId, roomName: String(room.name || roomId) }, actor, botMember, config };
+
     const fleetAction = String(args.fleet_action || args.fleetAction || '');
     const allowed = new Set(['kick','ban','unban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban','force_spec_all','broadcast','require_ship','unrequire_ship','afk_on','afk_off','set_public','set_tick_throttle','set_rate_limit']);
     if (!allowed.has(fleetAction)) throw new Error('Unsupported Fleet control action.');
-    const payload = { roomId, fleetAction };
-    for (const key of ['id','uuid','name','reason','text','public','shipType','value']) if (args[key] !== undefined) payload[key] = args[key];
-    if (['kick','ban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban'].includes(fleetAction) && (!Number.isInteger(payload.id) || !payload.uuid)) throw new Error('Fleet player id and current session UUID are required.');
-    if (['ban','kick'].includes(fleetAction) && !payload.name) throw new Error('Refresh the roster and provide the current player name.');
+    const payload = { roomId, roomName: String(room.name || roomId), fleetAction };
+    for (const key of ['reason','text','public','shipType','value']) if (args[key] !== undefined) payload[key] = args[key];
+    const playerActions = new Set(['kick','ban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban']);
+    if (playerActions.has(fleetAction)) {
+      const requestedPlayer = args.player_name || args.playerName || args.name;
+      if (!requestedPlayer) {
+        const availablePlayers = (Array.isArray(room.players) ? room.players : []).map(player => String(player.name || '')).filter(Boolean).slice(0, 12);
+        throw new Error('Choose a player by name. Current roster: ' + (availablePlayers.join(' / ') || 'no players are currently in this room') + '.');
+      }
+      const player = resolveNamed(room.players || [], requestedPlayer, 'player', item => item.name + ' (score ' + (Number(item.score) || 0) + ', ship ' + (Number(item.type) || 0) + ')');
+      payload.id = Number(player.id);
+      payload.uuid = String(player.uuid || '');
+      payload.name = String(player.name || '');
+      if (!Number.isInteger(payload.id) || payload.id < 0 || payload.id > 255 || !payload.uuid) throw new Error('Fleet roster did not provide a current player session. Refresh the room and try again.');
+    }
+    if (fleetAction === 'unban') {
+      const playerName = String(args.player_name || args.playerName || args.name || '').trim();
+      if (!playerName) throw new Error('Provide the player name to unban.');
+      payload.name = playerName;
+    }
+    if (['kick','ban'].includes(fleetAction) && !payload.name) throw new Error('Choose a current player from the room roster.');
     if (fleetAction === 'private_message' && (!payload.text || /[\r\n]/u.test(payload.text))) throw new Error('Fleet private messages must be one line.');
+    if (fleetAction === 'broadcast' && (!payload.text || /[\r\n]/u.test(payload.text))) throw new Error('Fleet broadcasts must be one line.');
+    if (fleetAction === 'set_public' && typeof payload.public !== 'boolean') throw new Error('Choose whether the Fleet room should be public or private.');
+    if (fleetAction === 'set_tick_throttle' && (!Number.isInteger(payload.value) || payload.value < 1 || payload.value > 30)) throw new Error('Fleet tick throttle must be an integer from 1 to 30.');
+    if (fleetAction === 'set_rate_limit' && (!Number.isInteger(payload.value) || payload.value < 0 || payload.value > 60)) throw new Error('Fleet rate limit must be an integer from 0 to 60.');
+    if (fleetAction === 'require_ship' && (!Number.isInteger(payload.shipType) || payload.shipType < 101 || payload.shipType > 704)) throw new Error('Choose a valid ship type.');
     return { args: payload, actor, botMember, config };
   }
 
   if (action === 'send_channel_message') {
-    const channelId = args.channel_id || args.channelId;
-    if (!SNOWFLAKE.test(String(channelId))) throw new Error('Invalid channel ID.');
-    const channel = await guild.channels.fetch(String(channelId), { force: true });
-    if (!channel?.isTextBased?.() || channel.guildId !== guild.id || !channel.send) throw new Error('Choose a text channel belonging to this server.');
+    const channel = resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel');
+    if (channel.guildId !== guild.id || !channel.send) throw new Error('Choose a text channel belonging to this server.');
     const actorPermissions = channel.permissionsFor(actor);
     if (!actorPermissions?.has(PermissionFlagsBits.ViewChannel) || !actorPermissions?.has(PermissionFlagsBits.ManageMessages)) throw new Error('Your Discord account needs View Channel and Manage Messages in the destination.');
     const botPermissions = channel.permissionsFor(botMember);
@@ -307,12 +387,14 @@ async function validateAction(context, action, args, db) {
 
   if (action === 'manage_member_role') {
     if (!hasPermission(actor, PermissionFlagsBits.ManageRoles)) throw new Error('Your Discord account needs Manage Roles.');
-    const memberId = args.member_id || args.memberId;
-    const roleId = args.role_id || args.roleId;
-    if (!SNOWFLAKE.test(String(memberId)) || !SNOWFLAKE.test(String(roleId))) throw new Error('Invalid member or role ID.');
+    if (!hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('SK Moderator needs Manage Roles.');
     if (!['add', 'remove'].includes(args.operation)) throw new Error('Role operation must be add or remove.');
-    const member = await guild.members.fetch({ user: String(memberId), force: true });
-    const role = await guild.roles.fetch(String(roleId), { force: true });
+    const member = args.memberId
+      ? await guild.members.fetch({ user: String(args.memberId), force: true })
+      : await resolveMemberByName(guild, args.member_name || args.memberName);
+    const role = args.roleId
+      ? await guild.roles.fetch(String(args.roleId), { force: true })
+      : resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role');
     if (!role || role.id === guild.id) throw new Error('The selected role does not exist or is @everyone.');
     const operation = { action: args.operation, raw: role.id, id: role.id, key: 'id:' + role.id };
     const resolved = resolveRoleOperations(guild.roles, [operation]);
@@ -324,7 +406,7 @@ async function validateAction(context, action, args, db) {
       botMember,
       role: resolved[0].role,
       actorIsOwner: actor.id === guild.ownerId,
-      actorIsAdmin: true,
+      actorIsAdmin: serverAdmin,
       protectedRoleIds: config.protectedRoleIds || []
     });
     if (hierarchyError) throw new Error(hierarchyError);
@@ -350,10 +432,10 @@ async function validateAction(context, action, args, db) {
   throw new Error('This action is not allowlisted.');
 }
 
-export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db }) {
+export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient }) {
   let fleetClient;
   const getFleetClient = () => {
-    if (!fleetClient) fleetClient = createFleetClient();
+    if (!fleetClient) fleetClient = fleetClientFactory();
     return fleetClient;
   };
   return async function executeTool(name, rawArgs, context) {
@@ -391,12 +473,21 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db })
     if (name === 'list_server_structure') {
       const guild = context.guild;
       return {
-        channels: guild.channels.cache.map(channel => ({ id: channel.id, name: channel.name, type: channel.type, parentId: channel.parentId || null })).slice(0, 500),
-        roles: guild.roles.cache.map(role => ({ id: role.id, name: role.name, position: role.position, managed: role.managed })).sort((a, b) => b.position - a.position).slice(0, 250)
+        channels: collectionValues(guild.channels.cache).map(channel => ({ name: channel.name, type: channel.type, category: channel.parent?.name || null })).slice(0, 500),
+        roles: collectionValues(guild.roles.cache).map(role => ({ name: role.name, position: role.position, managed: role.managed })).sort((a, b) => b.position - a.position).slice(0, 250)
       };
     }
     if (name === 'get_fleet_rooms') {
-      return await getFleetClient().listRooms({ guildId: context.guild.id, discordUserId: context.actorId });
+      const response = await getFleetClient().listRooms({ guildId: context.guild.id, discordUserId: context.actorId });
+      const rooms = Array.isArray(response?.rooms) ? response.rooms : [];
+      return {
+        rooms: rooms.slice(0, 20).map(room => ({
+          id: room.id, name: room.name, status: room.status, mode: room.mode, region: room.region, health: room.health,
+          public: Boolean(room.public), maxPlayers: Number(room.maxPlayers) || null, requiredShip: Number(room.requiredShip) || null,
+          matchMinutes: Number(room.matchMinutes) || null, expiresAt: room.expiresAt || null,
+          players: Array.isArray(room.players) ? room.players.slice(0, 40).map(player => ({ name: String(player.name || '').slice(0, 80), score: Number(player.score) || 0, type: Number(player.type) || 0 })) : []
+        }))
+      };
     }
     if (name === 'get_bot_health') {
       let fleet = { configured: false };
@@ -406,7 +497,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db })
 
     const actionName = name;
     const actionContext = { ...context, getGuildConfig, isAdmin };
-    const validated = await validateAction(actionContext, actionName, args, db);
+    const validated = await validateAction(actionContext, actionName, args, db, getFleetClient);
     const pendingAction = createPendingAction({
       guildId: context.guild.id,
       requesterId: context.actorId,
@@ -421,9 +512,9 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db })
   };
 }
 
-export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db }) {
+export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel }) {
   const context = { guild, actorId, getGuildConfig, isAdmin };
-  const validated = await validateAction(context, item.action, item.args, db);
+  const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
   if (item.action === 'create_text_channel') {
     const channel = await guild.channels.create({
       name: validated.args.name,
@@ -461,13 +552,17 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     else await member.timeout(validated.args.durationSeconds * 1000, reason);
     return { message: validated.args.operation + ' applied to ' + validated.args.memberLabel, memberId: validated.args.memberId };
   }
+  if (item.action === 'fleet_host_duel') {
+    const room = await fleetHostDuel({ preset: validated.args.preset, channelName: validated.args.channelName, guildId: guild.id, discordUserId: actorId, requestId: item.id });
+    return { message: 'Fleet Duel room hosted: ' + room.name + ' (' + room.status + ').', roomId: room.id, invite: room.invite };
+  }
   if (item.action === 'fleet_room_action' || item.action === 'fleet_stop_room') {
-    const client = createFleetClient();
+    const client = fleetClientFactory();
     const identity = { guildId: guild.id, discordUserId: actorId };
     const result = item.action === 'fleet_stop_room'
-      ? await client.stop(validated.args.roomId, identity)
-      : await client.control(validated.args.roomId, validated.args.fleetAction, Object.fromEntries(Object.entries(validated.args).filter(([key]) => !['roomId', 'fleetAction'].includes(key))), identity);
-    return { message: item.action === 'fleet_stop_room' ? 'Fleet room stopped.' : 'Fleet action completed.', result };
+      ? await client.stop(validated.args.roomId, identity, item.id)
+      : await client.control(validated.args.roomId, validated.args.fleetAction, Object.fromEntries(Object.entries(validated.args).filter(([key]) => ['id','uuid','name','reason','text','public','shipType','value'].includes(key))), identity, item.id);
+    return { message: item.action === 'fleet_stop_room' ? 'Fleet room stopped: ' + validated.args.roomName : 'Fleet action completed in ' + validated.args.roomName + '.', result };
   }
   if (item.action === 'remember_server_fact') {
     const saved = db.saveGuildMemory(guild.id, validated.args.key, validated.args.content);
@@ -479,7 +574,7 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
   }
   if (item.action === 'manage_member_role') {
     const outcome = await withRoleMutationLock(guild.id + ':' + validated.args.memberId, async () => {
-      const current = await validateAction(context, item.action, item.args, db);
+      const current = await validateAction(context, item.action, item.args, db, fleetClientFactory);
       const member = await guild.members.fetch({ user: current.args.memberId, force: true });
       const role = await guild.roles.fetch(current.args.roleId, { force: true });
       const operation = { action: current.args.operation, raw: role.id, id: role.id, key: 'id:' + role.id, role };
