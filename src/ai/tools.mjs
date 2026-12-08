@@ -3,7 +3,7 @@ import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { createPendingAction } from './actions.mjs';
 import { resolveRoleOperations, roleHierarchyError, applyRoleOperations, withRoleMutationLock } from '../../discord-bot/role-management.mjs';
 import { createFleetClient } from './fleet.mjs';
-import { hostFleetDuel } from '../../discord-bot/fleet-duel.mjs';
+import { hostFleetDuel, canonicalDuelPreset, resolveDuelPreset } from '../../discord-bot/fleet-duel.mjs';
 import { executeRoleDMCampaign, normalizeRoleCampaignArguments } from './campaigns.mjs';
 import { resolveNamedEntity, normalizeEntityName, inferChannelName } from './names.mjs';
 
@@ -318,8 +318,8 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     type: 'function',
     function: {
       name: 'fleet_host_duel',
-      description: 'Prepare hosting a new private SK Duel room. Requires a server administrator and one-time confirmation. Use a supported preset and a natural room name.',
-      parameters: { type: 'object', properties: { preset: { type: 'string', enum: ['EU-1', 'NA-1', 'AS-1'] }, channel_name: { type: 'string', maxLength: 64 } }, required: ['preset'], additionalProperties: false }
+      description: 'Prepare hosting a new private SK Duel room. Requires a server administrator and one-time confirmation. Choose the public region EU, US, or Asia and an optional natural room name.',
+      parameters: { type: 'object', properties: { preset: { type: 'string', enum: ['EU', 'US', 'Asia'] }, channel_name: { type: 'string', maxLength: 64 } }, required: ['preset'], additionalProperties: false }
     }
   },
   {
@@ -756,11 +756,13 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
 
   if (action === 'fleet_host_duel') {
     if (!serverAdmin) throw new Error('Only a Discord server administrator can create a Fleet Duel room.');
-    const preset = String(args.preset || '').trim().toUpperCase();
-    if (!['EU-1', 'NA-1', 'AS-1'].includes(preset)) throw new Error('Choose EU-1, NA-1, or AS-1.');
+    const requestedPreset = String(args.preset || '').trim();
+    const preset = canonicalDuelPreset(requestedPreset);
+    const publicRegion = resolveDuelPreset(preset);
+    if (!preset || !publicRegion) throw new Error('Choose the public Fleet region EU, US, or Asia.');
     const channelName = String(args.channel_name || args.channelName || '').normalize('NFKC').trim().replace(/\s+/gu, ' ');
     if (channelName.length > 64 || /[\u0000-\u001f\u007f]/u.test(channelName)) throw new Error('Fleet room name must contain at most 64 printable characters.');
-    return { args: { preset, channelName: channelName || undefined }, actor, botMember, config };
+    return { args: { preset, regionName: publicRegion.name, channelName: channelName || undefined }, actor, botMember, config };
   }
 
   if (action === 'fleet_room_action' || action === 'fleet_stop_room') {
@@ -1211,7 +1213,7 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
   }
   if (item.action === 'fleet_host_duel') {
     const room = await fleetHostDuel({ preset: validated.args.preset, channelName: validated.args.channelName, guildId: guild.id, discordUserId: actorId, requestId: item.id });
-    return { message: 'Fleet Duel room hosted: ' + room.name + ' (' + room.status + ').', roomId: room.id, invite: room.invite };
+    return { message: 'Fleet Duel room hosted in ' + validated.args.regionName + ': ' + (room.name || validated.args.regionName) + ' (' + room.status + ').', roomId: room.id, region: validated.args.regionName, invite: room.invite };
   }
   if (item.action === 'fleet_room_action' || item.action === 'fleet_stop_room') {
     const client = fleetClientFactory();
