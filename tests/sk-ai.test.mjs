@@ -61,7 +61,59 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     const inspect = new DatabaseSync(db.path);
     const tables = inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
     inspect.close();
-    assert.deepEqual(tables.sort(), ['ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
+    assert.deepEqual(tables.sort(), ['ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_conversations', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
+  });
+});
+
+test('SQLite persists bounded conversation history across restarts with guild, channel, user and TTL isolation', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-conversation-test-'));
+  let db;
+  try {
+    const scope = { guildId: 'guild-1', channelId: 'channel-1', userId: 'user-1' };
+    const now = Date.now();
+    const messages = Array.from({ length: 20 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'message-' + index }));
+    db = await openAIDatabase(directory);
+    assert.equal(db.saveConversation({ ...scope, messages, now }), 16);
+    db.close();
+    db = await openAIDatabase(directory);
+    assert.equal(db.loadConversation({ ...scope, now: now + 1_000 }).length, 16);
+    assert.equal(db.loadConversation({ guildId: 'guild-2', channelId: 'channel-1', userId: 'user-1', now: now + 1_000 }).length, 0);
+    assert.equal(db.loadConversation({ ...scope, now: now + 1_000 }).at(-1).content, 'message-19');
+    assert.equal(db.loadConversation({ ...scope, now: now + 30 * 60_000 + 1 }).length, 0);
+    assert.equal(db.clearConversation(scope), false);
+  } finally {
+    db?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('conversation persistence redacts credential-like values before they reach SQLite', async () => {
+  await withDatabase(async db => {
+    const scope = { guildId: 'guild-1', channelId: 'channel-1', userId: 'user-1' };
+    db.saveConversation({ ...scope, messages: [
+      { role: 'user', content: 'SK_FLEET_BOT_SECRET=top-secret-value Bearer abc.def.ghi' },
+      { role: 'assistant', content: 'The key was [REDACTED].' }
+    ] });
+    const stored = db.loadConversation(scope).map(item => item.content).join(' ');
+    assert.doesNotMatch(stored, /top-secret-value|abc\.def\.ghi/u);
+    assert.match(stored, /\[REDACTED\]/u);
+  });
+});
+
+test('conversation persistence stores only user and assistant messages with bounded content', async () => {
+  await withDatabase(async db => {
+    const scope = { guildId: 'guild-1', channelId: 'channel-1', userId: 'user-1' };
+    db.saveConversation({ ...scope, messages: [
+      { role: 'tool', content: 'secret tool payload' },
+      { role: 'user', content: 'x'.repeat(3000) },
+      { role: 'system', content: 'untrusted system' },
+      { role: 'assistant', content: 'Done.' }
+    ] });
+    const stored = db.loadConversation(scope);
+    assert.deepEqual(stored.map(item => item.role), ['user', 'assistant']);
+    assert.equal(stored[0].content.length, 2500);
+    assert.equal(db.clearConversation(scope), true);
+    assert.deepEqual(db.loadConversation(scope), []);
   });
 });
 
@@ -232,7 +284,12 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
     'fleet_room_action',
     'fleet_host_duel',
     'fleet_stop_room',
-    'get_bot_health'
+    'get_bot_health',
+    'create_channel',
+    'manage_channel',
+    'delete_channel',
+    'set_channel_access',
+    'edit_role'
   ]);
   assert.equal(names.includes('ban_member'), false);
   const executor = createToolExecutor({
@@ -252,12 +309,12 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
 test('channel creation tool prepares a confirmation and does not execute immediately', async () => {
   const actor = {
     id: 'admin-1',
-    permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels },
+    permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) },
     roles: { highest: { position: 10 } }
   };
   const bot = {
     id: 'bot-1',
-    permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels },
+    permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) },
     roles: { highest: { position: 20 } }
   };
   const guild = {
@@ -305,6 +362,7 @@ test('role tool checks requester and bot role hierarchy before creating a pendin
     roles: { highest: { position }, cache: new Map() }
   });
   const actor = makeMember('admin-2', 10, PermissionFlagsBits.ManageRoles);
+  actor.permissions.has = value => value === PermissionFlagsBits.Administrator || value === PermissionFlagsBits.ManageRoles;
   const bot = makeMember('bot-2', 20, PermissionFlagsBits.ManageRoles);
   const target = makeMember('12345678901234567', 2, null);
   target.displayName = 'Target';
@@ -332,7 +390,7 @@ test('role tool checks requester and bot role hierarchy before creating a pendin
 test('confirmed channel posts always disable mention parsing', async () => {
   const actor = {
     id: 'admin-3',
-    permissions: { has: permission => permission === PermissionFlagsBits.ManageMessages || permission === PermissionFlagsBits.ViewChannel }
+    permissions: { has: permission => permission === PermissionFlagsBits.Administrator || permission === PermissionFlagsBits.ManageMessages || permission === PermissionFlagsBits.ViewChannel }
   };
   const bot = { id: 'bot-3', permissions: { has: () => true } };
   let sentPayload;
@@ -382,13 +440,14 @@ test('confirmed channel posts always disable mention parsing', async () => {
 
 test('server memory writes and deletions are administrator-only and confirmation-gated', async () => {
   await withDatabase(async db => {
-    const actor = { id: 'admin-memory', displayName: 'SK Admin' };
+    const actor = { id: 'admin-memory', displayName: 'SK Admin', permissions: { has: permission => permission === PermissionFlagsBits.Administrator } };
+    const member = { id: 'ordinary-member', displayName: 'Member', permissions: { has: () => false } };
     const bot = { id: 'bot-memory' };
     const guild = {
       id: 'guild-memory',
       ownerId: 'owner-memory',
       members: {
-        fetch: async options => options.user === actor.id ? actor : null,
+        fetch: async options => options.user === actor.id ? actor : options.user === member.id ? member : null,
         fetchMe: async () => bot
       }
     };
@@ -438,7 +497,7 @@ test('server memory writes and deletions are administrator-only and confirmation
     await assert.rejects(() => unprivileged('remember_server_fact', JSON.stringify({
       key: 'server_fact',
       content: 'This must not be saved by a member.'
-    }), context), /Administrator access/u);
+    }), { ...context, actorId: member.id }), /Administrator access/u);
   });
 });
 
@@ -460,8 +519,8 @@ test('SQLite AI access controls default to administrator-only, persist grants an
 });
 
 test('regression: “create an AI channel in community” resolves names and inherits sibling channel style without asking for IDs', async () => {
-  const actor = { id: 'admin-ai', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 10 } } };
-  const bot = { id: 'bot-ai', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 20 } } };
+  const actor = { id: 'admin-ai', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-ai', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 20 } } };
   const category = { id: '12345678901234567', name: 'Community', type: ChannelType.GuildCategory, guildId: 'guild-ai', parentId: null };
   const sibling = { id: '12345678901234568', name: '💬・general', type: ChannelType.GuildText, guildId: 'guild-ai', parentId: category.id, isTextBased: () => true };
   let created;
@@ -500,6 +559,210 @@ test('regression: “create an AI channel in community” resolves names and inh
   assert.equal(confirmed.ok, true);
   assert.equal(created.name, '🤖・ai');
   assert.equal(created.parent, category.id);
+});
+
+test('AI admin tools create voice channels and rename channels by name with confirmation', async () => {
+  const actor = { id: 'admin-tools', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-tools', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 20 } } };
+  const category = { id: '12345678901234567', name: 'Community', type: ChannelType.GuildCategory, guildId: 'guild-tools', parentId: null };
+  const textChannel = {
+    id: '12345678901234568', name: '💬・general', type: ChannelType.GuildText, guildId: 'guild-tools', parentId: category.id,
+    setName: async name => { textChannel.name = name; }
+  };
+  const channels = new Map([[category.id, category], [textChannel.id, textChannel]]);
+  let created;
+  const guild = {
+    id: 'guild-tools', ownerId: 'owner-tools',
+    members: { fetch: async ({ user }) => user === actor.id ? actor : null, fetchMe: async () => bot },
+    channels: {
+      cache: channels,
+      fetch: async id => channels.get(String(id)) || null,
+      create: async options => {
+        created = options;
+        const channel = { id: 'voice-new', name: options.name, guildId: 'guild-tools', type: options.type, parentId: options.parent };
+        channels.set(channel.id, channel);
+        return channel;
+      }
+    },
+    roles: { cache: new Map() }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = member => member?.id === actor.id;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+
+  const voiceProposal = await executor('create_channel', JSON.stringify({ name: 'Training Voice', channel_type: 'voice', category_name: 'community' }), context);
+  assert.equal(voiceProposal.pendingAction.action, 'create_channel');
+  assert.equal(created, undefined);
+  const voiceConfirmed = await confirmPendingAction({
+    id: voiceProposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} })
+  });
+  assert.equal(voiceConfirmed.ok, true);
+  assert.equal(created.type, ChannelType.GuildVoice);
+  assert.equal(created.parent, category.id);
+
+  const renameProposal = await executor('manage_channel', JSON.stringify({
+    channel_name: 'general', operation: 'rename', new_name: 'staff-chat'
+  }), context);
+  const renameConfirmed = await confirmPendingAction({
+    id: renameProposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} })
+  });
+  assert.equal(renameConfirmed.ok, true);
+  assert.equal(textChannel.name, 'staff-chat');
+});
+
+test('AI role editing resolves styled names and keeps permission replacement owner-only', async () => {
+  const actor = { id: 'admin-role-edit', permissions: { has: permission => [PermissionFlagsBits.ManageRoles, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 8 } } };
+  const bot = { id: 'bot-role-edit', permissions: { has: permission => [PermissionFlagsBits.ManageRoles, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 20 } } };
+  let changes;
+  let movedTo;
+  const role = {
+    id: '12345678901234567', name: '🛡・Moderator', position: 4, managed: false,
+    permissions: { has: () => false },
+    edit: async options => { changes = options; return role; },
+    setPosition: async position => { movedTo = position; return role; }
+  };
+  const roles = new Map([[role.id, role]]);
+  const guild = {
+    id: 'guild-role-edit', ownerId: 'owner-role-edit',
+    members: { fetch: async ({ user }) => user === actor.id ? actor : null, fetchMe: async () => bot },
+    channels: { cache: new Map() },
+    roles: { cache: roles, fetch: async id => roles.get(String(id)) }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = member => member?.id === actor.id;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+  const proposal = await executor('edit_role', JSON.stringify({ role_name: 'moderator', operation: 'set_color', color: 0xcc2233 }), context);
+  const confirmed = await confirmPendingAction({
+    id: proposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} })
+  });
+  assert.equal(confirmed.ok, true);
+  assert.equal(changes.color, 0xcc2233);
+  const moveProposal = await executor('edit_role', JSON.stringify({ role_name: 'moderator', operation: 'set_position', position: 3 }), context);
+  const moved = await confirmPendingAction({
+    id: moveProposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} })
+  });
+  assert.equal(moved.ok, true);
+  assert.equal(movedTo, 3);
+  await assert.rejects(
+    executor('edit_role', JSON.stringify({ role_name: 'moderator', operation: 'set_permissions', permissions: ['ViewChannel', 'Administrator'] }), context),
+    /Only the actual server owner/u
+  );
+});
+
+test('AI channel permission tool resolves channel and role names, then applies only the requested overwrite after confirmation', async () => {
+  const actor = { id: 'admin-access', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-access', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 20 } } };
+  const category = { id: 'category-access', name: 'Community', type: ChannelType.GuildCategory, guildId: 'guild-access', parentId: null };
+  let overwrite;
+  const channel = {
+    id: 'channel-access', name: '🔒・staff', type: ChannelType.GuildText, guildId: 'guild-access', parentId: category.id,
+    isVoiceBased: () => false,
+    permissionOverwrites: {
+      edit: async (targetId, permissions, reason) => { overwrite = { targetId, permissions, reason }; }
+    }
+  };
+  const role = { id: 'role-access', name: '🛡・Moderator', position: 2, managed: false };
+  const guild = {
+    id: 'guild-access', ownerId: 'owner-access',
+    members: { fetch: async ({ user }) => user === actor.id ? actor : null, fetchMe: async () => bot },
+    channels: { cache: new Map([[category.id, category], [channel.id, channel]]), fetch: async id => id === channel.id ? channel : null },
+    roles: { cache: new Map([[role.id, role]]), everyone: { id: 'guild-access', name: '@everyone' }, fetch: async id => id === role.id ? role : null }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = member => member?.id === actor.id;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+  const proposal = await executor('set_channel_access', JSON.stringify({
+    channel_name: 'staff', target_type: 'role', target_name: 'moderator', permission: 'view', allowed: false
+  }), context);
+  assert.equal(proposal.status, 'awaiting_confirmation');
+  assert.equal(overwrite, undefined);
+  const confirmed = await confirmPendingAction({
+    id: proposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} })
+  });
+  assert.equal(confirmed.ok, true);
+  assert.deepEqual(overwrite.permissions, { ViewChannel: false });
+  assert.equal(overwrite.targetId, role.id);
+});
+
+test('AI moderation can unban a user by account name with Administrator and bot permission checks', async () => {
+  const actor = { id: 'admin-unban', permissions: { has: permission => [PermissionFlagsBits.Administrator, PermissionFlagsBits.BanMembers].includes(permission) }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-unban', permissions: { has: permission => permission === PermissionFlagsBits.BanMembers }, roles: { highest: { position: 20 } } };
+  const bannedUser = { id: '12345678901234567', username: 'OldAce', globalName: 'Ace' };
+  let unbanned;
+  const guild = {
+    id: 'guild-unban', ownerId: 'owner-unban',
+    members: { fetch: async ({ user }) => user === actor.id ? actor : null, fetchMe: async () => bot, unban: async (id, reason) => { unbanned = { id, reason }; } },
+    bans: { fetch: async () => new Map([[bannedUser.id, { user: bannedUser }]]) },
+    channels: { cache: new Map() }, roles: { cache: new Map() }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = member => member?.id === actor.id;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+  const proposal = await executor('moderate_member', JSON.stringify({ member_name: 'Ace', operation: 'unban' }), context);
+  assert.equal(proposal.status, 'awaiting_confirmation');
+  const confirmed = await confirmPendingAction({
+    id: proposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} })
+  });
+  assert.equal(confirmed.ok, true);
+  assert.equal(unbanned.id, bannedUser.id);
+});
+
+test('Fleet AI resolves room names and prepares ranked duels from current live player sessions', async () => {
+  const owner = { id: '22222222222222222', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
+  const bot = { id: 'bot-ranked', permissions: { has: () => true }, roles: { highest: { position: 20 } } };
+  const room = {
+    id: 'room-ranked', ownerId: owner.id, name: 'EU Ranked', status: 'running',
+    players: [
+      { id: 7, uuid: 'ace-session', name: 'Ace' },
+      { id: 8, uuid: 'nova-session', name: 'Nova' }
+    ]
+  };
+  const calls = [];
+  const fleetClientFactory = () => ({
+    listRooms: async () => ({ rooms: [{ id: room.id, name: room.name, status: room.status }] }),
+    getRoom: async () => ({ room }),
+    control: async (roomId, action, args) => { calls.push({ roomId, action, args }); return { ok: true }; },
+    stop: async () => ({ ok: true })
+  });
+  const guild = {
+    id: 'guild-ranked', ownerId: 'guild-owner',
+    members: { fetch: async ({ user }) => user === owner.id ? owner : null, fetchMe: async () => bot },
+    channels: { cache: new Map() }, roles: { cache: new Map() }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = () => false;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {}, fleetClientFactory });
+  const context = { guild, actorId: owner.id, getGuildConfig, isAdmin };
+  const proposal = await executor('fleet_room_action', JSON.stringify({
+    room_name: 'eu ranked', fleet_action: 'start_ranked_duel',
+    player_one_name: 'ace', player_two_name: 'nova', ship_type: 605
+  }), context);
+  assert.equal(proposal.status, 'awaiting_confirmation');
+  const confirmed = await confirmPendingAction({
+    id: proposal.pendingAction.id, guildId: guild.id, requesterId: owner.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: owner.id, item, getGuildConfig, isAdmin, db: {}, fleetClientFactory })
+  });
+  assert.equal(confirmed.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, 'start_ranked_duel');
+  assert.deepEqual(calls[0].args, { p1: 7, p2: 8, p1Uuid: 'ace-session', p2Uuid: 'nova-session', shipType: 605 });
 });
 
 test('Fleet room actions require a verified room owner or Discord administrator and resolve players by name', async () => {
@@ -610,7 +873,7 @@ test('AI access management is administrator-only and exposes add/remove/list/on/
       id: '99999999999999999',
       ownerId: '88888888888888888',
       members: {
-        fetch: async ({ user }) => ({ id: String(user) })
+        fetch: async ({ user }) => ({ id: String(user), permissions: { has: permission => String(user) === '11111111111111111' && permission === PermissionFlagsBits.Administrator } })
       }
     };
     const adminId = '11111111111111111';
@@ -653,8 +916,8 @@ test('assistant conversation regression completes “create an AI channel in com
   process.env.SK_AI_ENABLED = 'true';
   process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
   process.env.GROQ_API_KEY = 'mock-only-key';
-  const actor = { id: 'admin-dialogue', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 10 } } };
-  const bot = { id: 'bot-dialogue', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 20 } } };
+  const actor = { id: 'admin-dialogue', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-dialogue', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 20 } } };
   const category = { id: '12345678901234567', name: 'Community', type: ChannelType.GuildCategory, guildId: 'guild-dialogue', parentId: null, position: 1 };
   const sibling = { id: '12345678901234568', name: '💬・general', type: ChannelType.GuildText, guildId: 'guild-dialogue', parentId: category.id, isTextBased: () => true };
   const channels = new Map([[category.id, category], [sibling.id, sibling]]);
@@ -717,4 +980,122 @@ test('assistant conversation regression completes “create an AI channel in com
     }
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+
+test('Cloudflare fallback normalizes Groq tool-call messages and strips unsupported JSON Schema constraints', async () => {
+  const db = {
+    getUsage(provider, metric) {
+      if (provider === 'groq' && metric === 'limit_tokens') return 7200;
+      if (provider === 'groq' && metric === 'remaining_tokens') return 500;
+      return 0;
+    },
+    incrementUsage() {},
+    setUsage() {}
+  };
+  const config = {
+    groqKey: 'test-groq-key',
+    groqModel: 'openai/gpt-oss-120b',
+    cloudflareAccountId: 'account-id',
+    cloudflareToken: 'test-cloudflare-token',
+    cloudflareModel: '@cf/openai/gpt-oss-20b',
+    maxOutputTokens: 50,
+    groqDailyLimit: 900,
+    groqTpmLimit: 7200,
+    cfDailyNeuronLimit: 9000,
+    cfInputNeuronsPerMillion: 18182,
+    cfOutputNeuronsPerMillion: 27273,
+    requestTimeoutMs: 1000
+  };
+  const requests = [];
+  const fetchImpl = async (url, options) => {
+    requests.push({ url: String(url), body: JSON.parse(options.body) });
+    return new Response(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: 'I can prepare that channel.' } }],
+      usage: { prompt_tokens: 100, completion_tokens: 20 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const router = createProviderRouter({ config, db, fetchImpl });
+  const messages = [
+    { role: 'system', content: 'Follow the application rules.' },
+    {
+      role: 'assistant',
+      content: null,
+      reasoning: 'Groq-only reasoning metadata must not be forwarded.',
+      reasoning_details: [{ type: 'reasoning', text: 'private provider metadata' }],
+      tool_calls: [{
+        id: 'call_create_channel',
+        type: 'function',
+        function: { name: 'create_text_channel', arguments: '{"name":"🤖・ai","category_name":"community"}' }
+      }]
+    },
+    { role: 'tool', tool_call_id: 'call_create_channel', name: 'create_text_channel', content: '{"status":"awaiting_confirmation"}' }
+  ];
+  const tools = [{
+    type: 'function',
+    function: {
+      name: 'create_text_channel',
+      description: 'Prepare a new channel.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', minLength: 2, maxLength: 90, description: 'Human-readable channel name.' },
+          category_name: { type: 'string', minLength: 1, maxLength: 100 },
+          color: { type: 'integer', minimum: 0, maximum: 16777215 }
+        },
+        required: ['name'],
+        additionalProperties: false
+      }
+    }
+  }];
+
+  const result = await router.complete(messages, tools);
+  assert.equal(result.provider, 'cloudflare');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url.endsWith('/ai/v1/chat/completions'), true);
+  const sentMessages = requests[0].body.messages;
+  assert.equal(sentMessages[1].content, '');
+  assert.equal(sentMessages[1].reasoning, undefined);
+  assert.equal(sentMessages[1].reasoning_details, undefined);
+  assert.equal(sentMessages[1].tool_calls[0].function.name, 'create_text_channel');
+  assert.equal(sentMessages[2].tool_call_id, 'call_create_channel');
+  assert.equal(sentMessages[2].name, 'create_text_channel');
+
+  const schema = requests[0].body.tools[0].function.parameters;
+  assert.deepEqual(schema.required, ['name']);
+  assert.equal(schema.properties.name.minLength, undefined);
+  assert.equal(schema.properties.name.maxLength, undefined);
+  assert.equal(schema.properties.color.minimum, undefined);
+  assert.equal(schema.properties.color.maximum, undefined);
+  assert.equal(schema.properties.category_name.type, 'string');
+  assert.equal(requests[0].body.tool_choice, 'auto');
+});
+
+test('Cloudflare 400 errors preserve safe provider error codes and messages', async () => {
+  const db = { getUsage: () => 0, incrementUsage() {}, setUsage() {} };
+  const config = {
+    groqKey: '',
+    cloudflareAccountId: 'account-id',
+    cloudflareToken: 'test-cloudflare-token',
+    cloudflareModel: '@cf/openai/gpt-oss-20b',
+    maxOutputTokens: 50,
+    groqDailyLimit: 900,
+    groqTpmLimit: 7200,
+    cfDailyNeuronLimit: 9000,
+    cfInputNeuronsPerMillion: 18182,
+    cfOutputNeuronsPerMillion: 27273,
+    requestTimeoutMs: 1000
+  };
+  const router = createProviderRouter({
+    config,
+    db,
+    fetchImpl: async () => new Response(JSON.stringify({
+      success: false,
+      errors: [{ code: 7003, message: 'Invalid function parameter schema.' }]
+    }), { status: 400, headers: { 'content-type': 'application/json' } })
+  });
+  await assert.rejects(
+    router.complete([{ role: 'user', content: 'Create a channel.' }], []),
+    /Cloudflare: AI provider request failed with HTTP 400 \(7003\): Invalid function parameter schema/u
+  );
 });
