@@ -13,7 +13,7 @@ import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter } from '../src/ai/providers.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
-import { createAIAssistant } from '../src/ai/assistant.mjs';
+import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText } from '../src/ai/assistant.mjs';
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
@@ -561,6 +561,150 @@ test('regression: “create an AI channel in community” resolves names and inh
   assert.equal(created.parent, category.id);
 });
 
+test('verified server owner executes allowed Discord actions immediately without approval while bot permissions remain enforced', async () => {
+  const owner = { id: 'owner-direct', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
+  let botCanManageChannels = true;
+  const bot = {
+    id: 'bot-direct',
+    permissions: { has: permission => botCanManageChannels && permission === PermissionFlagsBits.ManageChannels },
+    roles: { highest: { position: 20 } }
+  };
+  const channels = new Map();
+  let created;
+  const guild = {
+    id: 'guild-owner-direct', ownerId: owner.id,
+    members: { fetch: async ({ user }) => user === owner.id ? owner : null, fetchMe: async () => bot },
+    channels: {
+      cache: channels,
+      fetch: async id => channels.get(String(id)) || null,
+      create: async options => {
+        created = options;
+        const channel = { id: 'new-owner-channel', name: options.name, guildId: 'guild-owner-direct', type: options.type, parentId: options.parent || null };
+        channels.set(channel.id, channel);
+        return channel;
+      }
+    },
+    roles: { cache: new Map() }
+  };
+  const audits = [];
+  const getGuildConfig = () => ({});
+  const executor = createToolExecutor({
+    webResearch: {}, getGuildConfig, isAdmin: () => false, db: { audit: entry => audits.push(entry) }
+  });
+  const context = { guild, actorId: owner.id, getGuildConfig, isAdmin: () => false };
+  const result = await executor('create_channel', JSON.stringify({
+    name: 'Owner Lounge', channel_type: 'voice'
+  }), context);
+  assert.equal(result.status, 'executed');
+  assert.equal(result.ownerDirectExecution, true);
+  assert.equal(result.pendingAction, undefined);
+  assert.equal(created.type, ChannelType.GuildVoice);
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].details.confirmationBypassed, true);
+
+  botCanManageChannels = false;
+  await assert.rejects(
+    executor('create_channel', JSON.stringify({ name: 'Blocked', channel_type: 'text' }), context),
+    /Manage Channels/u
+  );
+});
+
+test('Discord People, Channel and Role mentions bind to their exact server entities in AI actions', async () => {
+  const actor = { id: 'admin-mentions', permissions: { has: permission => [
+    PermissionFlagsBits.Administrator, PermissionFlagsBits.KickMembers, PermissionFlagsBits.ManageChannels
+  ].includes(permission) }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-mentions', permissions: { has: permission => [
+    PermissionFlagsBits.KickMembers, PermissionFlagsBits.ManageChannels
+  ].includes(permission) }, roles: { highest: { position: 20 } } };
+  const target = { id: '11111111111111111', displayName: 'Ace', user: { username: 'aceone' }, roles: { highest: { position: 1 } } };
+  const role = { id: '22222222222222222', name: 'Duelists', position: 2, managed: false };
+  const channel = {
+    id: '33333333333333333', name: 'duels', type: ChannelType.GuildText, guildId: 'guild-mentions',
+    isVoiceBased: () => false, permissionOverwrites: { edit: async () => {} }
+  };
+  const guild = {
+    id: 'guild-mentions', ownerId: 'server-owner',
+    members: {
+      fetch: async ({ user }) => user === actor.id ? actor : user === target.id ? target : null,
+      fetchMe: async () => bot
+    },
+    channels: { cache: new Map([[channel.id, channel]]), fetch: async id => id === channel.id ? channel : null },
+    roles: { cache: new Map([[role.id, role]]), fetch: async id => id === role.id ? role : null, everyone: { id: 'guild-mentions', name: '@everyone' } }
+  };
+  const discordMentions = {
+    people: [{ id: target.id, name: 'Ace', displayName: 'Ace', username: 'aceone', label: 'Ace (@aceone)', aliases: ['Ace', 'aceone'] }],
+    channels: [{ id: channel.id, name: 'duels', label: '#duels', aliases: ['duels'] }],
+    roles: [{ id: role.id, name: 'Duelists', label: '@Duelists', aliases: ['Duelists'] }]
+  };
+  const getGuildConfig = () => ({});
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin: member => member?.id === actor.id, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin: member => member?.id === actor.id, discordMentions };
+
+  const kick = await executor('moderate_member', JSON.stringify({
+    member_name: 'Ace (@aceone)', operation: 'kick'
+  }), context);
+  let kickArgs;
+  await confirmPendingAction({
+    id: kick.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }), execute: async item => { kickArgs = item.args; return {}; }
+  });
+  assert.equal(kickArgs.memberId, target.id);
+  assert.equal(kickArgs.memberLabel, target.displayName);
+
+  const access = await executor('set_channel_access', JSON.stringify({
+    channel_name: '#duels', target_type: 'role', target_name: '@Duelists', permission: 'view', allowed: false
+  }), context);
+  let accessArgs;
+  await confirmPendingAction({
+    id: access.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }), execute: async item => { accessArgs = item.args; return {}; }
+  });
+  assert.equal(accessArgs.channelId, channel.id);
+  assert.equal(accessArgs.targetId, role.id);
+});
+
+test('Fleet player references can resolve from a Discord People mention and owner control executes without confirmation', async () => {
+  const owner = { id: 'guild-owner-fleet', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
+  const bot = { id: 'bot-fleet-owner', permissions: { has: () => false }, roles: { highest: { position: 20 } } };
+  const room = {
+    id: 'room-mention', ownerId: 'another-room-owner', name: 'EU Scrim', status: 'running',
+    players: [{ id: 7, uuid: 'ace-live-session', name: 'aceone', score: 10, type: 605 }]
+  };
+  const controlCalls = [];
+  const fleetClientFactory = () => ({
+    listRooms: async () => ({ rooms: [{ id: room.id, name: room.name, status: room.status }] }),
+    getRoom: async () => ({ room }),
+    control: async (roomId, action, args, identity, requestId) => {
+      controlCalls.push({ roomId, action, args, identity, requestId });
+      return { ok: true };
+    },
+    stop: async () => ({ ok: true })
+  });
+  const guild = {
+    id: 'guild-owner-fleet', ownerId: owner.id,
+    members: { fetch: async ({ user }) => user === owner.id ? owner : null, fetchMe: async () => bot },
+    channels: { cache: new Map() }, roles: { cache: new Map() }
+  };
+  const getGuildConfig = () => ({});
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin: () => false, db: {}, fleetClientFactory });
+  const context = {
+    guild, actorId: owner.id, getGuildConfig, isAdmin: () => false,
+    discordMentions: {
+      people: [{ id: 'player-discord-id', name: 'Ace', displayName: 'Ace', username: 'aceone', label: 'Ace (@aceone)', aliases: ['Ace', 'aceone'] }],
+      channels: [], roles: []
+    }
+  };
+  const result = await executor('fleet_room_action', JSON.stringify({
+    room_name: 'eu scrim', fleet_action: 'kick', player_name: 'Ace (@aceone)'
+  }), context);
+  assert.equal(result.status, 'executed');
+  assert.equal(result.ownerDirectExecution, true);
+  assert.equal(controlCalls.length, 1);
+  assert.equal(controlCalls[0].args.name, 'aceone');
+  assert.equal(controlCalls[0].args.uuid, 'ace-live-session');
+  assert.ok(controlCalls[0].requestId);
+});
+
 test('AI admin tools create voice channels and rename channels by name with confirmation', async () => {
   const actor = { id: 'admin-tools', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 10 } } };
   const bot = { id: 'bot-tools', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 20 } } };
@@ -906,6 +1050,46 @@ test('AI access management is administrator-only and exposes add/remove/list/on/
   }
 });
 
+test('chat messages resolve Discord People, Channel and Role mentions into readable names before the AI request', async () => {
+  const owner = { id: 'owner-mentions-chat' };
+  const targetId = '12345678901234567';
+  const target = { id: targetId, displayName: 'Ace', user: { username: 'aceone' } };
+  const botId = '42345678901234567';
+  const channel = { id: '22345678901234567', name: 'duels', guildId: 'guild-mentions-chat' };
+  const role = { id: '32345678901234567', name: 'Duelists', guild: { id: 'guild-mentions-chat' } };
+  const guild = {
+    id: 'guild-mentions-chat',
+    members: {
+      cache: new Map([[targetId, target]]),
+      fetch: async ({ user }) => user === targetId ? target : null
+    }
+  };
+  const discordMentions = await collectDiscordMentions({
+    guild,
+    mentions: {
+      users: new Map([
+        [botId, { id: botId, username: 'sk-moderator', bot: true }],
+        [targetId, { id: targetId, username: 'aceone', globalName: 'Ace' }]
+      ]),
+      members: new Map([[targetId, target]]),
+      channels: new Map([[channel.id, channel]]),
+      roles: new Map([[role.id, role]])
+    }
+  }, botId);
+  const prompt = resolveDiscordMentionText(
+    '<@42345678901234567> kick <@12345678901234567> from <#22345678901234567> and notify <@&32345678901234567>',
+    discordMentions,
+    botId
+  );
+  assert.match(prompt, /@Ace \(@aceone\)/u);
+  assert.match(prompt, /#duels/u);
+  assert.match(prompt, /@Duelists/u);
+  assert.doesNotMatch(prompt, /<@!?\d{17,22}>|<@&\d{17,22}>|<#\d{17,22}>/u);
+  assert.equal(discordMentions.people[0].id, targetId);
+  assert.equal(discordMentions.channels[0].id, channel.id);
+  assert.equal(discordMentions.roles[0].id, role.id);
+});
+
 test('assistant conversation regression completes “create an AI channel in community” without requesting any IDs', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-dialogue-test-'));
   const previousEnv = {
@@ -960,7 +1144,7 @@ test('assistant conversation regression completes “create an AI channel in com
       content: '<@bot-dialogue> create an AI channel in community',
       reply: async payload => { replyPayload = payload; }
     });
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 2, replyPayload?.content || 'No assistant reply was captured.');
     const createTool = requests[0].tools.find(tool => tool.function.name === 'create_text_channel');
     assert.ok(createTool.function.parameters.properties.category_name);
     assert.equal(createTool.function.parameters.properties.parent_category_id, undefined);

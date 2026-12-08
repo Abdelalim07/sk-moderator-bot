@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { createPendingAction } from './actions.mjs';
 import { resolveRoleOperations, roleHierarchyError, applyRoleOperations, withRoleMutationLock } from '../../discord-bot/role-management.mjs';
@@ -15,6 +16,61 @@ function resolveNamed(items, requested, label, getName = item => item?.name) {
 }
 function collectionValues(collection) {
   return collection?.values ? [...collection.values()] : Array.isArray(collection) ? collection : [];
+}
+
+function mentionForValue(entries, value) {
+  const wanted = normalizeEntityName(value);
+  if (!wanted) return null;
+  const matches = (Array.isArray(entries) ? entries : []).filter(entry =>
+    [entry.label, entry.name, entry.displayName, entry.username, ...(entry.aliases || [])]
+      .filter(Boolean)
+      .some(alias => normalizeEntityName(alias) === wanted)
+  );
+  const unique = [...new Map(matches.map(entry => [String(entry.id), entry])).values()];
+  return unique.length === 1 ? unique[0] : null;
+}
+
+function bindDiscordMentions(args, context) {
+  const mentions = context.discordMentions || {};
+  const people = mentions.people || [];
+  const channels = mentions.channels || [];
+  const roles = mentions.roles || [];
+  const channelMention = mentionForValue(channels, args.channel_name || args.channelName);
+  if (channelMention) args.channelId = channelMention.id;
+  const memberMention = mentionForValue(people, args.member_name || args.memberName);
+  if (memberMention) args.memberId = memberMention.id;
+  const roleMention = mentionForValue(roles, args.role_name || args.roleName);
+  if (roleMention) args.roleId = roleMention.id;
+  const targetType = String(args.target_type || args.targetType || '').toLowerCase();
+  const targetValue = args.target_name || args.targetName;
+  const targetMention = targetType === 'role'
+    ? mentionForValue(roles, targetValue)
+    : targetType === 'member'
+      ? mentionForValue(people, targetValue)
+      : null;
+  if (targetMention) args.targetId = targetMention.id;
+  for (const key of ['player_name', 'playerName', 'player_one_name', 'playerOneName', 'player_two_name', 'playerTwoName']) {
+    const mentionedPlayer = mentionForValue(people, args[key]);
+    if (mentionedPlayer) args[key] = mentionedPlayer.label || mentionedPlayer.displayName || mentionedPlayer.name;
+  }
+  return args;
+}
+
+function resolveFleetPlayer(players, requested, mentions = []) {
+  const mentionedPerson = mentionForValue(mentions, requested);
+  if (mentionedPerson) {
+    const aliases = [...new Set([mentionedPerson.displayName, mentionedPerson.username, mentionedPerson.name].filter(Boolean))];
+    const resolved = [];
+    for (const alias of aliases) {
+      const match = resolveNamedEntity(players, alias, { getName: player => player.name });
+      if (match.status === 'matched') resolved.push(match.item);
+      else if (match.status === 'ambiguous') throw new Error('AMBIGUOUS_PLAYER: choose one: ' + match.options.join(' / '));
+    }
+    const unique = [...new Map(resolved.map(player => [String(player.id) + ':' + String(player.uuid), player])).values()];
+    if (unique.length === 1) return unique[0];
+    if (unique.length > 1) throw new Error('AMBIGUOUS_PLAYER: the mentioned Discord member matches more than one Fleet player name.');
+  }
+  return resolveNamed(players, requested, 'player', item => item.name + ' (score ' + (Number(item.score) || 0) + ', ship ' + (Number(item.type) || 0) + ')');
 }
 
 const RANKED_DUEL_SHIPS = new Set([101, 201, 202, 301, 302, 303, 304, 401, 402, 403, 404, 405, 406, 501, 502, 503, 504, 505, 506, 507, 601, 602, 603, 604, 605, 606, 607, 609, 701, 702, 703, 704]);
@@ -333,12 +389,14 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   const config = context.getGuildConfig(guild.id);
   // Privileged AI writes require the real Discord Administrator bit or guild ownership.
   // Configured moderator/admin roles may access the chatbot, but cannot bypass this boundary.
-  const serverAdmin = actor.id === guild.ownerId || hasPermission(actor, PermissionFlagsBits.Administrator);
+  const actorIsOwner = String(actor.id) === String(guild.ownerId);
+  const actorHasPermission = permission => actorIsOwner || hasPermission(actor, permission);
+  const serverAdmin = actorIsOwner || hasPermission(actor, PermissionFlagsBits.Administrator);
   const fleetRoomAction = action === 'fleet_room_action' || action === 'fleet_stop_room';
   if (!serverAdmin && !fleetRoomAction) throw new Error('Administrator access is required for this action.');
 
   if (action === 'create_channel') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
+    if (!actorHasPermission(PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
       throw new Error('Manage Channels is required for both you and SK Moderator.');
     }
     const channelType = String(args.channel_type || args.channelType || '').toLowerCase();
@@ -372,7 +430,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'manage_channel') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
+    if (!actorHasPermission(PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
       throw new Error('Manage Channels is required for both you and SK Moderator.');
     }
     const channels = collectionValues(guild.channels.cache).filter(channel =>
@@ -426,7 +484,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'delete_channel') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
+    if (!actorHasPermission(PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
       throw new Error('Manage Channels is required for both you and SK Moderator.');
     }
     const channels = collectionValues(guild.channels.cache).filter(channel =>
@@ -440,16 +498,16 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       return parentName ? item.name + ' — ' + parentName : item.name;
     });
     if (channel.guildId !== guild.id || !channel.delete) throw new Error('Choose a deletable channel/category in this server.');
-    if (channel.id === guild.systemChannelId || channel.id === guild.rulesChannelId) throw new Error('System and rules channels cannot be deleted by this action.');
+    if (!actorIsOwner && (channel.id === guild.systemChannelId || channel.id === guild.rulesChannelId)) throw new Error('System and rules channels cannot be deleted by this action.');
     if (channel.type === ChannelType.GuildCategory) {
       const children = collectionValues(guild.channels.cache).filter(item => item.parentId === channel.id);
-      if (children.length) throw new Error('This category still contains ' + children.length + ' channel(s). Move or delete them first.');
+      if (children.length && !actorIsOwner) throw new Error('This category still contains ' + children.length + ' channel(s). Move or delete them first.');
     }
     return { args: { channelId: channel.id, channelName: channel.name, channelType: channel.type }, actor, botMember, config };
   }
 
   if (action === 'set_channel_access') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
+    if (!actorHasPermission(PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
       throw new Error('Manage Channels is required for both you and SK Moderator.');
     }
     const channels = collectionValues(guild.channels.cache).filter(channel =>
@@ -493,7 +551,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'edit_role') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) {
+    if (!actorHasPermission(PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) {
       throw new Error('Manage Roles is required for both you and SK Moderator.');
     }
     const role = args.roleId
@@ -535,7 +593,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'create_text_channel') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageChannels)) throw new Error('Your Discord account needs Manage Channels.');
+    if (!actorHasPermission(PermissionFlagsBits.ManageChannels)) throw new Error('Your Discord account needs Manage Channels.');
     if (!hasPermission(botMember, PermissionFlagsBits.ManageChannels)) throw new Error('SK Moderator needs Manage Channels.');
     const categories = collectionValues(guild.channels.cache).filter(channel => channel.type === ChannelType.GuildCategory);
     const categoryId = args.parentCategoryId || args.parent_category_id;
@@ -563,18 +621,18 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'delete_text_channel') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) throw new Error('Manage Channels is required for both you and SK Moderator.');
-    const channel = resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel', item => {
+    if (!actorHasPermission(PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) throw new Error('Manage Channels is required for both you and SK Moderator.');
+    const channel = args.channelId ? await guild.channels.fetch(String(args.channelId), { force: true }) : resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel', item => {
       const parentName = item.parent?.name || guild.channels.cache.get?.(item.parentId)?.name;
       return parentName ? item.name + ' — ' + parentName : item.name;
     });
     if (channel.guildId !== guild.id || !channel.delete) throw new Error('Choose a deletable channel in this server.');
-    if (channel.id === guild.systemChannelId || channel.id === guild.rulesChannelId) throw new Error('System and rules channels must be changed manually first.');
+    if (!actorIsOwner && (channel.id === guild.systemChannelId || channel.id === guild.rulesChannelId)) throw new Error('System and rules channels must be changed manually first.');
     return { args: { channelId: channel.id, channelName: channel.name }, actor, botMember, config };
   }
 
   if (action === 'create_role') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
+    if (!actorHasPermission(PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
     const name = String(args.name || '').replace(/[\u0000-\u001f\u007f]/gu, ' ').trim().slice(0, 100);
     if (!name) throw new Error('Role name cannot be empty.');
     const color = Number.isInteger(args.color) && args.color >= 0 && args.color <= 0xffffff ? args.color : 0;
@@ -582,8 +640,8 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'delete_role') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
-    const role = resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role', item => item.name + ' (position ' + item.position + ')');
+    if (!actorHasPermission(PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
+    const role = args.roleId ? await guild.roles.fetch(String(args.roleId), { force: true }) : resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role', item => item.name + ' (position ' + item.position + ')');
     if (!role || role.id === guild.id || role.managed) throw new Error('The selected role cannot be deleted.');
     if (Number(role.position) >= Number(botMember.roles.highest.position)) throw new Error('Move SK Moderator above this role first.');
     if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && actor.id !== guild.ownerId) throw new Error('Only the server owner may delete an Administrator role.');
@@ -602,7 +660,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       reset_nickname: PermissionFlagsBits.ManageNicknames
     };
     if (!permissions[operation]) throw new Error('Unsupported member moderation operation.');
-    if (!hasPermission(actor, permissions[operation]) || !hasPermission(botMember, permissions[operation])) throw new Error('The required Discord moderation permission is missing.');
+    if (!actorHasPermission(permissions[operation]) || !hasPermission(botMember, permissions[operation])) throw new Error('The required Discord moderation permission is missing.');
     const requestedName = args.member_name || args.memberName;
     if (operation === 'unban') {
       const bans = await guild.bans.fetch();
@@ -671,10 +729,10 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       const players = Array.isArray(room.players) ? room.players : [];
       const playerOne = Number.isInteger(args.p1) && args.p1Uuid
         ? players.find(item => Number(item.id) === args.p1 && String(item.uuid) === String(args.p1Uuid))
-        : playerOneName ? resolveNamed(players, playerOneName, 'player one', item => item.name) : null;
+        : playerOneName ? resolveFleetPlayer(players, playerOneName, context.discordMentions?.people || []) : null;
       const playerTwo = Number.isInteger(args.p2) && args.p2Uuid
         ? players.find(item => Number(item.id) === args.p2 && String(item.uuid) === String(args.p2Uuid))
-        : playerTwoName ? resolveNamed(players, playerTwoName, 'player two', item => item.name) : null;
+        : playerTwoName ? resolveFleetPlayer(players, playerTwoName, context.discordMentions?.people || []) : null;
       if (!playerOne || !playerTwo) throw new Error('A ranked-duel player session changed or is no longer in this room. Refresh the roster and prepare the action again.');
       if (String(playerOne.id) === String(playerTwo.id) || String(playerOne.uuid) === String(playerTwo.uuid)) throw new Error('A ranked duel requires two different players.');
       const shipType = Number(args.ship_type ?? args.shipType ?? 605);
@@ -691,11 +749,14 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const playerActions = new Set(['kick','ban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban']);
     if (playerActions.has(fleetAction)) {
       const requestedPlayer = args.player_name || args.playerName || args.name;
-      if (!requestedPlayer) {
+      if (!requestedPlayer && !(args.id !== undefined && args.uuid)) {
         const availablePlayers = (Array.isArray(room.players) ? room.players : []).map(player => String(player.name || '')).filter(Boolean).slice(0, 12);
         throw new Error('Choose a player by name. Current roster: ' + (availablePlayers.join(' / ') || 'no players are currently in this room') + '.');
       }
-      const player = resolveNamed(room.players || [], requestedPlayer, 'player', item => item.name + ' (score ' + (Number(item.score) || 0) + ', ship ' + (Number(item.type) || 0) + ')');
+      const player = args.id !== undefined && args.uuid
+        ? (room.players || []).find(item => String(item.id) === String(args.id) && String(item.uuid) === String(args.uuid))
+        : resolveFleetPlayer(room.players || [], requestedPlayer, context.discordMentions?.people || []);
+      if (!player) throw new Error('The mentioned player session is no longer in this room. Refresh the roster and try again.');
       payload.id = Number(player.id);
       payload.uuid = String(player.uuid || '');
       payload.name = String(player.name || '');
@@ -717,10 +778,10 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'send_channel_message') {
-    const channel = resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel');
+    const channel = args.channelId ? await guild.channels.fetch(String(args.channelId), { force: true }) : resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel');
     if (channel.guildId !== guild.id || !channel.send) throw new Error('Choose a text channel belonging to this server.');
     const actorPermissions = channel.permissionsFor(actor);
-    if (!actorPermissions?.has(PermissionFlagsBits.ViewChannel) || !actorPermissions?.has(PermissionFlagsBits.ManageMessages)) throw new Error('Your Discord account needs View Channel and Manage Messages in the destination.');
+    if (!actorIsOwner && (!actorPermissions?.has(PermissionFlagsBits.ViewChannel) || !actorPermissions?.has(PermissionFlagsBits.ManageMessages))) throw new Error('Your Discord account needs View Channel and Manage Messages in the destination.');
     const botPermissions = channel.permissionsFor(botMember);
     if (!botPermissions?.has(PermissionFlagsBits.ViewChannel) || !botPermissions?.has(PermissionFlagsBits.SendMessages)) throw new Error('SK Moderator needs View Channel and Send Messages in the selected channel.');
     const content = String(args.content || '').replace(/\u0000/gu, '').trim();
@@ -729,7 +790,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'manage_member_role') {
-    if (!hasPermission(actor, PermissionFlagsBits.ManageRoles)) throw new Error('Your Discord account needs Manage Roles.');
+    if (!actorHasPermission(PermissionFlagsBits.ManageRoles)) throw new Error('Your Discord account needs Manage Roles.');
     if (!hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('SK Moderator needs Manage Roles.');
     if (!['add', 'remove'].includes(args.operation)) throw new Error('Role operation must be add or remove.');
     const member = args.memberId
@@ -750,7 +811,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       role: resolved[0].role,
       actorIsOwner: actor.id === guild.ownerId,
       actorIsAdmin: serverAdmin,
-      protectedRoleIds: config.protectedRoleIds || []
+      protectedRoleIds: actorIsOwner ? [] : (config.protectedRoleIds || [])
     });
     if (hierarchyError) throw new Error(hierarchyError);
     return { args: { memberId: member.id, memberLabel: member.displayName, roleId: role.id, roleName: role.name, operation: args.operation }, actor, botMember, config };
@@ -783,7 +844,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
   };
   return async function executeTool(name, rawArgs, context) {
     if (!AI_TOOL_ALLOWLIST.some(tool => tool.function.name === name)) throw new Error('Tool is not allowlisted.');
-    const args = parseArgs(rawArgs);
+    const args = bindDiscordMentions(parseArgs(rawArgs), context);
     if (name === 'get_server_overview') {
       const guild = context.guild;
       return {
@@ -860,6 +921,25 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
     const actionName = name;
     const actionContext = { ...context, getGuildConfig, isAdmin };
     const validated = await validateAction(actionContext, actionName, args, db, getFleetClient);
+    if (String(context.actorId) === String(context.guild.ownerId)) {
+      const result = await executeConfirmedAction({
+        guild: context.guild,
+        actorId: context.actorId,
+        item: { id: randomUUID(), action: actionName, args: validated.args },
+        getGuildConfig,
+        isAdmin,
+        db,
+        fleetClientFactory: getFleetClient
+      });
+      db.audit?.({
+        guildId: context.guild.id,
+        actorId: context.actorId,
+        action: actionName,
+        status: 'completed',
+        details: { ownerDirectExecution: true, confirmationBypassed: true }
+      });
+      return { status: 'executed', ownerDirectExecution: true, result };
+    }
     const pendingAction = createPendingAction({
       guildId: context.guild.id,
       requesterId: context.actorId,
