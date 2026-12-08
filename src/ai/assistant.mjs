@@ -380,7 +380,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const prefix = String(guildConfig.prefix || '');
     const messageContent = String(message.content || '').trim();
     if (prefix && messageContent.startsWith(prefix)) return false;
-    const firstToken = messageContent.split(/\\s+/u, 1)[0].replace(/^"|"$/gu, '').toLocaleLowerCase('en-US');
+    const firstToken = messageContent.split(/\s+/u, 1)[0].replace(/^"|"$/gu, '').toLocaleLowerCase('en-US');
     const configuredAliases = guildConfig.aliases || {};
     const isPrefixFreeAlias = Object.values(configuredAliases).some(values =>
       Array.isArray(values) && values.some(alias => String(alias).toLocaleLowerCase('en-US') === firstToken)
