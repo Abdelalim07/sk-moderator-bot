@@ -259,8 +259,12 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     if (!hasPermission(actor, PermissionFlagsBits.ManageChannels)) throw new Error('Your Discord account needs Manage Channels.');
     if (!hasPermission(botMember, PermissionFlagsBits.ManageChannels)) throw new Error('SK Moderator needs Manage Channels.');
     const categories = collectionValues(guild.channels.cache).filter(channel => channel.type === ChannelType.GuildCategory);
+    const categoryId = args.parentCategoryId || args.parent_category_id;
     const categoryName = args.category_name || args.parent_category_name;
-    const parent = categoryName ? resolveNamed(categories, categoryName, 'category') : null;
+    const parent = categoryId
+      ? await guild.channels.fetch(String(categoryId), { force: true })
+      : categoryName ? resolveNamed(categories, categoryName, 'category') : null;
+    if (parent && parent.type !== ChannelType.GuildCategory) throw new Error('The selected parent must be a category in this server.');
     if (parent && parent.guildId !== guild.id) throw new Error('The selected category does not belong to this server.');
     const siblings = collectionValues(guild.channels.cache)
       .filter(channel => (channel.parentId || null) === (parent?.id || null))
@@ -338,14 +342,14 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     for (const key of ['reason','text','public','shipType','value']) if (args[key] !== undefined) payload[key] = args[key];
     const playerActions = new Set(['kick','ban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban']);
     if (playerActions.has(fleetAction)) {
-      const player = resolveNamed(room.players || [], args.player_name || args.playerName, 'player');
+      const player = resolveNamed(room.players || [], args.player_name || args.playerName || args.name, 'player');
       payload.id = Number(player.id);
       payload.uuid = String(player.uuid || '');
       payload.name = String(player.name || '');
       if (!Number.isInteger(payload.id) || payload.id < 0 || payload.id > 255 || !payload.uuid) throw new Error('Fleet roster did not provide a current player session. Refresh the room and try again.');
     }
     if (fleetAction === 'unban') {
-      const playerName = String(args.player_name || args.playerName || '').trim();
+      const playerName = String(args.player_name || args.playerName || args.name || '').trim();
       if (!playerName) throw new Error('Provide the player name to unban.');
       payload.name = playerName;
     }
@@ -371,8 +375,12 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     if (!hasPermission(actor, PermissionFlagsBits.ManageRoles)) throw new Error('Your Discord account needs Manage Roles.');
     if (!hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('SK Moderator needs Manage Roles.');
     if (!['add', 'remove'].includes(args.operation)) throw new Error('Role operation must be add or remove.');
-    const member = await resolveMemberByName(guild, args.member_name || args.memberName);
-    const role = resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role');
+    const member = args.memberId
+      ? await guild.members.fetch({ user: String(args.memberId), force: true })
+      : await resolveMemberByName(guild, args.member_name || args.memberName);
+    const role = args.roleId
+      ? await guild.roles.fetch(String(args.roleId), { force: true })
+      : resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role');
     if (!role || role.id === guild.id) throw new Error('The selected role does not exist or is @everyone.');
     const operation = { action: args.operation, raw: role.id, id: role.id, key: 'id:' + role.id };
     const resolved = resolveRoleOperations(guild.roles, [operation]);
@@ -451,12 +459,19 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db })
     if (name === 'list_server_structure') {
       const guild = context.guild;
       return {
-        channels: guild.channels.cache.map(channel => ({ id: channel.id, name: channel.name, type: channel.type, parentId: channel.parentId || null })).slice(0, 500),
-        roles: guild.roles.cache.map(role => ({ id: role.id, name: role.name, position: role.position, managed: role.managed })).sort((a, b) => b.position - a.position).slice(0, 250)
+        channels: collectionValues(guild.channels.cache).map(channel => ({ name: channel.name, type: channel.type, category: channel.parent?.name || null })).slice(0, 500),
+        roles: collectionValues(guild.roles.cache).map(role => ({ name: role.name, position: role.position, managed: role.managed })).sort((a, b) => b.position - a.position).slice(0, 250)
       };
     }
     if (name === 'get_fleet_rooms') {
-      return await getFleetClient().listRooms({ guildId: context.guild.id, discordUserId: context.actorId });
+      const response = await getFleetClient().listRooms({ guildId: context.guild.id, discordUserId: context.actorId });
+      const rooms = Array.isArray(response?.rooms) ? response.rooms : [];
+      return {
+        rooms: rooms.slice(0, 20).map(room => ({
+          id: room.id, name: room.name, status: room.status, mode: room.mode, region: room.region, health: room.health,
+          players: Array.isArray(room.players) ? room.players.slice(0, 40).map(player => ({ name: String(player.name || '').slice(0, 80), score: Number(player.score) || 0, type: Number(player.type) || 0 })) : []
+        }))
+      };
     }
     if (name === 'get_bot_health') {
       let fleet = { configured: false };
@@ -466,7 +481,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db })
 
     const actionName = name;
     const actionContext = { ...context, getGuildConfig, isAdmin };
-    const validated = await validateAction(actionContext, actionName, args, db);
+    const validated = await validateAction(actionContext, actionName, args, db, getFleetClient);
     const pendingAction = createPendingAction({
       guildId: context.guild.id,
       requesterId: context.actorId,
@@ -481,9 +496,9 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db })
   };
 }
 
-export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db }) {
+export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient }) {
   const context = { guild, actorId, getGuildConfig, isAdmin };
-  const validated = await validateAction(context, item.action, item.args, db);
+  const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
   if (item.action === 'create_text_channel') {
     const channel = await guild.channels.create({
       name: validated.args.name,
@@ -521,13 +536,17 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     else await member.timeout(validated.args.durationSeconds * 1000, reason);
     return { message: validated.args.operation + ' applied to ' + validated.args.memberLabel, memberId: validated.args.memberId };
   }
+  if (item.action === 'fleet_host_duel') {
+    const room = await hostFleetDuel({ preset: validated.args.preset, channelName: validated.args.channelName, guildId: guild.id, discordUserId: actorId, requestId: item.id });
+    return { message: 'Fleet Duel room hosted: ' + room.name + ' (' + room.status + ').', roomId: room.id, invite: room.invite };
+  }
   if (item.action === 'fleet_room_action' || item.action === 'fleet_stop_room') {
-    const client = createFleetClient();
+    const client = fleetClientFactory();
     const identity = { guildId: guild.id, discordUserId: actorId };
     const result = item.action === 'fleet_stop_room'
       ? await client.stop(validated.args.roomId, identity)
-      : await client.control(validated.args.roomId, validated.args.fleetAction, Object.fromEntries(Object.entries(validated.args).filter(([key]) => !['roomId', 'fleetAction'].includes(key))), identity);
-    return { message: item.action === 'fleet_stop_room' ? 'Fleet room stopped.' : 'Fleet action completed.', result };
+      : await client.control(validated.args.roomId, validated.args.fleetAction, Object.fromEntries(Object.entries(validated.args).filter(([key]) => ['id','uuid','name','reason','text','public','shipType','value'].includes(key))), identity);
+    return { message: item.action === 'fleet_stop_room' ? 'Fleet room stopped: ' + validated.args.roomName : 'Fleet action completed in ' + validated.args.roomName + '.', result };
   }
   if (item.action === 'remember_server_fact') {
     const saved = db.saveGuildMemory(guild.id, validated.args.key, validated.args.content);
@@ -539,7 +558,7 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
   }
   if (item.action === 'manage_member_role') {
     const outcome = await withRoleMutationLock(guild.id + ':' + validated.args.memberId, async () => {
-      const current = await validateAction(context, item.action, item.args, db);
+      const current = await validateAction(context, item.action, item.args, db, fleetClientFactory);
       const member = await guild.members.fetch({ user: current.args.memberId, force: true });
       const role = await guild.roles.fetch(current.args.roleId, { force: true });
       const operation = { action: current.args.operation, raw: role.id, id: role.id, key: 'id:' + role.id, role };
