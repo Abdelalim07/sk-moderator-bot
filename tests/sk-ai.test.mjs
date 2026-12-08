@@ -1207,6 +1207,93 @@ test('AI access management is administrator-only and exposes add/remove/list/on/
   }
 });
 
+test('blocked, empty, and unavailable provider responses use short localized fallbacks', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-fallback-test-'));
+  const previousEnv = {
+    enabled: process.env.SK_AI_ENABLED,
+    groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY,
+    cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflareToken: process.env.CLOUDFLARE_API_TOKEN
+  };
+  process.env.SK_AI_ENABLED = 'true';
+  process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'mock-only-key';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'mock-cloudflare-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'mock-cloudflare-token';
+  let assistant;
+  try {
+    let mode = 'network';
+    const replies = [];
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-fallback-test' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({ prefix: '!' }),
+      isAdmin: () => false,
+      fetchImpl: async () => {
+        if (mode === 'network') {
+          return new Response(JSON.stringify({ error: { message: 'private upstream detail must not leak' } }), { status: 503 });
+        }
+        if (mode === 'blocked') {
+          return Response.json({
+            choices: [{ finish_reason: 'content_filter', message: { role: 'assistant', content: null } }],
+            usage: { prompt_tokens: 12, completion_tokens: 0 }
+          });
+        }
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '' } }],
+          usage: { prompt_tokens: 12, completion_tokens: 0 }
+        });
+      }
+    });
+
+    const guild = {
+      id: 'guild-fallback-isolation',
+      ownerId: 'guild-fallback-owner',
+      members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) }
+    };
+    const send = async (userId, content) => {
+      let replyContent = '';
+      const message = {
+        guild,
+        author: { id: userId, bot: false },
+        channel: { id: '1579967386025468025' },
+        mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+        content,
+        reply: async payload => { replyContent = payload.content; replies.push(replyContent); }
+      };
+      assert.equal(await assistant.handleMessage(message), true);
+      return replyContent;
+    };
+
+    mode = 'network';
+    const networkFallback = await send('member-fallback-ar', 'يا اسطى الاتصال فصل');
+    assert.match(networkFallback, /يا اسطى/u);
+    assert.doesNotMatch(networkFallback, /private upstream detail|503/u);
+
+    mode = 'blocked';
+    const blockedFallback = await send('member-fallback-ru', 'ты вообще не вывез');
+    assert.match(blockedFallback, /не|этот/u);
+
+    mode = 'empty';
+    const emptyFallback = await send('member-fallback-fr', 'salut frérot');
+    assert.match(emptyFallback, /le modèle|aucune réponse/u);
+    assert.equal(replies.length, 3);
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previousEnv.enabled,
+      SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
+      GROQ_API_KEY: previousEnv.groqKey,
+      CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
+      CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('every member can chat in the configured ai-chat channel without mentioning the bot', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-public-chat-test-'));
   const previousEnv = {
