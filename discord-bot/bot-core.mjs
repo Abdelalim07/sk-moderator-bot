@@ -9,11 +9,12 @@ import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, 
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
 import { isDuelAuthorized, grantDuelAccess, revokeDuelAccess, listDuelAccess } from './duel-access.mjs';
-import { hostFleetDuel, resolveDuelPreset, parseDuelHostArgs } from './fleet-duel.mjs';
+import { hostFleetDuel, resolveDuelPreset, canonicalDuelPreset, parseDuelHostArgs } from './fleet-duel.mjs';
 import { recordTiming, incrementCounter } from './performance.mjs';
 import { deferInteraction, replyToInteraction } from './interaction-response.mjs';
 import { parseRoleOperations, resolveRoleOperations, roleHierarchyError, applyRoleOperations, summarizeRoleResults, withRoleMutationLock } from './role-management.mjs';
 import { createAIAssistant, isAIEnabled } from '../src/ai/index.mjs';
+import { getAIConfig } from '../src/ai/config.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -52,8 +53,8 @@ const slashCommands = [
   new SlashCommandBuilder().setName('prefix').setDescription('Change the server command prefix').addStringOption(option => option.setName('value').setDescription('One or more prefix characters').setRequired(true).setMinLength(1).setMaxLength(3)),
   new SlashCommandBuilder().setName('alias').setDescription('Add or remove a command alias').addStringOption(option => option.setName('command').setDescription('Command name').setRequired(true)).addStringOption(option => option.setName('alias').setDescription('Alias text').setRequired(true)).addStringOption(option => option.setName('action').setDescription('Add or remove').addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })),
   new SlashCommandBuilder().setName('announce').setDescription('Send an administrator announcement').addStringOption(option => option.setName('destination').setDescription('Delivery destination').setRequired(true).addChoices({ name: 'Channel', value: 'channel' }, { name: 'Direct message', value: 'dm' })).addStringOption(option => option.setName('message').setDescription('Announcement text').setRequired(true).setMaxLength(2000)).addChannelOption(option => option.setName('channel').setDescription('Destination text channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)).addUserOption(option => option.setName('recipient').setDescription('DM recipient')).addMentionableOption(option => option.setName('mention').setDescription('Optional user or role to mention')).addBooleanOption(option => option.setName('mass_mentions').setDescription('Explicitly allow @here and @everyone')),
-  new SlashCommandBuilder().setName('duel').setDescription('Host SK Fleet Duel presets from Discord')
-    .addSubcommand(sub => sub.setName('host').setDescription('Host an SK Fleet Duel preset').addStringOption(option => option.setName('room').setDescription('Fleet Duel preset').setRequired(true).addChoices({ name: 'EU-1 Europe', value: 'EU-1' }, { name: 'NA-1 America', value: 'NA-1' }, { name: 'AS-1 Asia', value: 'AS-1' })).addStringOption(option => option.setName('channel_name').setDescription('Custom private room name').setMaxLength(64)))
+  new SlashCommandBuilder().setName('duel').setDescription('Host SK Fleet Duel regions from Discord')
+    .addSubcommand(sub => sub.setName('host').setDescription('Host an SK Fleet Duel region').addStringOption(option => option.setName('room').setDescription('Public Fleet Duel region').setRequired(true).addChoices({ name: 'EU · Europe', value: 'EU-1' }, { name: 'US · America', value: 'NA-1' }, { name: 'Asia', value: 'AS-1' })).addStringOption(option => option.setName('channel_name').setDescription('Custom private room name').setMaxLength(64)))
     .addSubcommand(sub => sub.setName('info').setDescription('Show available Duel presets'))
     .addSubcommandGroup(group => group.setName('access').setDescription('Owner-managed Duel hosting permissions')
       .addSubcommand(sub => sub.setName('grant').setDescription('Grant a user or role permission to host').addMentionableOption(option => option.setName('target').setDescription('User or role').setRequired(true)))
@@ -134,7 +135,7 @@ const helpCategories = {
     title: 'SK Fleet Duel',
     description: 'duel info\nduel host\nduel access grant\nduel access revoke\nduel access list',
     fields: [
-      { name: 'Examples', value: '!duel host EU-1\n!duel host EU-1 --channel-name "SK Scrim"\n!duel access grant @user\n!duel access revoke @role\n!duel access list' },
+      { name: 'Examples', value: '!duel host EU\n!duel host EU --channel-name "SK Scrim"\n!duel host US\n!duel host Asia\n!duel access grant @user\n!duel access revoke @role\n!duel access list' },
       { name: 'Access & privacy', value: 'Only the server owner and owner-authorized users/roles can host. Rooms use the existing private Fleet backend and retain launch limits and retry safety.' },
     ],
   },
@@ -167,7 +168,7 @@ const commandHelp = {
   announce: { summary: 'Send an announcement to a channel or a user DM.', usage: 'announce channel #channel <message> | announce dm @user <message> [--mass]', access: 'Server owner, native Administrator or configured Administrator role', example: '!announce channel #news Server event starts at 8 PM' },
   logs: { summary: 'Search recent structured audit logs or export JSON.', usage: 'logs [category] [search] | logs export [category] [search]', access: 'Administrator', example: '!logs moderation kick' },
   logchannel: { summary: 'Set a category log channel or disable its dedicated destination.', usage: 'logchannel <category> <#channel|off>', access: 'Administrator', example: '!logchannel duel #duel-logs' },
-  duel: { summary: 'Host the existing SK Fleet Duel presets and manage owner grants.', usage: 'duel info | duel host <preset> [--channel-name "name"] | duel access grant|revoke|list', access: 'Server owner or owner-authorized user/role', example: '!duel host EU-1 --channel-name "SK Scrim"' },
+  duel: { summary: 'Host the existing SK Fleet Duel presets and manage owner grants.', usage: 'duel info | duel host <preset> [--channel-name "name"] | duel access grant|revoke|list', access: 'Server owner or owner-authorized user/role', example: '!duel host EU --channel-name "SK Scrim"' },
   'ai-access': { summary: 'Control who may message the SK AI Assistant.', usage: 'ai-access add|remove @user | ai-access list | ai-access on|off', access: 'Server Administrator only', example: '!ai-access add @user' },
 };
 function helpPayload(category, config, ownerId) {
@@ -369,6 +370,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
   let trackerTimer;
   let aiAssistant;
+  const publicAIChatChannelId = getAIConfig().publicChatChannelId;
   const applyPresence = () => client.user?.setPresence({ status: 'idle', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
   client.once('clientReady', async () => {
     applyPresence();
@@ -392,10 +394,26 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   let executeCommand;
   let runCommand;
   client.on('messageCreate', message => {
-    void runCommand(message, 'prefix').catch(error => {
-      console.error('[SK Command] Prefix handler failed:', error);
-      void reply(message, 'Command failed', friendlyDiscordError(error), 0xef4444);
-    });
+    if (!message.guild || message.author?.bot) return;
+    const config = guildConfig(message.guild.id);
+    const command = parse(message, config);
+    const text = String(message.content || '').trim();
+    const isPrefixed = Boolean(config.prefix && text.startsWith(config.prefix));
+    const isPrefixFreeAlias = command?.source === 'custom-alias' && command.prefixed === false;
+    const isPublicAIChat = String(message.channelId || message.channel?.id || '') === String(publicAIChatChannelId);
+
+    // #ai-chat is a conversation surface, not an implicit command surface.
+    // Ignore prefix-free aliases there; the AI assistant also rejects aliases defensively.
+    if (isPublicAIChat && isPrefixFreeAlias) return;
+
+    if (isPrefixed || command) {
+      void runCommand(message, 'prefix').catch(error => {
+        console.error('[SK Command] Prefix handler failed:', error);
+        void reply(message, 'Command failed', friendlyDiscordError(error), 0xef4444);
+      });
+      return;
+    }
+
     if (aiAssistant) void aiAssistant.handleMessage(message).catch(error => {
       console.error('[SK AI] Message handler failed:', error?.message || 'unknown error');
     });
@@ -435,8 +453,8 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       const args = cmd.args || [];
       const owner = message.author.id === message.guild.ownerId;
       const section = String(args[0] || '').toLowerCase();
-      if (section === 'info') return reply(message, 'SK FLEET DUEL PRESETS',
-        '**EU-1** — Europe\n**NA-1** — America\n**AS-1** — Asia\n\nUse !duel host <preset> or /duel host.', 0x941b2b);
+      if (section === 'info') return reply(message, 'SK FLEET DUEL REGIONS',
+        '**EU** — Europe\n**US** — America\n**Asia** — Asia\n\nUse !duel host EU, !duel host US, !duel host Asia, or /duel host.', 0x941b2b);
       if (section === 'access') {
         if (!owner) return reply(message, 'OWNER ONLY', 'Only this Discord server’s owner can grant, revoke, or list Duel hosting access.', 0xef4444);
         const action = String(args[1] || '').toLowerCase();
@@ -475,15 +493,16 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
             (kind === 'users' ? '<@' + target.id + '>' : '<@&' + target.id + '>') + (action === 'grant' ? ' can now host' : ' can no longer host') + ' SK Fleet Duel presets through this bot.', action === 'grant' ? 0x23a55a : 0xef4444);
         } catch (error) { return reply(message, 'ACCESS UPDATE FAILED', error.message, 0xef4444); }
       }
-      if (section !== 'host') return reply(message, 'SK DUEL COMMANDS', '!duel host EU-1\n!duel access grant @user|@role\n!duel access revoke @user|@role\n!duel access list\n!duel info', 0x941b2b);
+      if (section !== 'host') return reply(message, 'SK DUEL COMMANDS', '!duel host EU|US|Asia\n!duel access grant @user|@role\n!duel access revoke @user|@role\n!duel access list\n!duel info', 0x941b2b);
       const roleIds = message.member?.roles?.cache ? [...message.member.roles.cache.keys()] : [];
       if (!isDuelAuthorized({ guildOwnerId: message.guild.ownerId, userId: message.author.id, roleIds, access: config.duelAccess }))
         return reply(message, 'ACCESS DENIED', 'You are not authorized to host Fleet Duel rooms through SK Moderator. Contact the Discord server owner to request access.', 0xef4444);
       let duelOptions;
       try { duelOptions = parseDuelHostArgs(args.slice(1)); }
       catch (error) { return reply(message, 'INVALID DUEL OPTIONS', error.message, 0xef4444); }
-      const preset = duelOptions.preset;
-      if (!resolveDuelPreset(preset)) return reply(message, 'INVALID DUEL PRESET', 'Choose EU-1, NA-1, or AS-1. Use !duel info for details.', 0xef4444);
+      const preset = canonicalDuelPreset(duelOptions.preset);
+      const publicRegion = resolveDuelPreset(preset);
+      if (!preset || !publicRegion) return reply(message, 'INVALID DUEL REGION', 'Choose EU, US, or Asia. Use !duel info for details.', 0xef4444);
       const rateNow = Date.now();
       config.duelLaunchAttempts ||= {};
       const previous = config.duelLaunchAttempts[message.author.id];
@@ -514,10 +533,10 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         const room = await hostFleetDuel({ preset, channelName: duelOptions.channelName, guildId: message.guild.id, discordUserId: message.author.id, requestId: attempt.key });
         delete config.duelLaunchAttempts[message.author.id];
         await persist();
-        recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, roomId: room.id, status: room.status }, {
-          title: 'Fleet Duel hosted', description: '**' + preset + '** · ' + room.id + ' · requested by <@' + message.author.id + '>', color: 0x23a55a,
+        recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, publicRegion: publicRegion.name, roomId: room.id, status: room.status }, {
+          title: 'Fleet Duel hosted', description: '**' + publicRegion.name + '** · requested by <@' + message.author.id + '>', color: 0x23a55a,
         });
-        return finishDuelReply('SK FLEET DUEL HOSTED', '**Preset:** ' + preset + '\n**Room:** ' + (room.name || preset) + '\n**Room ID:** ' + room.id + '\n**Status:** ' + room.status + '\n**Host:** <@' + message.author.id + '>\n**Join:** ' + room.invite + '\n\nThe Fleet backend confirmed the live room invitation.', 0x23a55a);
+        return finishDuelReply('SK FLEET DUEL HOSTED', '**Region:** ' + publicRegion.name + '\n**Room:** ' + (room.name || publicRegion.name) + '\n**Status:** ' + room.status + '\n**Host:** <@' + message.author.id + '>\n**Join:** ' + room.invite + '\n\nThe Fleet backend confirmed the live room invitation.', 0x23a55a);
       } catch (error) {
         if (!error.uncertain && error.status !== 504) { delete config.duelLaunchAttempts[message.author.id]; await persist(); }
         recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, status: 'failed', code: error.code || 'HOST_FAILED' }, {
