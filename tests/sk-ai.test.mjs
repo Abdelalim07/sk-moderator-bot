@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
-import { isAIEnabled, getAIConfig } from '../src/ai/config.mjs';
+import { isAIEnabled, getAIConfig, SYSTEM_INSTRUCTION, detectAssistantLanguage, getLocalizedFallback } from '../src/ai/config.mjs';
 import { openAIDatabase } from '../src/ai/database.mjs';
 import { reserveGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from '../src/ai/quota.mjs';
 import { createPendingAction, confirmPendingAction, cancelPendingAction } from '../src/ai/actions.mjs';
@@ -222,6 +222,20 @@ test('web reader rejects non-HTTPS, IP literals, local and credentialed URLs', (
   }
 });
 
+test('SK Moderator system instruction and language detection match the community persona', () => {
+  assert.match(SYSTEM_INSTRUCTION, /You are SK Moderator/u);
+  assert.match(SYSTEM_INSTRUCTION, /Starblast gamer/u);
+  assert.match(SYSTEM_INSTRUCTION, /few-shot style calibration/iu);
+  assert.match(SYSTEM_INSTRUCTION, /Never claim to be human/u);
+  assert.equal(detectAssistantLanguage('gg 1v1 bro'), 'en');
+  assert.equal(detectAssistantLanguage('ты не вывез'), 'ru');
+  assert.equal(detectAssistantLanguage('kanka boş yapma'), 'tr');
+  assert.equal(detectAssistantLanguage('يا اسطى بطل هبد'), 'ar');
+  assert.equal(detectAssistantLanguage('salut frérot'), 'fr');
+  assert.match(getLocalizedFallback('يا اسطى جرّب تاني'), /يا اسطى/u);
+  assert.match(getLocalizedFallback('kanka dene'), /kanka/u);
+});
+
 test('provider router uses Groq first and Cloudflare only as fallback', async () => {
   await withDatabase(async db => {
     const config = {
@@ -239,17 +253,23 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
       requestTimeoutMs: 1000
     };
     let calls = 0;
-    const fetchImpl = async url => {
+    const requestBodies = [];
+    const fetchImpl = async (url, options) => {
       calls += 1;
+      requestBodies.push(JSON.parse(options.body));
       if (String(url).includes('groq.com')) return new Response(JSON.stringify({ error: { message: 'limited' } }), { status: 429 });
       return new Response(JSON.stringify({ choices: [{ message: { content: 'fallback answer' } }], usage: { prompt_tokens: 100, completion_tokens: 50 } }), { status: 200 });
     };
     const router = createProviderRouter({ config, db, fetchImpl });
-    const result = await router.complete([{ role: 'user', content: 'hello' }], []);
+    const result = await router.complete([{ role: 'user', content: 'hello' }], [], { temperature: 1.1, topP: 0.95 });
     assert.equal(result.provider, 'cloudflare');
     assert.equal(result.choices[0].message.content, 'fallback answer');
     assert.equal(db.getUsage('cloudflare', 'neurons', new Date().toISOString().slice(0, 10)), estimateCloudflareNeurons(100, 50, config));
     assert.equal(calls, 2);
+    assert.equal(requestBodies[0].temperature, 1.1);
+    assert.equal(requestBodies[0].top_p, 0.95);
+    assert.equal(requestBodies[1].temperature, 1.1);
+    assert.equal(requestBodies[1].top_p, 0.95);
   });
 });
 
@@ -1237,7 +1257,15 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(replyCount, 1);
     assert.equal(replyContent, 'Hello from SK AI.');
     assert.equal(requests.length, 1);
+    assert.equal(requests[0].messages[0].role, 'system');
+    assert.match(requests[0].messages[0].content, /You are SK Moderator/u);
+    assert.equal(requests[0].temperature, 1.1);
+    assert.equal(requests[0].top_p, 0.95);
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
+    const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
+    assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
+    assert.equal(replyCount, 1);
+    assert.equal(requests.length, 1);
     const outsideChannel = { ...message, channel: { id: 'another-channel' }, reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(outsideChannel), false);
     assert.equal(replyCount, 1);
