@@ -2,10 +2,37 @@ import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { createPendingAction } from './actions.mjs';
 import { resolveRoleOperations, roleHierarchyError, applyRoleOperations, withRoleMutationLock } from '../../discord-bot/role-management.mjs';
 import { createFleetClient } from './fleet.mjs';
+import { hostFleetDuel } from '../../discord-bot/fleet-duel.mjs';
+import { resolveNamedEntity, inferChannelName } from './names.mjs';
 
 const SNOWFLAKE = /^\d{17,22}$/u;
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
-const safeName = value => String(value || '').toLowerCase().trim().replace(/[^\p{L}\p{N}_-]/gu, '-').replace(/-+/gu, '-').replace(/^-|-$/gu, '').slice(0, 90);
+const safeName = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, '-').replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 90);
+function resolveNamed(items, requested, label, getName = item => item?.name) {
+  const result = resolveNamedEntity(items, requested, { getName });
+  if (result.status === 'matched') return result.item;
+  if (result.status === 'ambiguous') throw new Error('AMBIGUOUS_' + label.toUpperCase() + ': choose one: ' + result.options.join(' / '));
+  throw new Error('No ' + label + ' matched “' + String(requested || '').slice(0, 80) + '”.');
+}
+function collectionValues(collection) {
+  return collection?.values ? [...collection.values()] : Array.isArray(collection) ? collection : [];
+}
+async function resolveMemberByName(guild, requested) {
+  const query = String(requested || '').trim();
+  if (!query) throw new Error('Provide the member name.');
+  let members = collectionValues(guild.members.cache);
+  const found = resolveNamedEntity(members, query, { getName: member => member.displayName || member.user?.username || member.user?.tag });
+  if (found.status === 'matched') return found.item;
+  if (found.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + found.options.join(' / '));
+  if (typeof guild.members.search === 'function') {
+    const fetched = await guild.members.search({ query, limit: 10 }).catch(() => null);
+    const remote = collectionValues(fetched);
+    const match = resolveNamedEntity(remote, query, { getName: member => member.displayName || member.user?.username || member.user?.tag });
+    if (match.status === 'matched') return match.item;
+    if (match.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + match.options.join(' / '));
+  }
+  throw new Error('No server member matched “' + query.slice(0, 80) + '”.');
+}
 function targetSafetyError({ actor, target, botMember, guildOwnerId }) {
   if (!target || !botMember) return 'Could not resolve the target member or bot member.';
   if (target.id === guildOwnerId) return 'The server owner cannot be moderated by the bot.';
@@ -75,9 +102,9 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
       parameters: {
         type: 'object',
         properties: {
-          name: { type: 'string', minLength: 2, maxLength: 90 },
+          name: { type: 'string', minLength: 2, maxLength: 90, description: 'Human-readable channel name. Never supply a Discord ID.' },
           topic: { type: 'string', maxLength: 1024 },
-          parent_category_id: { type: 'string', maxLength: 22 }
+          category_name: { type: 'string', maxLength: 100, description: 'Human-readable parent category name; omit for no category.' }
         },
         required: ['name'],
         additionalProperties: false
@@ -92,10 +119,10 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
       parameters: {
         type: 'object',
         properties: {
-          channel_id: { type: 'string', minLength: 17, maxLength: 22 },
+          channel_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable channel name, never an ID.' },
           content: { type: 'string', minLength: 1, maxLength: 1500 }
         },
-        required: ['channel_id', 'content'],
+        required: ['channel_name', 'content'],
         additionalProperties: false
       }
     }
@@ -108,11 +135,11 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
       parameters: {
         type: 'object',
         properties: {
-          member_id: { type: 'string', minLength: 17, maxLength: 22 },
-          role_id: { type: 'string', minLength: 17, maxLength: 22 },
+          member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name.' },
+          role_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable role name, never a Discord ID.' },
           operation: { type: 'string', enum: ['add', 'remove'] }
         },
-        required: ['member_id', 'role_id', 'operation'],
+        required: ['member_name', 'role_name', 'operation'],
         additionalProperties: false
       }
     }
@@ -130,7 +157,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'delete_text_channel',
       description: 'Prepare deleting a text channel. Requires Manage Channels and one-time confirmation.',
-      parameters: { type: 'object', properties: { channel_id: { type: 'string', minLength: 17, maxLength: 22 } }, required: ['channel_id'], additionalProperties: false }
+      parameters: { type: 'object', properties: { channel_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable channel name, never an ID.' } }, required: ['channel_name'], additionalProperties: false }
     }
   },
   {
@@ -146,7 +173,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'delete_role',
       description: 'Prepare deleting a Discord role after hierarchy and managed-role checks. Requires confirmation.',
-      parameters: { type: 'object', properties: { role_id: { type: 'string', minLength: 17, maxLength: 22 } }, required: ['role_id'], additionalProperties: false }
+      parameters: { type: 'object', properties: { role_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable role name, never an ID.' } }, required: ['role_name'], additionalProperties: false }
     }
   },
   {
@@ -170,7 +197,15 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'fleet_room_action',
       description: 'Prepare a validated Fleet Tools room action such as kick, ban, force_spec, or broadcast. Requires confirmation.',
-      parameters: { type: 'object', properties: { room_id: { type: 'string', minLength: 1, maxLength: 100 }, fleet_action: { type: 'string', enum: ['kick', 'ban', 'unban', 'force_spec', 'give_admin', 'remove_admin', 'ghost', 'give_ship', 'private_message', 'bf_ban', 'force_spec_all', 'broadcast', 'require_ship', 'unrequire_ship', 'afk_on', 'afk_off', 'set_public', 'set_tick_throttle', 'set_rate_limit'] }, id: { type: 'integer', minimum: 0, maximum: 255 }, uuid: { type: 'string', maxLength: 128 }, name: { type: 'string', maxLength: 128 }, reason: { type: 'string', maxLength: 160 }, text: { type: 'string', maxLength: 240 }, public: { type: 'boolean' }, shipType: { type: 'integer', minimum: 101, maximum: 704 }, value: { type: 'integer', minimum: 0, maximum: 60 } }, required: ['room_id', 'fleet_action'], additionalProperties: false }
+      parameters: { type: 'object', properties: { room_id: { type: 'string', minLength: 1, maxLength: 100 }, fleet_action: { type: 'string', enum: ['kick', 'ban', 'unban', 'force_spec', 'give_admin', 'remove_admin', 'ghost', 'give_ship', 'private_message', 'bf_ban', 'force_spec_all', 'broadcast', 'require_ship', 'unrequire_ship', 'afk_on', 'afk_off', 'set_public', 'set_tick_throttle', 'set_rate_limit'] }, player_name: { type: 'string', maxLength: 128, description: 'Current player name from the room roster; never use a player ID or session UUID.' }, reason: { type: 'string', maxLength: 160 }, text: { type: 'string', maxLength: 240 }, public: { type: 'boolean' }, shipType: { type: 'integer', minimum: 101, maximum: 704 }, value: { type: 'integer', minimum: 0, maximum: 60 } }, required: ['room_id', 'fleet_action'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fleet_host_duel',
+      description: 'Prepare hosting a new private SK Duel room. Requires a server administrator and one-time confirmation. Use a supported preset and a natural room name.',
+      parameters: { type: 'object', properties: { preset: { type: 'string', enum: ['EU-1', 'NA-1', 'AS-1'] }, channel_name: { type: 'string', maxLength: 64 } }, required: ['preset'], additionalProperties: false }
     }
   },
   {
