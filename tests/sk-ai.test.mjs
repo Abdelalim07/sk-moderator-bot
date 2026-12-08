@@ -718,3 +718,121 @@ test('assistant conversation regression completes “create an AI channel in com
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test('Cloudflare fallback normalizes Groq tool-call messages and strips unsupported JSON Schema constraints', async () => {
+  const db = {
+    getUsage(provider, metric) {
+      if (provider === 'groq' && metric === 'limit_tokens') return 7200;
+      if (provider === 'groq' && metric === 'remaining_tokens') return 500;
+      return 0;
+    },
+    incrementUsage() {},
+    setUsage() {}
+  };
+  const config = {
+    groqKey: 'test-groq-key',
+    groqModel: 'openai/gpt-oss-120b',
+    cloudflareAccountId: 'account-id',
+    cloudflareToken: 'test-cloudflare-token',
+    cloudflareModel: '@cf/openai/gpt-oss-20b',
+    maxOutputTokens: 50,
+    groqDailyLimit: 900,
+    groqTpmLimit: 7200,
+    cfDailyNeuronLimit: 9000,
+    cfInputNeuronsPerMillion: 18182,
+    cfOutputNeuronsPerMillion: 27273,
+    requestTimeoutMs: 1000
+  };
+  const requests = [];
+  const fetchImpl = async (url, options) => {
+    requests.push({ url: String(url), body: JSON.parse(options.body) });
+    return new Response(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: 'I can prepare that channel.' } }],
+      usage: { prompt_tokens: 100, completion_tokens: 20 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const router = createProviderRouter({ config, db, fetchImpl });
+  const messages = [
+    { role: 'system', content: 'Follow the application rules.' },
+    {
+      role: 'assistant',
+      content: null,
+      reasoning: 'Groq-only reasoning metadata must not be forwarded.',
+      reasoning_details: [{ type: 'reasoning', text: 'private provider metadata' }],
+      tool_calls: [{
+        id: 'call_create_channel',
+        type: 'function',
+        function: { name: 'create_text_channel', arguments: '{"name":"🤖・ai","category_name":"community"}' }
+      }]
+    },
+    { role: 'tool', tool_call_id: 'call_create_channel', name: 'create_text_channel', content: '{"status":"awaiting_confirmation"}' }
+  ];
+  const tools = [{
+    type: 'function',
+    function: {
+      name: 'create_text_channel',
+      description: 'Prepare a new channel.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', minLength: 2, maxLength: 90, description: 'Human-readable channel name.' },
+          category_name: { type: 'string', minLength: 1, maxLength: 100 },
+          color: { type: 'integer', minimum: 0, maximum: 16777215 }
+        },
+        required: ['name'],
+        additionalProperties: false
+      }
+    }
+  }];
+
+  const result = await router.complete(messages, tools);
+  assert.equal(result.provider, 'cloudflare');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url.endsWith('/ai/v1/chat/completions'), true);
+  const sentMessages = requests[0].body.messages;
+  assert.equal(sentMessages[1].content, '');
+  assert.equal(sentMessages[1].reasoning, undefined);
+  assert.equal(sentMessages[1].reasoning_details, undefined);
+  assert.equal(sentMessages[1].tool_calls[0].function.name, 'create_text_channel');
+  assert.equal(sentMessages[2].tool_call_id, 'call_create_channel');
+  assert.equal(sentMessages[2].name, 'create_text_channel');
+
+  const schema = requests[0].body.tools[0].function.parameters;
+  assert.deepEqual(schema.required, ['name']);
+  assert.equal(schema.properties.name.minLength, undefined);
+  assert.equal(schema.properties.name.maxLength, undefined);
+  assert.equal(schema.properties.color.minimum, undefined);
+  assert.equal(schema.properties.color.maximum, undefined);
+  assert.equal(schema.properties.category_name.type, 'string');
+  assert.equal(requests[0].body.tool_choice, 'auto');
+});
+
+test('Cloudflare 400 errors preserve safe provider error codes and messages', async () => {
+  const db = { getUsage: () => 0, incrementUsage() {}, setUsage() {} };
+  const config = {
+    groqKey: '',
+    cloudflareAccountId: 'account-id',
+    cloudflareToken: 'test-cloudflare-token',
+    cloudflareModel: '@cf/openai/gpt-oss-20b',
+    maxOutputTokens: 50,
+    groqDailyLimit: 900,
+    groqTpmLimit: 7200,
+    cfDailyNeuronLimit: 9000,
+    cfInputNeuronsPerMillion: 18182,
+    cfOutputNeuronsPerMillion: 27273,
+    requestTimeoutMs: 1000
+  };
+  const router = createProviderRouter({
+    config,
+    db,
+    fetchImpl: async () => new Response(JSON.stringify({
+      success: false,
+      errors: [{ code: 7003, message: 'Invalid function parameter schema.' }]
+    }), { status: 400, headers: { 'content-type': 'application/json' } })
+  });
+  await assert.rejects(
+    router.complete([{ role: 'user', content: 'Create a channel.' }], []),
+    /Cloudflare: AI provider request failed with HTTP 400 \(7003\): Invalid function parameter schema/u
+  );
+});
