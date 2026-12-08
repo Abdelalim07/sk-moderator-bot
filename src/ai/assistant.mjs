@@ -305,7 +305,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     for (let round = 0; round < 5; round += 1) {
       let completion;
       try {
-        completion = await router.complete(messages, AI_TOOL_ALLOWLIST, { temperature: 1.1, topP: 0.95 });
+        // The tool-routing pass is deterministic so the model cannot freestyle tool arguments.
+        completion = await router.complete(messages, AI_TOOL_ALLOWLIST, { temperature: 0, topP: 1 });
       } catch {
         const answer = getLocalizedFallback(clean, 'provider');
         saveHistory(historyKey, [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY), historyScope);
@@ -330,10 +331,24 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       }
       const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
       if (!toolCalls.length) {
-        const answer = cleanPrompt(assistantMessage.content, 1900) || getLocalizedFallback(clean, 'empty');
+        let conversationalAnswer = '';
+        try {
+          // Only natural-language generation uses the requested creative sampling.
+          const conversational = await router.complete(messages, [], { temperature: 1.1, topP: 0.95 });
+          providerName = conversational.provider || providerName;
+          const conversationalChoice = conversational.choices?.[0];
+          const conversationalMessage = conversationalChoice?.message;
+          const conversationalFinish = String(conversationalChoice?.finish_reason || '').toLowerCase();
+          const conversationalBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(conversationalFinish)
+            || Boolean(conversationalMessage?.refusal);
+          if (!conversationalBlocked) conversationalAnswer = cleanPrompt(conversationalMessage?.content, 1900);
+        } catch {
+          // The deterministic pass is not used as a user-facing substitute for creative chat.
+        }
+        const answer = conversationalAnswer || getLocalizedFallback(clean, 'provider');
         const saved = [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY);
         saveHistory(historyKey, saved, historyScope);
-        return { content: answer, pendingAction, provider: providerName, degraded: !String(assistantMessage.content || '').trim() };
+        return { content: answer, pendingAction, provider: providerName, degraded: !Boolean(conversationalAnswer) };
       }
 
       messages.push(assistantMessage);
