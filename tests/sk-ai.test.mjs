@@ -228,6 +228,7 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
     'moderate_member',
     'get_fleet_rooms',
     'fleet_room_action',
+    'fleet_host_duel',
     'fleet_stop_room',
     'get_bot_health'
   ]);
@@ -304,6 +305,7 @@ test('role tool checks requester and bot role hierarchy before creating a pendin
   const actor = makeMember('admin-2', 10, PermissionFlagsBits.ManageRoles);
   const bot = makeMember('bot-2', 20, PermissionFlagsBits.ManageRoles);
   const target = makeMember('12345678901234567', 2, null);
+  target.displayName = 'Target';
   const role = { id: '12345678901234568', name: 'Helper', position: 5, managed: false, permissions: { has: () => false } };
   const members = new Map([[actor.id, actor], [bot.id, bot], [target.id, target]]);
   const guild = {
@@ -315,13 +317,13 @@ test('role tool checks requester and bot role hierarchy before creating a pendin
   const isAdmin = member => member?.id === actor.id;
   const getGuildConfig = () => ({ protectedRoleIds: [] });
   const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin });
-  const pending = await executor('manage_member_role', JSON.stringify({ member_id: target.id, role_id: role.id, operation: 'add' }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
+  const pending = await executor('manage_member_role', JSON.stringify({ member_name: 'Target', role_name: 'Helper', operation: 'add' }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
   assert.equal(pending.status, 'awaiting_confirmation');
   assert.equal(pending.pendingAction.action, 'manage_member_role');
   cancelPendingAction({ id: pending.pendingAction.id, guildId: guild.id, requesterId: actor.id });
 
   target.roles.highest.position = 10;
-  await assert.rejects(() => executor('manage_member_role', JSON.stringify({ member_id: target.id, role_id: role.id, operation: 'add' }), { guild, actorId: actor.id, getGuildConfig, isAdmin }), /equal to or above/u);
+  await assert.rejects(() => executor('manage_member_role', JSON.stringify({ member_name: 'Target', role_name: 'Helper', operation: 'add' }), { guild, actorId: actor.id, getGuildConfig, isAdmin }), /equal to or above/u);
 });
 
 
@@ -435,5 +437,22 @@ test('server memory writes and deletions are administrator-only and confirmation
       key: 'server_fact',
       content: 'This must not be saved by a member.'
     }), context), /Administrator access/u);
+  });
+});
+
+test('SQLite AI access controls default to administrator-only, persist grants and support the guild switch', async () => {
+  await withDatabase(async db => {
+    assert.deepEqual(db.getGuildAIAccess('guild-access'), { enabled: true, allowedUserIds: [] });
+    assert.equal(db.addAISender('guild-access', '12345678901234567', 'admin-1'), true);
+    assert.equal(db.addAISender('guild-access', '12345678901234567', 'admin-1'), false);
+    assert.equal(db.isAISenderAllowed('guild-access', '12345678901234567'), true);
+    assert.deepEqual(db.getGuildAIAccess('guild-access').allowedUserIds, ['12345678901234567']);
+    db.setGuildAIEnabled('guild-access', false, 'admin-1');
+    assert.equal(db.getGuildAIAccess('guild-access').enabled, false);
+    db.setGuildAIEnabled('guild-access', true, 'admin-1');
+    assert.equal(db.getGuildAIAccess('guild-access').enabled, true);
+    assert.equal(db.removeAISender('guild-access', '12345678901234567'), true);
+    assert.equal(db.isAISenderAllowed('guild-access', '12345678901234567'), false);
+    assert.throws(() => db.addAISender('guild-access', 'not-an-id', 'admin-1'), /valid Discord user/u);
   });
 });
