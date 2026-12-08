@@ -9,6 +9,7 @@ import { createProviderRouter } from './providers.mjs';
 import { createWebResearch } from './search.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from './tools.mjs';
 import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
+import { createFleetClient } from './fleet.mjs';
 
 const MAX_HISTORY = 16;
 const HISTORY_TTL_MS = 30 * 60_000;
