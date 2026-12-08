@@ -469,6 +469,8 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
       return {
         rooms: rooms.slice(0, 20).map(room => ({
           id: room.id, name: room.name, status: room.status, mode: room.mode, region: room.region, health: room.health,
+          public: Boolean(room.public), maxPlayers: Number(room.maxPlayers) || null, requiredShip: Number(room.requiredShip) || null,
+          matchMinutes: Number(room.matchMinutes) || null, expiresAt: room.expiresAt || null,
           players: Array.isArray(room.players) ? room.players.slice(0, 40).map(player => ({ name: String(player.name || '').slice(0, 80), score: Number(player.score) || 0, type: Number(player.type) || 0 })) : []
         }))
       };
