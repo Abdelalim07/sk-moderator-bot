@@ -542,7 +542,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, status: 'failed', code: error.code || 'HOST_FAILED' }, {
           title: 'Fleet Duel hosting failed', description: '**' + preset + '** · requested by <@' + message.author.id + '> · ' + (error.code || 'HOST_FAILED'), color: 0xef4444,
         });
-        return finishDuelReply('DUEL HOSTING FAILED', (error.message || 'The Fleet hosting service is unavailable.') + '\n\n' + (error.uncertain || error.status === 504 ? 'The result may be uncertain. Re-run the same preset shortly to safely reuse the request ID; check Hosted Rooms before choosing another preset.' : 'No successful hosting confirmation was received.'), 0xef4444);
+        return finishDuelReply('DUEL HOSTING FAILED IN ' + publicRegion.name, (error.message || 'The Fleet hosting service is unavailable.') + '\n\n' + (error.uncertain || error.status === 504 ? 'The result may be uncertain. Re-run the same region shortly to safely reuse the request ID; check Hosted Rooms before choosing another region.' : 'No successful hosting confirmation was received.'), 0xef4444);
       }
     }
 
