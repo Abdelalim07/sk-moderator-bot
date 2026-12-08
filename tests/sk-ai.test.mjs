@@ -59,7 +59,7 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     const inspect = new DatabaseSync(db.path);
     const tables = inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
     inspect.close();
-    assert.deepEqual(tables.sort(), ['ai_audit', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
+    assert.deepEqual(tables.sort(), ['ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
   });
 });
 
