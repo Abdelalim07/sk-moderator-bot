@@ -367,7 +367,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
   let trackerTimer;
   let aiAssistant;
-  const applyPresence = () => client.user?.setPresence({ status: 'dnd', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
+  const applyPresence = () => client.user?.setPresence({ status: 'idle', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
   client.once('clientReady', async () => {
     applyPresence();
     if (isAIEnabled()) {
@@ -383,7 +383,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       await guild.commands.set(slashCommands).catch(() => {});
     }
     await persist();
-    onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online', discordPresence: 'dnd', activity: 'Dev by Abdelalim' });
+    onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online', discordPresence: 'idle', activity: 'Dev by Abdelalim' });
     trackerTimer = startTracker({ client });
   });
   client.on('shardResume', () => applyPresence());

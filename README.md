@@ -5,7 +5,7 @@ A premium single-host Discord moderation bot and operations dashboard for Shadow
 ## Core capabilities
 
 - Discord.js v14 moderation commands with shared Prefix and Slash execution.
-- DND presence with the activity text "Dev by Abdelalim".
+- Idle presence with the activity text "Dev by Abdelalim".
 - Moderator-role policy and a separate Administrator Roles policy for announcements.
 - Interactive Help Command Center with six category views.
 - Prefix-free custom aliases, for example adding `Cls` to `clear` allows `Cls 20`.
