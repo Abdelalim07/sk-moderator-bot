@@ -15,6 +15,10 @@ const MAX_HISTORY = 16;
 const HISTORY_TTL_MS = 30 * 60_000;
 const USER_RATE_LIMIT = 5;
 const USER_RATE_WINDOW_MS = 60_000;
+const READ_ONLY_TOOLS = new Set([
+  'get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory',
+  'list_server_structure', 'get_fleet_rooms', 'get_bot_health'
+]);
 
 function confirmationComponents(pendingAction) {
   return [new ActionRowBuilder().addComponents(
@@ -33,9 +37,13 @@ function cleanPrompt(value, maxLength) {
   return String(value || '').replace(/\u0000/gu, '').trim().slice(0, maxLength);
 }
 
+function conciseLines(value, maxLength, maxLines = 3) {
+  return cleanPrompt(value, maxLength).split(/\r?\n/u).map(line => line.trim()).filter(Boolean).slice(0, maxLines).join('\n');
+}
+
 function responseContent(result) {
-  if (!result.pendingAction) return cleanPrompt(result.content, 1900);
-  return cleanPrompt(result.content, 1300) + '\n\nAction pending / إجراء معلّق: ' + cleanPrompt(result.pendingAction.description, 350) + '\nNo change has been made. Confirm within 2 minutes / لم يُنفّذ أي تغيير. التأكيد صالح لدقيقتين.';
+  if (!result.pendingAction) return conciseLines(result.content, 1900, 3);
+  return conciseLines(result.content, 900, 1) + '\n\nAction pending: ' + cleanPrompt(result.pendingAction.description, 300) + '. Nothing changed; confirm within 2 minutes.';
 }
 
 function isAdminMember(member, guild, getGuildConfig, isAdmin) {
@@ -185,7 +193,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         const name = String(call.function?.name || '');
         let result;
         try {
-          if (pendingAction && ['create_text_channel', 'send_channel_message', 'manage_member_role'].includes(name)) {
+          if (pendingAction && !READ_ONLY_TOOLS.has(name)) {
             throw new Error('Only one consequential action can be prepared per assistant turn.');
           }
           result = await executeTool(name, call.function?.arguments, {
