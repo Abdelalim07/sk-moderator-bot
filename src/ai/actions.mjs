@@ -1,0 +1,79 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+const pending = new Map();
+const ACTION_ALLOWLIST = new Set(['create_text_channel', 'send_channel_message', 'manage_member_role', 'remember_server_fact', 'forget_server_fact']);
+
+function digest(value) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+export function createPendingAction({ guildId, requesterId, action, args, now = Date.now() }) {
+  if (!ACTION_ALLOWLIST.has(action)) throw new Error('This action is not allowlisted.');
+  if (pending.size >= 200) {
+    for (const [id, item] of pending) if (item.expiresAt <= now) pending.delete(id);
+    if (pending.size >= 200) throw new Error('Too many pending confirmations. Try again shortly.');
+  }
+  const id = randomUUID();
+  const payload = structuredClone(args);
+  const item = {
+    id,
+    guildId: String(guildId),
+    requesterId: String(requesterId),
+    action,
+    args: payload,
+    argsHash: digest(payload),
+    createdAt: now,
+    expiresAt: now + 120_000
+  };
+  pending.set(id, item);
+  return { id, action, expiresAt: item.expiresAt, description: describeAction(action, payload) };
+}
+
+function describeAction(action, args) {
+  if (action === 'create_text_channel') return 'Create text channel #' + args.name + (args.topic ? ' — topic: ' + args.topic.slice(0, 160) : '');
+  if (action === 'send_channel_message') return 'Send to #' + (args.channelName || args.channelId) + ': ' + args.content.slice(0, 180);
+  if (action === 'manage_member_role') return (args.operation === 'add' ? 'Assign role ' : 'Remove role ') + (args.roleName || args.roleId) + ' for member ' + (args.memberLabel || args.memberId);
+  if (action === 'remember_server_fact') return 'Save server memory [' + args.key + ']: ' + args.content.slice(0, 180);
+  if (action === 'forget_server_fact') return 'Delete server memory [' + args.key + ']';
+  return 'Execute an administrative action';
+}
+
+export async function confirmPendingAction({ id, guildId, requesterId, authorize, execute, now = Date.now() }) {
+  const item = pending.get(String(id));
+  if (!item) return { ok: false, reason: 'This confirmation is missing, expired, or already used.' };
+  if (item.expiresAt <= now) {
+    pending.delete(item.id);
+    return { ok: false, action: item.action, reason: 'This confirmation expired. Ask the assistant to prepare it again.' };
+  }
+  if (item.guildId !== String(guildId) || item.requesterId !== String(requesterId)) {
+    return { ok: false, action: item.action, reason: 'Only the original requester can confirm this action in its original server.' };
+  }
+  if (digest(item.args) !== item.argsHash || !ACTION_ALLOWLIST.has(item.action)) {
+    pending.delete(item.id);
+    return { ok: false, action: item.action, reason: 'Confirmation integrity check failed.' };
+  }
+  const allowed = await authorize(item);
+  if (!allowed.ok) {
+    pending.delete(item.id);
+    return { ok: false, action: item.action, reason: allowed.reason || 'Authorization failed.' };
+  }
+  pending.delete(item.id);
+  try {
+    const result = await execute(item, allowed.context);
+    return { ok: true, action: item.action, result };
+  } catch (error) {
+    return { ok: false, action: item.action, reason: String(error.message || 'Action execution failed.').slice(0, 300) };
+  }
+}
+
+export function cancelPendingAction({ id, guildId, requesterId }) {
+  const item = pending.get(String(id));
+  if (!item) return false;
+  if (item.guildId !== String(guildId) || item.requesterId !== String(requesterId)) return false;
+  pending.delete(item.id);
+  return true;
+}
+
+export function pendingActionCount() {
+  return pending.size;
+}
