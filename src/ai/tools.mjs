@@ -6,7 +6,7 @@ import { hostFleetDuel } from '../../discord-bot/fleet-duel.mjs';
 import { resolveNamedEntity, inferChannelName } from './names.mjs';
 
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
-const safeName = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, '-').replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 90);
+const safeName = value => String(value || '').normalize('NFKC').trim().replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 90);
 function resolveNamed(items, requested, label, getName = item => item?.name) {
   const result = resolveNamedEntity(items, requested, { getName });
   if (result.status === 'matched') return result.item;
@@ -19,7 +19,7 @@ function collectionValues(collection) {
 async function resolveMemberByName(guild, requested) {
   const query = String(requested || '').trim();
   if (!query) throw new Error('Provide the member name.');
-  let members = collectionValues(guild.members.cache);
+  const members = collectionValues(guild.members.cache);
   const found = resolveNamedEntity(members, query, { getName: member => member.displayName || member.user?.username || member.user?.tag });
   if (found.status === 'matched') return found.item;
   if (found.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + found.options.join(' / '));
