@@ -30,9 +30,9 @@ function safeProviderError(body, status) {
   if (!first) return 'AI provider request failed with HTTP ' + status;
   const code = first.code === undefined || first.code === null ? '' : ' (' + String(first.code).slice(0, 32) + ')';
   const message = String(first.message)
-    .replace(/Bearer\\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [redacted]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [redacted]')
     .replace(/(?:sk|cf)_[A-Za-z0-9_-]{12,}/giu, '[redacted]')
-    .replace(/[\\r\\n\\t]+/gu, ' ')
+    .replace(/[\r\n\t]+/gu, ' ')
     .slice(0, 320);
   return 'AI provider request failed with HTTP ' + status + code + ': ' + message;
 }
@@ -128,7 +128,7 @@ function normalizeCloudflareMessages(messages) {
       : typeof message.content === 'string'
         ? message.content
         : Array.isArray(message.content)
-          ? message.content.map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\\n')
+          ? message.content.map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\n')
           : String(message.content);
     const normalized = { role: message.role, content };
     if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
