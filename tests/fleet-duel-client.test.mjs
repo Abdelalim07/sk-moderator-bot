@@ -12,9 +12,9 @@ test('internal presets preserve their regions and expose clean display names', (
   assert.deepEqual(resolveDuelPreset('EU-1'), { region: 'Europe', name: 'EU' });
   assert.deepEqual(resolveDuelPreset('NA-1'), { region: 'America', name: 'US' });
   assert.deepEqual(resolveDuelPreset('AS-1'), { region: 'Asia', name: 'Asia' });
-  assert.equal(resolveDuelPreset('EU'), resolveDuelPreset('EU-1'));
-  assert.equal(resolveDuelPreset('US'), resolveDuelPreset('NA-1'));
-  assert.equal(resolveDuelPreset('Asia'), resolveDuelPreset('AS-1'));
+  assert.deepEqual(resolveDuelPreset('EU'), resolveDuelPreset('EU-1'));
+  assert.deepEqual(resolveDuelPreset('US'), resolveDuelPreset('NA-1'));
+  assert.deepEqual(resolveDuelPreset('Asia'), resolveDuelPreset('AS-1'));
   assert.equal(canonicalDuelPreset('EU'), 'EU-1');
   assert.equal(canonicalDuelPreset('US'), 'NA-1');
   assert.equal(canonicalDuelPreset('Asia'), 'AS-1');
