@@ -99,14 +99,14 @@ export function guildConfig(id) {
 
 export async function persist() {
   const queuedAt = performance.now();
-  await mkdir(dataRoot, { recursive: true });
-  const operation = pending.catch(() => {}).then(async () => {
-    const temporaryFile = `${stateFile}.tmp`;
-    await writeFile(temporaryFile, JSON.stringify(state, null, 2), "utf8");
-    await rename(temporaryFile, stateFile);
-  });
-  pending = operation;
   try {
+    await mkdir(dataRoot, { recursive: true });
+    const operation = pending.catch(() => {}).then(async () => {
+      const temporaryFile = `${stateFile}.tmp`;
+      await writeFile(temporaryFile, JSON.stringify(state, null, 2), "utf8");
+      await rename(temporaryFile, stateFile);
+    });
+    pending = operation;
     await operation;
     recordTiming("storage.persist", performance.now() - queuedAt);
   } catch (error) {
