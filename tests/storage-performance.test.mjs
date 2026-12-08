@@ -27,3 +27,10 @@ test('loads and atomically persists state under concurrent save requests', async
   assert.ok(metrics.timings['storage.persist']?.count >= 4);
   assert.equal(metrics.counters['storage.load_errors'], undefined);
 });
+
+test('drops the legacy hardcoded bot latency from persisted telemetry', async () => {
+  getState().telemetry.botLatencyMs = 42;
+  await persist();
+  await loadState();
+  assert.equal(getState().telemetry.botLatencyMs, undefined);
+});

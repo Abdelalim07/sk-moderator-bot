@@ -20,6 +20,10 @@ test('aggregates command timing and exposes bounded runtime diagnostics', () => 
   assert.ok(after.counters['command.errors'] >= 1);
 });
 
+test('does not invent a Gateway Ping when the heartbeat measurement is unavailable', () => {
+  assert.equal(performanceSnapshot().gatewayPingMs, null);
+});
+
 test('ignores unapproved metric labels to keep aggregation bounded', () => {
   const before = performanceSnapshot();
   recordTiming('command.private-user-id-123', 1);
