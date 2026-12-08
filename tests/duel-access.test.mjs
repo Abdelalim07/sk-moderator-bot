@@ -29,7 +29,7 @@ test('revoking user and role grants denies access', () => {
 
 test('Duel presets map to the same Fleet region options', () => {
   assert.deepEqual(resolveDuelPreset('EU-1'), { region: 'Europe', name: 'EU' });
-  assert.deepEqual(resolveDuelPreset('NA-1'), { region: 'America', name: 'NA' });
-  assert.deepEqual(resolveDuelPreset('AS-1'), { region: 'Asia', name: 'AS' });
+  assert.deepEqual(resolveDuelPreset('NA-1'), { region: 'America', name: 'US' });
+  assert.deepEqual(resolveDuelPreset('AS-1'), { region: 'Asia', name: 'Asia' });
   assert.equal(resolveDuelPreset('EU-9'), null);
 });
