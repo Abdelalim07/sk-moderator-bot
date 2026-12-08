@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { PermissionFlagsBits } from 'discord.js';
+import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { isAIEnabled, getAIConfig } from '../src/ai/config.mjs';
 import { openAIDatabase } from '../src/ai/database.mjs';
 import { reserveGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from '../src/ai/quota.mjs';
@@ -455,4 +455,112 @@ test('SQLite AI access controls default to administrator-only, persist grants an
     assert.equal(db.isAISenderAllowed('guild-access', '12345678901234567'), false);
     assert.throws(() => db.addAISender('guild-access', 'not-an-id', 'admin-1'), /valid Discord user/u);
   });
+});
+
+test('regression: “create an AI channel in community” resolves names and inherits sibling channel style without asking for IDs', async () => {
+  const actor = { id: 'admin-ai', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-ai', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 20 } } };
+  const category = { id: '12345678901234567', name: 'Community', type: ChannelType.GuildCategory, guildId: 'guild-ai', parentId: null };
+  const sibling = { id: '12345678901234568', name: '💬・general', type: ChannelType.GuildText, guildId: 'guild-ai', parentId: category.id, isTextBased: () => true };
+  let created;
+  const channels = new Map([[category.id, category], [sibling.id, sibling]]);
+  const guild = {
+    id: 'guild-ai', ownerId: 'owner-ai',
+    members: { fetch: async ({ user }) => user === actor.id ? actor : null, fetchMe: async () => bot },
+    channels: {
+      cache: channels,
+      fetch: async id => channels.get(String(id)) || null,
+      create: async options => { created = options; return { id: 'new-ai-channel', name: options.name }; }
+    },
+    roles: { cache: new Map() }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = member => member?.id === actor.id;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+
+  const structure = await executor('list_server_structure', '{}', context);
+  assert.ok(structure.channels.some(channel => channel.name === 'Community'));
+  assert.ok(structure.channels.some(channel => channel.name === '💬・general'));
+  const userRequest = 'create an AI channel in community';
+  assert.match(userRequest, /community/u);
+  const proposal = await executor('create_text_channel', JSON.stringify({ name: 'AI', category_name: 'community' }), context);
+  assert.equal(proposal.status, 'awaiting_confirmation');
+  assert.equal(proposal.pendingAction.action, 'create_text_channel');
+  assert.equal(proposal.pendingAction.description.includes('🤖・ai'), true);
+  assert.equal(guild.channels.cache.size, 2);
+
+  const confirmed = await confirmPendingAction({
+    id: proposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} })
+  });
+  assert.equal(confirmed.ok, true);
+  assert.equal(created.name, '🤖・ai');
+  assert.equal(created.parent, category.id);
+});
+
+test('Fleet room actions require a verified room owner or Discord administrator and resolve players by name', async () => {
+  const owner = { id: '22222222222222222', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
+  const bot = { id: 'bot-fleet', permissions: { has: () => true }, roles: { highest: { position: 20 } } };
+  const room = { id: 'room-1', ownerId: owner.id, name: 'EU Scrim', status: 'running', players: [{ id: 7, uuid: 'session-current', name: 'Ace' }] };
+  const calls = [];
+  const fleetClientFactory = () => ({
+    getRoom: async () => ({ room }),
+    control: async (roomId, action, args, identity) => { calls.push({ roomId, action, args, identity }); return { room }; },
+    stop: async () => ({ room })
+  });
+  const guild = {
+    id: 'guild-fleet', ownerId: 'guild-owner',
+    members: { fetch: async ({ user }) => user === owner.id ? owner : null, fetchMe: async () => bot },
+    channels: { cache: new Map() }, roles: { cache: new Map() }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = () => false;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {}, fleetClientFactory });
+  const context = { guild, actorId: owner.id, getGuildConfig, isAdmin };
+  const proposal = await executor('fleet_room_action', JSON.stringify({ room_id: 'room-1', fleet_action: 'kick', player_name: 'Ace' }), context);
+  assert.equal(proposal.status, 'awaiting_confirmation');
+  const confirmed = await confirmPendingAction({
+    id: proposal.pendingAction.id, guildId: guild.id, requesterId: owner.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: owner.id, item, getGuildConfig, isAdmin, db: {}, fleetClientFactory })
+  });
+  assert.equal(confirmed.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].roomId, 'room-1');
+  assert.equal(calls[0].action, 'kick');
+  assert.deepEqual(calls[0].args, { id: 7, uuid: 'session-current', name: 'Ace' });
+
+  const outsider = { ...owner, id: '33333333333333333' };
+  guild.members.fetch = async ({ user }) => user === outsider.id ? outsider : null;
+  await assert.rejects(() => executor('fleet_stop_room', JSON.stringify({ room_id: 'room-1' }), { ...context, actorId: outsider.id }), /Only a Discord server administrator or this Fleet room owner/u);
+});
+
+test('AI Fleet Duel hosting is administrator-only and confirmation-gated', async () => {
+  const actor = { id: 'admin-host', permissions: { has: () => true }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-host', permissions: { has: () => true }, roles: { highest: { position: 20 } } };
+  const guild = {
+    id: 'guild-host', ownerId: 'owner-host',
+    members: { fetch: async ({ user }) => user === actor.id ? actor : null, fetchMe: async () => bot },
+    channels: { cache: new Map() }, roles: { cache: new Map() }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = member => member?.id === actor.id;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const proposal = await executor('fleet_host_duel', JSON.stringify({ preset: 'EU-1', channel_name: 'SK Scrim' }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
+  assert.equal(proposal.status, 'awaiting_confirmation');
+  let hosted;
+  const confirmed = await confirmPendingAction({
+    id: proposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({
+      guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {},
+      fleetHostDuel: async options => { hosted = options; return { id: 'room-new', name: 'SK Scrim', status: 'running', invite: 'https://starblast.io/#123@1.2.3.4' }; }
+    })
+  });
+  assert.equal(confirmed.ok, true);
+  assert.equal(hosted.preset, 'EU-1');
+  assert.equal(hosted.channelName, 'SK Scrim');
+  assert.equal(hosted.requestId, proposal.pendingAction.id);
 });
