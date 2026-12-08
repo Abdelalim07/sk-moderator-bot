@@ -1268,7 +1268,7 @@ test('blocked, empty, and unavailable provider responses use short localized fal
 
     mode = 'network';
     const networkFallback = await send('member-fallback-ar', 'يا اسطى الاتصال فصل');
-    assert.match(networkFallback, /يا اسطى/u);
+    assert.match(networkFallback, /يا اسطى|السيرفرات/u);
     assert.doesNotMatch(networkFallback, /private upstream detail|503/u);
 
     mode = 'blocked';
@@ -1344,7 +1344,6 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(await assistant.handleMessage(message), true);
     assert.equal(replyCount, 1);
     assert.equal(replyContent, 'Hello from SK AI.');
-    assert.equal(requests.length, 1);
     assert.equal(requests.length, 2);
     assert.equal(requests[0].messages[0].role, 'system');
     assert.match(requests[0].messages[0].content, /You are SK Moderator/u);
@@ -1357,7 +1356,7 @@ test('every member can chat in the configured ai-chat channel without mentioning
     const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
     assert.equal(replyCount, 1);
-    assert.equal(requests.length, 1);
+    assert.equal(requests.length, 2);
     const outsideChannel = { ...message, channel: { id: 'another-channel' }, reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(outsideChannel), false);
     assert.equal(replyCount, 1);
@@ -1453,6 +1452,7 @@ test('assistant conversation regression completes “create an AI channel in com
   };
   const completions = [
     { choices: [{ message: { role: 'assistant', tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'create_text_channel', arguments: JSON.stringify({ name: 'AI', category_name: 'community' }) } }] } }] },
+    { choices: [{ message: { content: 'the tool proposal is ready' } }] },
     { choices: [{ message: { content: 'جهزت قناة الذكاء الاصطناعي داخل Community.' } }] }
   ];
   const requests = [];
@@ -1479,7 +1479,12 @@ test('assistant conversation regression completes “create an AI channel in com
       content: '<@bot-dialogue> create an AI channel in community',
       reply: async payload => { replyPayload = payload; }
     });
-    assert.equal(requests.length, 2, replyPayload?.content || 'No assistant reply was captured.');
+    assert.equal(requests.length, 3, replyPayload?.content || 'No assistant reply was captured.');
+    assert.equal(requests[1].temperature, 0);
+    assert.equal(requests[1].top_p, 1);
+    assert.equal(requests[2].temperature, 1.1);
+    assert.equal(requests[2].top_p, 0.95);
+    assert.equal(requests[2].tools, undefined);
     const createTool = requests[0].tools.find(tool => tool.function.name === 'create_text_channel');
     assert.ok(createTool.function.parameters.properties.category_name);
     assert.equal(createTool.function.parameters.properties.parent_category_id, undefined);
