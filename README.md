@@ -49,6 +49,10 @@ The dashboard listens on `http://localhost:3000` by default.
 
 `/clear`, `/lock`, `/unlock`, `/slowmode`, `/nick`, `/role`, `/move`.
 
+### Diagnostics
+
+`/ping` and `!ping` show the live Discord WebSocket heartbeat ping and the bot-side command handling time. If Discord has not provided a heartbeat measurement yet, Gateway Ping displays `—`; the bot never substitutes a fabricated value. Bot Response is local handler time up to the reply, not a full network round-trip measurement.
+
 ### SK tracking
 
 `/track`, `/tracklist`, `/newgamedetect`.
@@ -116,7 +120,7 @@ Only the server owner, members with native Administrator permission, or members 
 
 ### Help
 
-`/help` and `!help` open a six-category interactive command menu. Only the user who opened the menu can change its category.
+`/help` and `!help` open an interactive command menu with eight categories, including Diagnostics. Only the user who opened the menu can change its category.
 
 ## Dashboard configuration
 
