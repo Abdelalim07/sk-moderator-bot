@@ -1206,7 +1206,7 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assistant = await createAIAssistant({
       client: { user: { id: 'bot-public-chat' } },
       dataRoot: directory,
-      getGuildConfig: () => ({ prefix: '!' }),
+      getGuildConfig: () => ({ prefix: '!', aliases: { clear: ['Cls'] } }),
       isAdmin: () => false,
       fetchImpl: async (_url, options) => {
         requests.push(JSON.parse(options.body));
@@ -1243,6 +1243,8 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(replyCount, 1);
     const commandMessage = { ...message, content: '!help', reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(commandMessage), false);
+    const aliasMessage = { ...message, content: 'Cls 20', reply: async () => { replyCount += 1; } };
+    assert.equal(await assistant.handleMessage(aliasMessage), false);
     assert.equal(replyCount, 1);
   } finally {
     assistant?.close();
