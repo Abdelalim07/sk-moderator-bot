@@ -126,10 +126,14 @@ function sanitizeConfigPatch(patch) {
     clean.adminRoles = cleanList(patch.adminRoles, "adminRoles", 100, 24);
     if (clean.adminRoles.some(id => !/^\d{17,20}$/u.test(id))) throw Object.assign(new Error("Administrator roles must be valid Discord role IDs"), { statusCode: 400 });
   }
+  if (patch.protectedRoleIds !== undefined) {
+    clean.protectedRoleIds = cleanList(patch.protectedRoleIds, "protectedRoleIds", 100, 24);
+    if (clean.protectedRoleIds.some(id => !/^\d{17,20}$/u.test(id))) throw Object.assign(new Error("Protected roles must be valid Discord role IDs"), { statusCode: 400 });
+  }
   if (patch.logChannels !== undefined) {
     if (!asObject(patch.logChannels)) throw Object.assign(new Error("logChannels must be an object"), { statusCode: 400 });
     clean.logChannels = {};
-    for (const key of ["all", "avatars", "members", "messages"]) if (patch.logChannels[key] !== undefined) clean.logChannels[key] = cleanString(patch.logChannels[key], `logChannels.${key}`);
+    for (const key of ["all", "avatars", "members", "messages", "moderation", "announcements", "duel", "tracking"]) if (patch.logChannels[key] !== undefined) clean.logChannels[key] = cleanString(patch.logChannels[key], `logChannels.${key}`);
   }
   if (patch.aliases !== undefined) {
     if (!asObject(patch.aliases)) throw Object.assign(new Error("aliases must be an object"), { statusCode: 400 });
@@ -235,7 +239,7 @@ const server = createServer(async (request, response) => {
         if (!body) return send(response, 400, { error: "invalid_json" });
         const patch = sanitizeConfigPatch(body);
         const config = guildConfig(match[1]);
-        for (const key of ["prefix", "modRoles", "adminRoles", "dmPunishments"]) if (patch[key] !== undefined) config[key] = patch[key];
+        for (const key of ["prefix", "modRoles", "adminRoles", "protectedRoleIds", "dmPunishments"]) if (patch[key] !== undefined) config[key] = patch[key];
         if (patch.logChannels) config.logChannels = { ...(config.logChannels || {}), ...patch.logChannels };
         if (patch.aliases) config.aliases = { ...(config.aliases || {}), ...patch.aliases };
         if (patch.commands) {

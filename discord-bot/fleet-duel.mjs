@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
 const PRESETS = Object.freeze({
-  'EU-1': { region: 'Europe', name: 'EU-1' },
-  'NA-1': { region: 'America', name: 'NA-1' },
-  'AS-1': { region: 'Asia', name: 'AS-1' },
-  EUROPE: { region: 'Europe', name: 'SK Shadow Kings Duel · Europe' },
-  AMERICA: { region: 'America', name: 'SK Shadow Kings Duel · America' },
-  ASIA: { region: 'Asia', name: 'SK Shadow Kings Duel · Asia' },
+  'EU-1': { region: 'Europe', name: 'EU' },
+  'NA-1': { region: 'America', name: 'NA' },
+  'AS-1': { region: 'Asia', name: 'AS' },
+  EUROPE: { region: 'Europe', name: 'EU' },
+  AMERICA: { region: 'America', name: 'NA' },
+  ASIA: { region: 'Asia', name: 'AS' },
 });
 
 export function resolveDuelPreset(value) {
@@ -14,9 +14,33 @@ export function resolveDuelPreset(value) {
   return PRESETS[key] ? { ...PRESETS[key] } : null;
 }
 
-export async function hostFleetDuel({ preset, guildId, discordUserId, requestId, fetchImpl = fetch, env = process.env }) {
+export function normalizeDuelChannelName(value, fallback) {
+  if (value === undefined || value === null || String(value).trim() === '') return fallback;
+  if (typeof value !== 'string') throw Object.assign(new Error('Channel name must be text.'), { code: 'INVALID_CHANNEL_NAME' });
+  const normalized = value.normalize('NFKC').trim().replace(/\s+/gu, ' ');
+  if (!normalized || normalized.length > 64 || /[\u0000-\u001f\u007f]/u.test(normalized))
+    throw Object.assign(new Error('Channel name must contain 1–64 printable characters.'), { code: 'INVALID_CHANNEL_NAME' });
+  return normalized;
+}
+
+export function parseDuelHostArgs(args = []) {
+  const values = [...args];
+  const preset = String(values.shift() || '').trim().toUpperCase();
+  let channelName;
+  const marker = values.findIndex(value => ['--channel-name', '--name'].includes(String(value).toLowerCase()));
+  if (marker >= 0) {
+    if (!values[marker + 1]) throw new Error('Provide a channel name after --channel-name.');
+    channelName = values[marker + 1];
+    values.splice(marker, 2);
+  }
+  if (values.length) throw new Error('Unexpected Duel hosting arguments. Use --channel-name "your room name".');
+  return { preset, channelName };
+}
+
+export async function hostFleetDuel({ preset, channelName, guildId, discordUserId, requestId, fetchImpl = fetch, env = process.env }) {
   const selected = resolveDuelPreset(preset);
-  if (!selected) throw Object.assign(new Error('Unknown Duel preset. Choose EU-1, NA-1, AS-1, Europe, America, or Asia.'), { code: 'INVALID_PRESET' });
+  if (!selected) throw Object.assign(new Error('Unknown Duel preset. Choose EU-1, NA-1, or AS-1.'), { code: 'INVALID_PRESET' });
+  const roomName = normalizeDuelChannelName(channelName, selected.name);
   if (!/^\d{17,22}$/u.test(String(guildId)) || !/^\d{17,22}$/u.test(String(discordUserId)))
     throw Object.assign(new Error('Invalid Discord hosting identity.'), { code: 'INVALID_IDENTITY' });
   const endpoint = env.SK_FLEET_BOT_URL || 'https://sk-serverlist.pages.dev/api/bot/duel/host';
@@ -34,7 +58,8 @@ export async function hostFleetDuel({ preset, guildId, discordUserId, requestId,
         'Idempotency-Key': idempotencyKey,
       },
       body: JSON.stringify({
-        guildId, discordUserId, preset: String(preset).trim().toUpperCase(), requestId: idempotencyKey,
+        guildId, discordUserId, preset: String(preset).trim().toUpperCase(),
+        channel_name: roomName, requestId: idempotencyKey,
       }),
       signal: AbortSignal.timeout(82000),
     });
@@ -45,7 +70,7 @@ export async function hostFleetDuel({ preset, guildId, discordUserId, requestId,
   try { payload = await response.json(); }
   catch { throw Object.assign(new Error('Fleet hosting returned an unreadable response. Check Hosted Rooms before retrying.'), { code: 'INVALID_RESPONSE', uncertain: true }); }
   if (!response.ok) {
-    const error = new Error(typeof payload?.error === 'string' ? payload.error.slice(0, 300) : `Fleet hosting failed (${response.status}).`);
+    const error = new Error(typeof payload?.error === 'string' ? payload.error.slice(0, 300) : 'Fleet hosting failed (' + response.status + ').');
     error.code = typeof payload?.code === 'string' ? payload.code : 'HOST_FAILED';
     error.status = response.status;
     throw error;
