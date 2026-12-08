@@ -17,7 +17,7 @@ A premium single-host Discord moderation bot and operations dashboard for Shadow
 - Configurable audit-log channels, warnings, avatar snapshots, and new-game alerts.
 - OAuth dashboard state scoped to servers the signed-in user can manage; STATUS_TOKEN is read-only.
 - Atomic local JSON persistence through `BOT_DATA_DIR`.
-- Optional SK AI Assistant in `src/ai/`, disabled by default, with Groq/Cloudflare inference, Tavily/Exa search, SQLite server instructions and guild-scoped memory, and confirmation-gated Discord tools.
+- Optional SK AI Assistant in `src/ai/`, disabled by default, with Groq/Cloudflare inference, contextual tool execution, SQLite server memory/audit, owner-direct supported actions, confirmation-gated admin actions, and bounded role-targeted DM campaigns.
 
 This project intentionally remains a **single-host deployment**. Redis, Upstash, and distributed failover are not used.
 
@@ -56,7 +56,7 @@ The dashboard listens on `http://localhost:3000` by default.
 
 ### SK AI Assistant (optional)
 
-Enable with `SK_AI_ENABLED=true` after configuring verified free provider keys. Mention the bot or use `/ai`; administrators can update server instructions with `/ai-settings`. The AI feature is isolated and does not block existing moderation commands. Write tools require a requester-bound, one-time confirmation that expires after two minutes.
+Enable with `SK_AI_ENABLED=true` after configuring verified provider credentials. Mention the bot or use `/ai`; administrators can update server instructions with `/ai-settings`. The AI feature is isolated from existing moderation commands. The verified guild owner can execute supported actions directly; other administrators receive a requester-bound, one-time confirmation that expires after two minutes. The assistant also supports explicitly role-scoped DM announcements: exact roles combine with OR logic, recipients are deduplicated, bots are excluded, each DM can mention only its recipient, and campaign cooldown/idempotency prevents accidental repeat sends. When `active_only` is requested, the default signal is Discord online/idle presence as a community-activity proxy, not proof of a live Starblast session; this can be changed with `SK_AI_DM_ACTIVE_FALLBACK`.
 
 - [Architecture](docs/SK_AI_ARCHITECTURE.md)
 - [Security model](docs/SK_AI_SECURITY.md)

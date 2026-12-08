@@ -22,11 +22,12 @@ Read-only:
 - read_webpage
 - recall_server_memory
 
-Write actions, all administrator-only and confirmation-gated:
-- remember_server_fact
-- forget_server_fact
-- create_text_channel
+Write actions are authorized server-side. Supported owner actions execute immediately; other administrator requests retain the requester-bound confirmation button:
+- remember_server_fact / forget_server_fact
+- create_text_channel and other registered channel/role administration tools
 - send_channel_message
-- manage_member_role
+- send_direct_message (one explicitly named member)
+- send_role_dm_campaign (bounded DM to members of one or more exact role names, OR logic)
+- manage_member_role and registered moderation/Fleet operations
 
-No ban, kick, timeout, mass-mention, arbitrary HTTP, shell, file-system, or database-query tool is exposed to the model.
+A role campaign excludes bots, deduplicates users, optionally filters by the configured activity source, adds only each recipient's own mention, caps recipients, and enforces a campaign cooldown/idempotency key. Defaults are a 500-recipient ceiling and a 10-minute audience cooldown (`SK_AI_DM_CAMPAIGN_MAX_RECIPIENTS`, `SK_AI_DM_CAMPAIGN_COOLDOWN_MS`). It does not provide arbitrary server-wide or unbounded messaging, mass mentions, arbitrary HTTP, shell, filesystem, or raw database-query tools.

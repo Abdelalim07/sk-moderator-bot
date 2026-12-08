@@ -4,6 +4,7 @@ import { createPendingAction } from './actions.mjs';
 import { resolveRoleOperations, roleHierarchyError, applyRoleOperations, withRoleMutationLock } from '../../discord-bot/role-management.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { hostFleetDuel } from '../../discord-bot/fleet-duel.mjs';
+import { executeRoleDMCampaign, normalizeRoleCampaignArguments } from './campaigns.mjs';
 import { resolveNamedEntity, normalizeEntityName, inferChannelName } from './names.mjs';
 
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
@@ -41,6 +42,14 @@ function bindDiscordMentions(args, context) {
   if (memberMention) args.memberId = memberMention.id;
   const roleMention = mentionForValue(roles, args.role_name || args.roleName);
   if (roleMention) args.roleId = roleMention.id;
+  if (Array.isArray(args.role_names)) {
+    const resolvedRoleIds = [];
+    for (const requestedName of args.role_names) {
+      const mentionedRole = mentionForValue(roles, requestedName);
+      if (mentionedRole?.id) resolvedRoleIds.push(String(mentionedRole.id));
+    }
+    args.roleIds = [...new Set(resolvedRoleIds)];
+  }
   const targetType = String(args.target_type || args.targetType || '').toLowerCase();
   const targetValue = args.target_name || args.targetName;
   const targetMention = targetType === 'role'
@@ -189,7 +198,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     type: 'function',
     function: {
       name: 'send_direct_message',
-      description: 'Send exactly ONE direct message to ONE explicitly named or mentioned current member of this server. This is for ordinary one-off messages, not repeated or bulk DM campaigns. The authenticated server owner can send it immediately; other server administrators get the normal confirmation step. Discord user/role mentions in the message never trigger notifications.',
+      description: 'Send exactly ONE direct message to ONE explicitly named or mentioned current member of this server. Use send_role_dm_campaign for a bounded announcement to current members of explicitly named roles. The authenticated server owner can send it immediately; other server administrators get the normal confirmation step. Mentions in the message body never trigger notifications.',
       parameters: {
         type: 'object',
         properties: {
@@ -197,6 +206,24 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
           content: { type: 'string', minLength: 1, maxLength: 1500 }
         },
         required: ['member_name', 'content'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_role_dm_campaign',
+      description: 'Send a bounded, role-scoped announcement as one individual DM to each current non-bot member who has ANY of the exact listed server roles (OR logic; duplicates removed). active_only uses the configured Discord activity signal; online/idle presence is only a community-activity proxy, not proof of live Starblast gameplay. Each DM can mention only its own recipient. Never use this for arbitrary server-wide messaging. Campaign idempotency and cooldowns prevent accidental repeat sends. The actual guild owner executes immediately; other server administrators get the normal confirmation.',
+      parameters: {
+        type: 'object',
+        properties: {
+          role_names: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 5, description: 'Exact existing Discord role names or roles mentioned in this request. Recipients need ANY one of the roles.' },
+          active_only: { type: 'boolean', description: 'Exclude members without the configured positive activity signal.' },
+          message: { type: 'string', minLength: 1, maxLength: 1700, description: 'Announcement body; the application adds each recipient personal mention if requested.' },
+          personalize_mention: { type: 'boolean', description: 'Mention only the individual recipient in their own DM.' }
+        },
+        required: ['role_names', 'active_only', 'message', 'personalize_mention'],
         additionalProperties: false
       }
     }
@@ -818,6 +845,21 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     };
   }
 
+  if (action === 'send_role_dm_campaign') {
+    const activeOnly = args.active_only ?? args.activeOnly;
+    const personalizeMention = args.personalize_mention ?? args.personalizeMention;
+    if (typeof activeOnly !== 'boolean' || typeof personalizeMention !== 'boolean') {
+      throw new Error('Campaign active_only and personalize_mention must be explicit true/false values.');
+    }
+    const roles = await normalizeRoleCampaignArguments(guild, args);
+    const message = String(args.message ?? args.content ?? '').replace(/\u0000/gu, '').trim();
+    if (!message || message.length > 1700) throw new Error('Campaign message must contain 1-1700 characters.');
+    return {
+      args: { ...roles, activeOnly, content: message, personalizeMention },
+      actor, botMember, config
+    };
+  }
+
   if (action === 'manage_member_role') {
     if (!actorHasPermission(PermissionFlagsBits.ManageRoles)) throw new Error('Your Discord account needs Manage Roles.');
     if (!hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('SK Moderator needs Manage Roles.');
@@ -865,7 +907,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   throw new Error('This action is not allowlisted.');
 }
 
-export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient }) {
+export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
   let fleetClient;
   const getFleetClient = () => {
     if (!fleetClient) fleetClient = fleetClientFactory();
@@ -958,16 +1000,25 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
         getGuildConfig,
         isAdmin,
         db,
-        fleetClientFactory: getFleetClient
+        fleetClientFactory: getFleetClient,
+        campaignActiveFallback,
+        campaignCooldownMs,
+        campaignMaxRecipients
       });
-      db.audit?.({
-        guildId: context.guild.id,
-        actorId: context.actorId,
-        action: actionName,
-        status: 'completed',
-        details: { ownerDirectExecution: true, confirmationBypassed: true }
-      });
-      return { status: 'executed', ownerDirectExecution: true, result };
+      if (actionName !== 'send_role_dm_campaign') {
+        db.audit?.({
+          guildId: context.guild.id,
+          actorId: context.actorId,
+          action: actionName,
+          status: 'completed',
+          details: { ownerDirectExecution: true, confirmationBypassed: true }
+        });
+      }
+      return {
+        status: actionName === 'send_role_dm_campaign' ? String(result?.status || 'failed') : 'executed',
+        ownerDirectExecution: true,
+        result
+      };
     }
     const pendingAction = createPendingAction({
       guildId: context.guild.id,
@@ -983,7 +1034,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
   };
 }
 
-export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel }) {
+export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
   const context = { guild, actorId, getGuildConfig, isAdmin };
   const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
   if (item.action === 'create_text_channel') {
@@ -1050,6 +1101,17 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     const channel = await guild.channels.fetch(validated.args.channelId, { force: true });
     await channel.send({ content: validated.args.content, allowedMentions: { parse: [] } });
     return { message: 'Message sent to #' + channel.name, channelId: channel.id };
+  }
+  if (item.action === 'send_role_dm_campaign') {
+    return executeRoleDMCampaign({
+      guild,
+      actorId,
+      args: validated.args,
+      db,
+      activeFallback: campaignActiveFallback,
+      cooldownMs: campaignCooldownMs,
+      maxRecipients: campaignMaxRecipients
+    });
   }
   if (item.action === 'send_direct_message') {
     const member = await guild.members.fetch({ user: validated.args.memberId, force: true });
