@@ -46,6 +46,8 @@ test('AI feature is disabled by default and uses only the approved model default
   const config = getAIConfig({});
   assert.equal(config.groqModel, 'openai/gpt-oss-120b');
   assert.equal(config.cloudflareModel, '@cf/openai/gpt-oss-20b');
+  assert.equal(config.publicChatChannelId, '1579967386025468025');
+  assert.equal(getAIConfig({ SK_AI_PUBLIC_CHAT_CHANNEL_ID: '1579967386025468030' }).publicChatChannelId, '1579967386025468030');
   assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key' }).groqKey, '');
   assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key', SK_AI_GROQ_ZDR_CONFIRMED: 'true' }).groqKey, 'placeholder-key');
 });
@@ -61,7 +63,7 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     const inspect = new DatabaseSync(db.path);
     const tables = inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
     inspect.close();
-    assert.deepEqual(tables.sort(), ['ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
+    assert.deepEqual(tables.sort(), ['ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_channel_access_settings', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
   });
 });
 
@@ -267,6 +269,7 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
   const names = AI_TOOL_ALLOWLIST.map(tool => tool.function.name);
   assert.deepEqual(names, [
     'get_server_overview',
+    'set_public_chat_access',
     'search_web',
     'read_webpage',
     'recall_server_memory',
@@ -306,6 +309,40 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
   assert.equal(result.name, 'Shadow Kings');
   assert.equal(result.memberCount, 42);
   assert.match(result.note, /No member profiles/u);
+});
+
+test('public chat users cannot inspect private server structure, Fleet rooms, or internal health', async () => {
+  const guildId = 'public-read-boundary-guild';
+  const member = { id: 'ordinary-public-member', permissions: { has: () => false } };
+  const guild = {
+    id: guildId,
+    ownerId: 'actual-owner',
+    members: { fetch: async () => member },
+    channels: { cache: new Map([['private-channel', { name: 'staff-only', type: ChannelType.GuildText }]]) },
+    roles: { cache: new Map([['staff-role', { name: 'Staff', position: 5 }]]) }
+  };
+  let fleetCalls = 0;
+  const executor = createToolExecutor({
+    webResearch: {},
+    getGuildConfig: () => ({}),
+    isAdmin: () => false,
+    db: {},
+    fleetClientFactory: () => ({
+      listRooms: async () => { fleetCalls += 1; return { rooms: [] }; }
+    })
+  });
+  const context = { guild, actorId: member.id, getGuildConfig: () => ({}), isAdmin: () => false };
+  await assert.rejects(executor('list_server_structure', '{}', context), /Native Discord Administrator/u);
+  await assert.rejects(executor('get_fleet_rooms', '{}', context), /Native Discord Administrator/u);
+  await assert.rejects(executor('get_bot_health', '{}', context), /Native Discord Administrator/u);
+  assert.equal(fleetCalls, 0);
+
+  const admin = { id: 'native-admin', permissions: { has: permission => permission === PermissionFlagsBits.Administrator } };
+  guild.members.fetch = async ({ user }) => String(user) === admin.id ? admin : member;
+  const adminContext = { ...context, actorId: admin.id };
+  const structure = await executor('list_server_structure', '{}', adminContext);
+  assert.equal(structure.channels[0].name, 'staff-only');
+  assert.equal(structure.roles[0].name, 'Staff');
 });
 
 test('channel creation tool prepares a confirmation and does not execute immediately', async () => {
@@ -1070,6 +1107,36 @@ test('Fleet AI client uses the existing authenticated API and confirmation-bound
   assert.equal(requests[1].options.method, 'DELETE');
 });
 
+test('public AI chat channel access defaults on and persists a server-owner toggle in SQLite', async () => {
+  await withDatabase(async db => {
+    const guildId = 'guild-public-chat';
+    const channelId = '1579967386025468025';
+    assert.equal(db.getAIChannelAccess(guildId, channelId, true), true);
+    assert.equal(db.getAIChannelAccess(guildId, channelId, false), false);
+    db.setAIChannelEnabled(guildId, channelId, false, 'owner-public-chat');
+    assert.equal(db.getAIChannelAccess(guildId, channelId, true), false);
+    db.setAIChannelEnabled(guildId, channelId, true, 'owner-public-chat');
+    assert.equal(db.getAIChannelAccess(guildId, channelId, false), true);
+    assert.equal(db.getAIChannelAccess('another-guild', channelId, false), false);
+  });
+});
+
+test('public AI chat access tool is immediate but restricted to the actual Discord server owner', async () => {
+  const channelId = '1579967386025468025';
+  const channel = { id: channelId, name: 'ai-chat', guildId: 'guild-public-tool', type: ChannelType.GuildText };
+  const guild = { id: 'guild-public-tool', ownerId: 'actual-guild-owner', channels: { cache: new Map([[channelId, channel]]), fetch: async id => String(id) === channelId ? channel : null } };
+  const updates = [];
+  const db = { setAIChannelEnabled: (...args) => updates.push(args), audit: () => {} };
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig: () => ({}), isAdmin: () => true, db, publicChatChannelId: channelId, publicChatChannelName: 'ai-chat' });
+  const result = await executor('set_public_chat_access', JSON.stringify({ enabled: false }), { guild, actorId: guild.ownerId });
+  assert.equal(result.status, 'executed');
+  assert.equal(result.ownerDirectExecution, true);
+  assert.match(result.result.message, /disabled in #ai-chat/u);
+  assert.deepEqual(updates, [[guild.id, channelId, false, guild.ownerId]]);
+  await assert.rejects(executor('set_public_chat_access', JSON.stringify({ enabled: true }), { guild, actorId: 'admin-with-permission' }), /actual Discord server owner/u);
+  assert.equal(updates.length, 1);
+});
+
 test('AI access management is administrator-only and exposes add/remove/list/on/off operations', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-access-test-'));
   const previous = process.env.SK_AI_ENABLED;
@@ -1115,6 +1182,81 @@ test('AI access management is administrator-only and exposes add/remove/list/on/
     assistant?.close();
     if (previous === undefined) delete process.env.SK_AI_ENABLED;
     else process.env.SK_AI_ENABLED = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('every member can chat in the configured ai-chat channel without mentioning the bot', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-public-chat-test-'));
+  const previousEnv = {
+    enabled: process.env.SK_AI_ENABLED,
+    groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY,
+    cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflareToken: process.env.CLOUDFLARE_API_TOKEN
+  };
+  process.env.SK_AI_ENABLED = 'true';
+  process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'mock-only-key';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'mock-cloudflare-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'mock-cloudflare-token';
+  let assistant;
+  try {
+    const requests = [];
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-public-chat' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({ prefix: '!', aliases: { clear: ['Cls'] } }),
+      isAdmin: () => false,
+      fetchImpl: async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ choices: [{ message: { role: 'assistant', content: 'Hello from SK AI.' } }], usage: { prompt_tokens: 20, completion_tokens: 8 } }) };
+      }
+    });
+    const guild = {
+      id: 'guild-public-chat-test',
+      ownerId: 'actual-owner-public-chat',
+      members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) }
+    };
+    await assistant.manageAccess({ guild: {
+      id: 'guild-public-chat-test',
+      ownerId: 'actual-owner-public-chat',
+      members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) }
+    }, actorId: 'actual-owner-public-chat', action: 'off' });
+    let replyCount = 0;
+    let replyContent = '';
+    const message = {
+      guild,
+      author: { id: 'ordinary-member-public-chat', bot: false },
+      channel: { id: '1579967386025468025' },
+      mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+      content: 'Can you help me with Starblast?',
+      reply: async payload => { replyCount += 1; replyContent = payload.content; }
+    };
+    assert.equal(await assistant.handleMessage(message), true);
+    assert.equal(replyCount, 1);
+    assert.equal(replyContent, 'Hello from SK AI.');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
+    const outsideChannel = { ...message, channel: { id: 'another-channel' }, reply: async () => { replyCount += 1; } };
+    assert.equal(await assistant.handleMessage(outsideChannel), false);
+    assert.equal(replyCount, 1);
+    const commandMessage = { ...message, content: '!help', reply: async () => { replyCount += 1; } };
+    assert.equal(await assistant.handleMessage(commandMessage), false);
+    const aliasMessage = { ...message, content: 'Cls 20', reply: async () => { replyCount += 1; } };
+    assert.equal(await assistant.handleMessage(aliasMessage), false);
+    assert.equal(replyCount, 1);
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previousEnv.enabled,
+      SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
+      GROQ_API_KEY: previousEnv.groqKey,
+      CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
+      CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     await rm(directory, { recursive: true, force: true });
   }
 });

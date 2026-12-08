@@ -1,3 +1,6 @@
+export const AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT = '1579967386025468025';
+export const AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT = 'ai-chat';
+
 export const AI_DEFAULT_INSTRUCTIONS = [
   'You are SK AI Assistant, the official assistant for Shadow Kings.',
   'Be accurate, concise, respectful, and firm when needed. Match the user language: Modern Standard Arabic, Egyptian Arabic, or English.',
@@ -21,8 +24,12 @@ export function getAIConfig(env = process.env) {
     : 'discord_presence';
   const cooldownCandidate = Number(env.SK_AI_DM_CAMPAIGN_COOLDOWN_MS || 600000);
   const maxRecipientsCandidate = Number(env.SK_AI_DM_CAMPAIGN_MAX_RECIPIENTS || 500);
+  const publicChatChannelId = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_ID || AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT).trim();
+  const publicChatChannelName = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_NAME || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT).trim();
   return {
     enabled: isAIEnabled(env),
+    publicChatChannelId: /^\d{17,22}$/u.test(publicChatChannelId) ? publicChatChannelId : AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT,
+    publicChatChannelName: publicChatChannelName.slice(0, 100) || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT,
     dmActiveFallback,
     dmCampaignCooldownMs: Number.isFinite(cooldownCandidate) ? Math.min(86_400_000, Math.max(60_000, Math.trunc(cooldownCandidate))) : 600_000,
     dmCampaignMaxRecipients: Number.isFinite(maxRecipientsCandidate) ? Math.min(1000, Math.max(1, Math.trunc(maxRecipientsCandidate))) : 500,

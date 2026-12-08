@@ -21,6 +21,10 @@ A premium single-host Discord moderation bot and operations dashboard for Shadow
 
 This project intentionally remains a **single-host deployment**. Redis, Upstash, and distributed failover are not used.
 
+## License
+
+Released under the [MIT License](LICENSE).
+
 ## Requirements
 
 - Node.js 22.13.0 or newer (the AI module uses the built-in `node:sqlite` module).
@@ -56,7 +60,7 @@ The dashboard listens on `http://localhost:3000` by default.
 
 ### SK AI Assistant (optional)
 
-Enable with `SK_AI_ENABLED=true` after configuring verified provider credentials. Mention the bot or use `/ai`; administrators can update server instructions with `/ai-settings`. The AI feature is isolated from existing moderation commands. The verified guild owner can execute supported actions directly; other administrators receive a requester-bound, one-time confirmation that expires after two minutes. The assistant also supports explicitly role-scoped DM announcements: exact roles combine with OR logic, recipients are deduplicated, bots are excluded, each DM can mention only its recipient, and campaign cooldown/idempotency prevents accidental repeat sends. When `active_only` is requested, the default signal is Discord online/idle presence as a community-activity proxy, not proof of a live Starblast session; this can be changed with `SK_AI_DM_ACTIVE_FALLBACK`.
+Enable with `SK_AI_ENABLED=true` after configuring verified provider credentials. The assistant uses bounded per-user conversation context (up to 16 messages, with a 30-minute inactivity window) and a shared SQLite knowledge store for up to 100 approved, non-sensitive server facts. Ask it to remember a server fact when an administrator wants that information available in future conversations. This is persistent retrieval memory, not automatic model-weight training; raw member conversations are not promoted into shared knowledge. In the configured `#ai-chat` channel (ID `1579967386025468025` by default), every server member can chat without mentioning the bot; elsewhere, mention the bot or use `/ai`. The actual Discord server owner can tell SK AI to `turn public chat off` or `turn public chat on`; this changes only the bot's channel access exception and is stored persistently in SQLite. Administrators can update server instructions with `/ai-settings`. The AI feature is isolated from existing moderation commands. The verified guild owner can execute supported actions directly; other administrators receive a requester-bound, one-time confirmation that expires after two minutes. The assistant also supports explicitly role-scoped DM announcements: exact roles combine with OR logic, recipients are deduplicated, bots are excluded, each DM can mention only its recipient, and campaign cooldown/idempotency prevents accidental repeat sends. When `active_only` is requested, the default signal is Discord online/idle presence as a community-activity proxy, not proof of a live Starblast session; this can be changed with `SK_AI_DM_ACTIVE_FALLBACK`.
 
 - [Architecture](docs/SK_AI_ARCHITECTURE.md)
 - [Security model](docs/SK_AI_SECURITY.md)
