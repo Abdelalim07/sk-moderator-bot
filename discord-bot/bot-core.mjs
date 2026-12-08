@@ -22,7 +22,7 @@ const aliases = {
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'give', 'رتبة'],
   move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'], untrack: ['untrack', 'stoptrack', 'removetrack'], logs: ['logs', 'auditlogs'], logchannel: ['logchannel'],
   newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
-  announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel'], ping: ['ping', 'بنغ']
+  announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel'], ping: ['ping', 'بنغ'], 'ai-access': ['ai-access', 'aiaccess', 'ذكاء-صلاحيات']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
 const slashCommands = [
@@ -61,7 +61,8 @@ const slashCommands = [
       .addSubcommand(sub => sub.setName('list').setDescription('List authorized Duel hosts'))),
   ...(isAIEnabled() ? [
     new SlashCommandBuilder().setName('ai').setDescription('Ask the SK AI Assistant').addStringOption(option => option.setName('prompt').setDescription('Your question or task').setRequired(true).setMaxLength(3500)),
-    new SlashCommandBuilder().setName('ai-settings').setDescription('Administrator-only SK AI instructions').addStringOption(option => option.setName('instructions').setDescription('Replace this server AI instruction set').setRequired(true).setMaxLength(3000))
+    new SlashCommandBuilder().setName('ai-settings').setDescription('Administrator-only SK AI instructions').addStringOption(option => option.setName('instructions').setDescription('Replace this server AI instruction set').setRequired(true).setMaxLength(3000)),
+    new SlashCommandBuilder().setName('ai-access').setDescription('Manage who may use SK AI').addStringOption(option => option.setName('action').setDescription('Access action').setRequired(true).addChoices({ name: 'Add member', value: 'add' }, { name: 'Remove member', value: 'remove' }, { name: 'List members', value: 'list' }, { name: 'Turn AI on', value: 'on' }, { name: 'Turn AI off', value: 'off' })).addUserOption(option => option.setName('user').setDescription('Member to add or remove'))
   ] : []),
 ].map(command => command.toJSON());
 const parse = (message, config) => parseCommand(message.content, config, aliases);
@@ -80,7 +81,7 @@ const helpCategories = {
     fields: [
       { name: 'Moderation', value: 'ban\nunban\nkick\nmute\nunmute\nwarn\nwarnings\nremovewarn' },
       { name: 'Members & channels', value: 'clear\nlock\nunlock\nslowmode\nnick\nrole\ngive\nmove' },
-      { name: 'SK tools', value: 'track\ntracklist\nuntrack\nduel\nping' },
+      { name: 'SK tools', value: 'track\ntracklist\nuntrack\nduel\nping\nai-access' },
       { name: 'Administration', value: 'announce\nlogs\nlogchannel\nprefix\nalias\nnewgamedetect' },
     ],
   },
@@ -167,6 +168,7 @@ const commandHelp = {
   logs: { summary: 'Search recent structured audit logs or export JSON.', usage: 'logs [category] [search] | logs export [category] [search]', access: 'Administrator', example: '!logs moderation kick' },
   logchannel: { summary: 'Set a category log channel or disable its dedicated destination.', usage: 'logchannel <category> <#channel|off>', access: 'Administrator', example: '!logchannel duel #duel-logs' },
   duel: { summary: 'Host the existing SK Fleet Duel presets and manage owner grants.', usage: 'duel info | duel host <preset> [--channel-name "name"] | duel access grant|revoke|list', access: 'Server owner or owner-authorized user/role', example: '!duel host EU-1 --channel-name "SK Scrim"' },
+  'ai-access': { summary: 'Control who may message the SK AI Assistant.', usage: 'ai-access add|remove @user | ai-access list | ai-access on|off', access: 'Server Administrator only', example: '!ai-access add @user' },
 };
 function helpPayload(category, config, ownerId) {
   const selected = helpCategories[category] || helpCategories.overview;
@@ -408,6 +410,15 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', 0xef4444);
     if (config.commands?.[cmd.name]?.autoDelete && typeof message.delete === 'function') await message.delete().catch(() => {});
     if (cmd.name === 'help') return helpReply(message, config, cmd.args || []);
+    if (cmd.name === 'ai-access') {
+      if (!aiAssistant) return reply(message, 'SK AI UNAVAILABLE', 'The AI module is not initialized.', 0xef4444);
+      try {
+        const result = await aiAssistant.manageAccess({ guild: message.guild, actorId: message.author.id, action: cmd.args?.[0], targetId: message.mentions.users.first()?.id });
+        return message.reply({ content: result, allowedMentions: { parse: [] } });
+      } catch (error) {
+        return reply(message, 'AI ACCESS UPDATE FAILED', String(error.message || 'Could not update AI access.'), 0xef4444);
+      }
+    }
     if (cmd.name === 'ping') {
       const gatewayPing = Number.isFinite(message.client.ws?.ping) && message.client.ws.ping >= 0
         ? Math.round(message.client.ws.ping) : null;
@@ -787,7 +798,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       return;
     }
     if (!interaction.isChatInputCommand() || !interaction.guild || interaction.user.bot) return;
-    if (interaction.commandName === 'ai' || interaction.commandName === 'ai-settings') {
+    if (interaction.commandName === 'ai' || interaction.commandName === 'ai-settings' || interaction.commandName === 'ai-access') {
       if (aiAssistant) {
         try { await aiAssistant.handleInteraction(interaction); }
         catch (error) {
