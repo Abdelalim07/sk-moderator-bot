@@ -43,7 +43,11 @@ function conciseLines(value, maxLength, maxLines = 3) {
 
 function responseContent(result) {
   if (!result.pendingAction) return conciseLines(result.content, 1900, 3);
-  return conciseLines(result.content, 900, 1) + '\n\nAction pending: ' + cleanPrompt(result.pendingAction.description, 300) + '. Nothing changed; confirm within 2 minutes.';
+  const description = cleanPrompt(result.pendingAction.description, 300);
+  const status = /[\u0600-\u06ff]/iu.test(result.content)
+    ? 'تأكيد مطلوب: ' + description + ' — لم يُنفّذ أي تغيير؛ أكّد خلال دقيقتين.'
+    : 'Confirm: ' + description + ' — nothing changed; confirm within 2 minutes.';
+  return conciseLines(result.content, 900, 1) + '\n\n' + status;
 }
 
 function isAdminMember(member, guild, getGuildConfig, isAdmin) {
