@@ -39,7 +39,11 @@ export function createFleetClient({ env = process.env, fetchImpl = fetch } = {})
   async function request(method, path, body, identity, idempotencyKey = randomUUID()) {
     assertIdentity(identity.guildId, identity.discordUserId);
     const url = new URL(base);
-    url.pathname = url.pathname.replace(/\/$/u, '') + path;
+    const queryIndex = String(path).indexOf('?');
+    const routePath = queryIndex < 0 ? String(path) : String(path).slice(0, queryIndex);
+    const query = queryIndex < 0 ? '' : String(path).slice(queryIndex);
+    url.pathname = url.pathname.replace(/\/$/u, '') + routePath;
+    url.search = query;
     const headers = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
