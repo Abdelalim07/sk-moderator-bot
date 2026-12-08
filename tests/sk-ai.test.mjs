@@ -1083,8 +1083,9 @@ test('AI Fleet Duel hosting is administrator-only and confirmation-gated', async
   const getGuildConfig = () => ({});
   const isAdmin = member => member?.id === actor.id;
   const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
-  const proposal = await executor('fleet_host_duel', JSON.stringify({ preset: 'EU-1', channel_name: 'SK Scrim' }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
+  const proposal = await executor('fleet_host_duel', JSON.stringify({ preset: 'EU', channel_name: 'SK Scrim' }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
   assert.equal(proposal.status, 'awaiting_confirmation');
+  assert.match(proposal.pendingAction.description, /in EU/u);
   let hosted;
   const confirmed = await confirmPendingAction({
     id: proposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
