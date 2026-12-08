@@ -3,7 +3,7 @@ import { createPendingAction } from './actions.mjs';
 import { resolveRoleOperations, roleHierarchyError, applyRoleOperations, withRoleMutationLock } from '../../discord-bot/role-management.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { hostFleetDuel } from '../../discord-bot/fleet-duel.mjs';
-import { resolveNamedEntity, inferChannelName } from './names.mjs';
+import { resolveNamedEntity, normalizeEntityName, inferChannelName } from './names.mjs';
 
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
 const safeName = value => String(value || '').normalize('NFKC').trim().replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 90);
@@ -20,7 +20,7 @@ async function resolveMemberByName(guild, requested) {
   const query = String(requested || '').trim();
   if (!query) throw new Error('Provide the member name.');
   const members = collectionValues(guild.members.cache);
-  const found = resolveNamedEntity(members, query, { getName: member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || member.id) + ')' });
+  const found = resolveNamedEntity(members, query, { getName: member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || 'unknown-user') + ')' });
   if (found.status === 'matched') return found.item;
   if (found.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + found.options.join(' / '));
   if (typeof guild.members.search === 'function') {
@@ -266,6 +266,12 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       .map(channel => channel.name);
     const name = safeName(inferChannelName(args.name, siblings));
     if (name.length < 2) throw new Error('Channel name must contain at least two valid characters.');
+    const duplicate = collectionValues(guild.channels.cache).find(channel =>
+      channel.type !== ChannelType.GuildCategory &&
+      (channel.parentId || null) === (parent?.id || null) &&
+      normalizeEntityName(channel.name) === normalizeEntityName(name)
+    );
+    if (duplicate) throw new Error('A channel named “' + duplicate.name + '” already exists in this category.');
     return { args: { name, topic: String(args.topic || '').replace(/\u0000/gu, '').slice(0, 1024), parentCategoryId: parent?.id || null, categoryName: parent?.name || null }, actor, botMember, config };
   }
 
