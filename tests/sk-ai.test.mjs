@@ -670,8 +670,7 @@ test('assistant conversation regression completes “create an AI channel in com
     roles: { cache: new Map() }
   };
   const completions = [
-    { choices: [{ message: { tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'list_server_structure', arguments: '{}' } }] } }] },
-    { choices: [{ message: { tool_calls: [{ id: 'call-2', type: 'function', function: { name: 'create_text_channel', arguments: JSON.stringify({ name: 'AI', category_name: 'community' }) } }] } }] },
+    { choices: [{ message: { tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'create_text_channel', arguments: JSON.stringify({ name: 'AI', category_name: 'community' }) } }] } }] },
     { choices: [{ message: { content: 'جهزت قناة الذكاء الاصطناعي داخل Community.' } }] }
   ];
   const requests = [];
@@ -698,8 +697,8 @@ test('assistant conversation regression completes “create an AI channel in com
       content: '<@bot-dialogue> create an AI channel in community',
       reply: async payload => { replyPayload = payload; }
     });
-    assert.equal(requests.length, 3);
-    const createTool = requests[1].tools.find(tool => tool.function.name === 'create_text_channel');
+    assert.equal(requests.length, 2);
+    const createTool = requests[0].tools.find(tool => tool.function.name === 'create_text_channel');
     assert.ok(createTool.function.parameters.properties.category_name);
     assert.equal(createTool.function.parameters.properties.parent_category_id, undefined);
     assert.match(replyPayload.content, /🤖・ai/u);
