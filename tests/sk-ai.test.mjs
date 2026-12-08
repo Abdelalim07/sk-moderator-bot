@@ -362,7 +362,7 @@ test('confirmed channel posts always disable mention parsing', async () => {
   const isAdmin = member => member?.id === actor.id;
   const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin });
   const pending = await executor('send_channel_message', JSON.stringify({
-    channel_id: channel.id,
+    channel_name: 'announcements',
     content: '@everyone tournament starts soon'
   }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
   const result = await confirmPendingAction({
