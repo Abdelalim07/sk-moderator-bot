@@ -496,7 +496,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
   };
 }
 
-export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient }) {
+export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel }) {
   const context = { guild, actorId, getGuildConfig, isAdmin };
   const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
   if (item.action === 'create_text_channel') {
@@ -537,7 +537,7 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     return { message: validated.args.operation + ' applied to ' + validated.args.memberLabel, memberId: validated.args.memberId };
   }
   if (item.action === 'fleet_host_duel') {
-    const room = await hostFleetDuel({ preset: validated.args.preset, channelName: validated.args.channelName, guildId: guild.id, discordUserId: actorId, requestId: item.id });
+    const room = await fleetHostDuel({ preset: validated.args.preset, channelName: validated.args.channelName, guildId: guild.id, discordUserId: actorId, requestId: item.id });
     return { message: 'Fleet Duel room hosted: ' + room.name + ' (' + room.status + ').', roomId: room.id, invite: room.invite };
   }
   if (item.action === 'fleet_room_action' || item.action === 'fleet_stop_room') {
