@@ -318,7 +318,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     if (!serverAdmin) throw new Error('Only a Discord server administrator can create a Fleet Duel room.');
     const preset = String(args.preset || '').trim().toUpperCase();
     if (!['EU-1', 'NA-1', 'AS-1'].includes(preset)) throw new Error('Choose EU-1, NA-1, or AS-1.');
-    const channelName = String(args.channel_name || '').normalize('NFKC').trim().replace(/\s+/gu, ' ');
+    const channelName = String(args.channel_name || args.channelName || '').normalize('NFKC').trim().replace(/\s+/gu, ' ');
     if (channelName.length > 64 || /[\u0000-\u001f\u007f]/u.test(channelName)) throw new Error('Fleet room name must contain at most 64 printable characters.');
     return { args: { preset, channelName: channelName || undefined }, actor, botMember, config };
   }
@@ -338,7 +338,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const fleetAction = String(args.fleet_action || args.fleetAction || '');
     const allowed = new Set(['kick','ban','unban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban','force_spec_all','broadcast','require_ship','unrequire_ship','afk_on','afk_off','set_public','set_tick_throttle','set_rate_limit']);
     if (!allowed.has(fleetAction)) throw new Error('Unsupported Fleet control action.');
-    const payload = { roomId, fleetAction };
+    const payload = { roomId, roomName: String(room.name || roomId), fleetAction };
     for (const key of ['reason','text','public','shipType','value']) if (args[key] !== undefined) payload[key] = args[key];
     const playerActions = new Set(['kick','ban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban']);
     if (playerActions.has(fleetAction)) {
@@ -418,10 +418,10 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   throw new Error('This action is not allowlisted.');
 }
 
-export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db }) {
+export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient }) {
   let fleetClient;
   const getFleetClient = () => {
-    if (!fleetClient) fleetClient = createFleetClient();
+    if (!fleetClient) fleetClient = fleetClientFactory();
     return fleetClient;
   };
   return async function executeTool(name, rawArgs, context) {
