@@ -1,27 +1,29 @@
-import { Client, GatewayIntentBits, Partials, EmbedBuilder, PermissionsBitField, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ChannelType } from 'discord.js';
+import { Client, GatewayIntentBits, Partials, EmbedBuilder, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ChannelType } from 'discord.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getState, guildConfig, persist, addLog, dataRoot } from './storage.mjs';
 import { startTracker } from './tracker.mjs';
+import { normalizePlayerName } from './tracker-core.mjs';
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
 import { isDuelAuthorized, grantDuelAccess, revokeDuelAccess, listDuelAccess } from './duel-access.mjs';
-import { hostFleetDuel, resolveDuelPreset } from './fleet-duel.mjs';
+import { hostFleetDuel, resolveDuelPreset, parseDuelHostArgs } from './fleet-duel.mjs';
+import { parseRoleOperations, resolveRoleOperations, roleHierarchyError, applyRoleOperations, summarizeRoleResults, withRoleMutationLock } from './role-management.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
   mute: ['mute', 'timeout', 'اسكات'], unmute: ['unmute'], warn: ['warn', 'تحذير'], warnings: ['warnings', 'تحذيرات'],
   removewarn: ['removewarn', 'unwarn', 'حذف-تحذير', 'ازالة-تحذير'], clear: ['clear', 'مسح'], lock: ['lock', 'قفل'],
-  unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'رتبة'],
-  move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'],
+  unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'give', 'رتبة'],
+  move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'], untrack: ['untrack', 'stoptrack', 'removetrack'], logs: ['logs', 'auditlogs'], logchannel: ['logchannel'],
   newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
   announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
 const slashCommands = [
-  new SlashCommandBuilder().setName('help').setDescription('Show SK Moderator commands'),
+  new SlashCommandBuilder().setName('help').setDescription('Browse commands or inspect one command').addStringOption(option => option.setName('command').setDescription('Command to inspect')),
   new SlashCommandBuilder().setName('ban').setDescription('Ban a member').addUserOption(option => option.setName('user').setDescription('Member to ban').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('unban').setDescription('Unban a user ID').addStringOption(option => option.setName('user_id').setDescription('User ID').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('kick').setDescription('Kick a member').addUserOption(option => option.setName('user').setDescription('Member to kick').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
@@ -35,16 +37,19 @@ const slashCommands = [
   new SlashCommandBuilder().setName('unlock').setDescription('Unlock the current channel'),
   new SlashCommandBuilder().setName('slowmode').setDescription('Set channel slowmode').addIntegerOption(option => option.setName('seconds').setDescription('0-21600 seconds').setMinValue(0).setMaxValue(21600)),
   new SlashCommandBuilder().setName('nick').setDescription('Change a member nickname').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addStringOption(option => option.setName('nickname').setDescription('New nickname')),
-  new SlashCommandBuilder().setName('role').setDescription('Add or remove a role').addStringOption(option => option.setName('action').setDescription('Action').setRequired(true).addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })).addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addRoleOption(option => option.setName('role').setDescription('Role').setRequired(true)),
+  new SlashCommandBuilder().setName('role').setDescription('Add, remove or toggle a role').addStringOption(option => option.setName('action').setDescription('Action').setRequired(true).addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' }, { name: 'Toggle', value: 'toggle' })).addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addRoleOption(option => option.setName('role').setDescription('Role').setRequired(true)),
   new SlashCommandBuilder().setName('move').setDescription('Move a member to a voice channel').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addChannelOption(option => option.setName('channel').setDescription('Voice channel').setRequired(true)),
   new SlashCommandBuilder().setName('track').setDescription('Track a player and choose alert destinations').addStringOption(option => option.setName('player').setDescription('Exact in-game player name').setRequired(true)).addStringOption(option => option.setName('duration').setDescription('forever or notification count')).addStringOption(option => option.setName('destination').setDescription('Alert delivery destination').addChoices({ name: 'Channel', value: 'channel' }, { name: 'DM', value: 'dm' }, { name: 'Both', value: 'both' })).addChannelOption(option => option.setName('destination_channel').setDescription('Text channel for alerts').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder().setName('tracklist').setDescription('Show active player trackers'),
+  new SlashCommandBuilder().setName('untrack').setDescription('Remove a player tracker').addStringOption(option => option.setName('player').setDescription('Exact in-game player name').setRequired(true)),
+  new SlashCommandBuilder().setName('logs').setDescription('Search or export audit logs').addStringOption(option => option.setName('category').setDescription('Log category').addChoices({ name: 'All', value: 'all' }, { name: 'Moderation', value: 'moderation' }, { name: 'Announcements', value: 'announcements' }, { name: 'Duel', value: 'duel' }, { name: 'Tracking', value: 'tracking' }, { name: 'Members', value: 'members' }, { name: 'Messages', value: 'messages' }, { name: 'Avatars', value: 'avatars' })).addStringOption(option => option.setName('search').setDescription('Text to search for')).addBooleanOption(option => option.setName('export').setDescription('Export matching entries as JSON')),
+  new SlashCommandBuilder().setName('logchannel').setDescription('Set an audit log destination').addStringOption(option => option.setName('category').setDescription('Log category').setRequired(true).addChoices({ name: 'All', value: 'all' }, { name: 'Moderation', value: 'moderation' }, { name: 'Announcements', value: 'announcements' }, { name: 'Duel', value: 'duel' }, { name: 'Tracking', value: 'tracking' }, { name: 'Members', value: 'members' }, { name: 'Messages', value: 'messages' }, { name: 'Avatars', value: 'avatars' })).addChannelOption(option => option.setName('channel').setDescription('Text channel; omit to disable the category').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder().setName('newgamedetect').setDescription('Enable or disable new-game alerts').addBooleanOption(option => option.setName('enabled').setDescription('Enable detection').setRequired(true)),
   new SlashCommandBuilder().setName('prefix').setDescription('Change the server command prefix').addStringOption(option => option.setName('value').setDescription('One or more prefix characters').setRequired(true).setMinLength(1).setMaxLength(3)),
   new SlashCommandBuilder().setName('alias').setDescription('Add or remove a command alias').addStringOption(option => option.setName('command').setDescription('Command name').setRequired(true)).addStringOption(option => option.setName('alias').setDescription('Alias text').setRequired(true)).addStringOption(option => option.setName('action').setDescription('Add or remove').addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })),
   new SlashCommandBuilder().setName('announce').setDescription('Send an administrator announcement').addStringOption(option => option.setName('destination').setDescription('Delivery destination').setRequired(true).addChoices({ name: 'Channel', value: 'channel' }, { name: 'Direct message', value: 'dm' })).addStringOption(option => option.setName('message').setDescription('Announcement text').setRequired(true).setMaxLength(2000)).addChannelOption(option => option.setName('channel').setDescription('Destination text channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)).addUserOption(option => option.setName('recipient').setDescription('DM recipient')).addMentionableOption(option => option.setName('mention').setDescription('Optional user or role to mention')).addBooleanOption(option => option.setName('mass_mentions').setDescription('Explicitly allow @here and @everyone')),
   new SlashCommandBuilder().setName('duel').setDescription('Host SK Fleet Duel presets from Discord')
-    .addSubcommand(sub => sub.setName('host').setDescription('Host an SK Fleet Duel preset').addStringOption(option => option.setName('room').setDescription('Fleet Duel preset').setRequired(true).addChoices({ name: 'EU-1 Europe', value: 'EU-1' }, { name: 'NA-1 America', value: 'NA-1' }, { name: 'AS-1 Asia', value: 'AS-1' })))
+    .addSubcommand(sub => sub.setName('host').setDescription('Host an SK Fleet Duel preset').addStringOption(option => option.setName('room').setDescription('Fleet Duel preset').setRequired(true).addChoices({ name: 'EU-1 Europe', value: 'EU-1' }, { name: 'NA-1 America', value: 'NA-1' }, { name: 'AS-1 Asia', value: 'AS-1' })).addStringOption(option => option.setName('channel_name').setDescription('Custom private room name').setMaxLength(64)))
     .addSubcommand(sub => sub.setName('info').setDescription('Show available Duel presets'))
     .addSubcommandGroup(group => group.setName('access').setDescription('Owner-managed Duel hosting permissions')
       .addSubcommand(sub => sub.setName('grant').setDescription('Grant a user or role permission to host').addMentionableOption(option => option.setName('target').setDescription('User or role').setRequired(true)))
@@ -63,38 +68,91 @@ const reply = (message, title, description, color) => message.reply({ embeds: [e
 const helpCategories = {
   overview: {
     title: 'Command Center',
-    description: config => '**SHADOW KINGS / OPERATIONS**\nA unified command surface for moderation, server control and SK live radar.\n\n**Prefix:** **' + config.prefix + '**\n**Access tiers:** Public utilities · Configured Moderators · Configured Administrators.',
+    description: config => '**SHADOW KINGS / OPERATIONS**\nAll commands, permissions and live operations in one place.\n\n**Prefix:** **' + config.prefix + '**\n**Quick lookup:** ' + config.prefix + 'help <command>\n**Access:** Public tracking · Moderators · Administrators.',
     fields: [
-      { name: 'Moderation', value: 'Member safety and moderation workflows.' },
-      { name: 'SK Radar', value: 'Track player joins with channel, DM or dual delivery.' },
-      { name: 'Administration', value: 'Restricted server announcements and configuration.' },
+      { name: 'Moderation', value: 'ban\nunban\nkick\nmute\nunmute\nwarn\nwarnings\nremovewarn' },
+      { name: 'Members & channels', value: 'clear\nlock\nunlock\nslowmode\nnick\nrole\ngive\nmove' },
+      { name: 'SK tools', value: 'track\ntracklist\nuntrack\nduel' },
+      { name: 'Administration', value: 'announce\nlogs\nlogchannel\nprefix\nalias\nnewgamedetect' },
     ],
   },
   moderation: {
     title: 'Moderation Suite',
-    description: 'ban · unban · kick · mute · unmute\nwarn · warnings · removewarn',
-    fields: [{ name: 'Usage', value: '!ban @user [reason] · !mute @user 10 [reason] · !warn @user [reason]' }, { name: 'Access', value: 'Configured Moderators or native Manage Server access. Target and bot role hierarchy is enforced.' }],
+    description: 'ban\nunban\nkick\nmute\nunmute\nwarn\nwarnings\nremovewarn',
+    fields: [
+      { name: 'Examples', value: '!ban @user spam\n!mute @user 10 repeated spam\n!warn @user Follow the rules' },
+      { name: 'Access & safety', value: 'Configured Moderators or Manage Server. Discord actor and bot role hierarchy is checked. The server owner is protected.' },
+    ],
   },
   members: {
     title: 'Members & Channels',
-    description: 'clear · lock · unlock · slowmode\nnick · role · move',
-    fields: [{ name: 'Usage', value: '!clear 20 · !nick @user New Name · !role add @user @role' }, { name: 'Access', value: 'Configured Moderators and members with the required Discord permissions.' }],
+    description: 'clear\nlock\nunlock\nslowmode\nnick\nrole\ngive\nmove',
+    fields: [
+      { name: 'Examples', value: '!clear 20\n!nick @user New Name\n!role @user +Leader -Guest Member\n!give @user +Verified\n!move @user #voice' },
+      { name: 'Role safety', value: 'Role batches support + add, - remove, and unsigned toggle. Administrator roles can be changed only by the actual server owner. Bot hierarchy and protected-role rules always apply.' },
+    ],
   },
   tracking: {
     title: 'SK Tracking & Radar',
-    description: 'track · tracklist · newgamedetect',
-    fields: [{ name: 'Usage', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts' }, { name: 'Access', value: 'track and tracklist are available to server members. newgamedetect is a Moderator-level server setting. Notifications are delivered to the tracker owner and selected channel.' }],
+    description: 'track\ntracklist\nuntrack\nnewgamedetect',
+    fields: [
+      { name: 'Examples', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts\n!untrack "Player"' },
+      { name: 'Access', value: 'Tracking commands are available to server members. You may remove your own trackers; Moderators and Administrators may remove any tracker in this server.' },
+    ],
   },
   admin: {
-    title: 'Admin & Announcements',
-    description: 'announce · broadcast',
-    fields: [{ name: 'Usage', value: '!announce channel #news Message here\n!announce dm @user Private message\nAdd --mass to explicitly enable @here / @everyone.' }, { name: 'Access', value: 'Server owner, native Administrator, or a role configured under Administrator Roles. Moderator access alone is insufficient.' }],
+    title: 'Admin & Audit',
+    description: 'announce\nlogs\nlogchannel',
+    fields: [
+      { name: 'Examples', value: '!announce channel #news Maintenance starts now\n!announce dm @user Please read the update\n!logs moderation\n!logs export duel\n!logchannel moderation #mod-logs' },
+      { name: 'Access', value: 'Server owner, native Administrator, or a role configured under Administrator Roles. User and role mentions are allowlisted; @here and @everyone require explicit --mass.' },
+    ],
   },
   settings: {
     title: 'Server Configuration',
-    description: 'prefix · alias · newgamedetect',
-    fields: [{ name: 'Usage', value: '!prefix ? · !alias clear Cls add · !alias clear Cls remove' }, { name: 'Alias behavior', value: 'A configured alias also works without a prefix: Cls 20.' }, { name: 'Access', value: 'Configured Moderators or members with Manage Server access.' }],
+    description: 'prefix\nalias\nnewgamedetect',
+    fields: [
+      { name: 'Examples', value: '!prefix ?\n!alias clear Cls add\n!alias clear Cls remove\n!newgamedetect on' },
+      { name: 'Access', value: 'Configured Moderators or members with Manage Server. Protected roles and log destinations are managed in the authenticated dashboard.' },
+    ],
   },
+  fleet: {
+    title: 'SK Fleet Duel',
+    description: 'duel info\nduel host\nduel access grant\nduel access revoke\nduel access list',
+    fields: [
+      { name: 'Examples', value: '!duel host EU-1\n!duel host EU-1 --channel-name "SK Scrim"\n!duel access grant @user\n!duel access revoke @role\n!duel access list' },
+      { name: 'Access & privacy', value: 'Only the server owner and owner-authorized users/roles can host. Rooms use the existing private Fleet backend and retain launch limits and retry safety.' },
+    ],
+  },
+};
+const commandHelp = {
+  help: { summary: 'Open the command directory or inspect one command.', usage: 'help [command]', access: 'Everyone', example: '!help role' },
+  ban: { summary: 'Ban a server member.', usage: 'ban @user [reason]', access: 'Moderator; hierarchy enforced', example: '!ban @user repeated spam' },
+  unban: { summary: 'Remove a ban using the Discord user ID.', usage: 'unban <user-id> [reason]', access: 'Moderator', example: '!unban 123456789012345678 appeal accepted' },
+  kick: { summary: 'Remove a member from the server.', usage: 'kick @user [reason]', access: 'Moderator; hierarchy enforced', example: '!kick @user disruption' },
+  mute: { summary: 'Apply a Discord timeout.', usage: 'mute @user <minutes> [reason]', access: 'Moderator; hierarchy enforced', example: '!mute @user 15 flooding' },
+  unmute: { summary: 'Remove an active timeout.', usage: 'unmute @user', access: 'Moderator; hierarchy enforced', example: '!unmute @user' },
+  warn: { summary: 'Persist a warning and attempt a DM notice.', usage: 'warn @user <reason>', access: 'Moderator', example: '!warn @user Keep chat respectful' },
+  warnings: { summary: 'Show a member warning history.', usage: 'warnings @user', access: 'Moderator', example: '!warnings @user' },
+  removewarn: { summary: 'Remove one numbered warning.', usage: 'removewarn @user <number>', access: 'Moderator', example: '!removewarn @user 2' },
+  clear: { summary: 'Bulk-delete recent messages.', usage: 'clear <1-100>', access: 'Moderator', example: '!clear 25' },
+  lock: { summary: 'Disable sending messages in the current channel.', usage: 'lock', access: 'Moderator', example: '!lock' },
+  unlock: { summary: 'Restore sending messages in the current channel.', usage: 'unlock', access: 'Moderator', example: '!unlock' },
+  slowmode: { summary: 'Set the channel slowmode in seconds.', usage: 'slowmode <0-21600>', access: 'Moderator', example: '!slowmode 5' },
+  nick: { summary: 'Change or clear a member nickname.', usage: 'nick @user [new name]', access: 'Moderator; hierarchy enforced', example: '!nick @user Pilot' },
+  role: { summary: 'Apply a batch of add, remove and toggle role operations.', usage: 'role @user +Role -Role RoleToToggle', access: 'Moderator or Administrator; bot and actor hierarchy enforced', example: '!role @user +Verified -Muted Veteran' },
+  give: { summary: 'Alias for the role command.', usage: 'give @user +Role -Role', access: 'Moderator or Administrator; role policy enforced', example: '!give @user +Verified' },
+  move: { summary: 'Move a member to a voice channel.', usage: 'move @user #voice-channel', access: 'Moderator', example: '!move @user #General' },
+  track: { summary: 'Track a player and send join alerts to channel, DM or both.', usage: 'track "Player" [forever|count] [channel|dm|both] [#channel]', access: 'Everyone', example: '!track "Pilot" forever both #alerts' },
+  tracklist: { summary: 'List active trackers for this server.', usage: 'tracklist', access: 'Everyone', example: '!tracklist' },
+  untrack: { summary: 'Remove your trackers for a player; staff can remove all matching trackers.', usage: 'untrack "Player"', access: 'Tracker owner, Moderator or Administrator', example: '!untrack "Pilot"' },
+  newgamedetect: { summary: 'Enable or disable new-game notifications.', usage: 'newgamedetect on|off', access: 'Moderator', example: '!newgamedetect on' },
+  prefix: { summary: 'Change the server command prefix.', usage: 'prefix <1-3 characters>', access: 'Moderator or Manage Server', example: '!prefix ?' },
+  alias: { summary: 'Register or remove a custom alias.', usage: 'alias <command> <alias> [add|remove]', access: 'Moderator or Manage Server', example: '!alias clear Cls add' },
+  announce: { summary: 'Send an announcement to a channel or a user DM.', usage: 'announce channel #channel <message> | announce dm @user <message> [--mass]', access: 'Server owner, native Administrator or configured Administrator role', example: '!announce channel #news Server event starts at 8 PM' },
+  logs: { summary: 'Search recent structured audit logs or export JSON.', usage: 'logs [category] [search] | logs export [category] [search]', access: 'Administrator', example: '!logs moderation kick' },
+  logchannel: { summary: 'Set a category log channel or disable its dedicated destination.', usage: 'logchannel <category> <#channel|off>', access: 'Administrator', example: '!logchannel duel #duel-logs' },
+  duel: { summary: 'Host the existing SK Fleet Duel presets and manage owner grants.', usage: 'duel info | duel host <preset> [--channel-name "name"] | duel access grant|revoke|list', access: 'Server owner or owner-authorized user/role', example: '!duel host EU-1 --channel-name "SK Scrim"' },
 };
 function helpPayload(category, config, ownerId) {
   const selected = helpCategories[category] || helpCategories.overview;
@@ -102,12 +160,13 @@ function helpPayload(category, config, ownerId) {
     .setCustomId('sk-help:' + ownerId)
     .setPlaceholder('Browse command categories')
     .addOptions(
-      { label: 'Overview', value: 'overview', description: 'Command center overview' },
-      { label: 'Moderation', value: 'moderation', description: 'Moderation and member safety' },
-      { label: 'Members & Channels', value: 'members', description: 'Member and channel operations' },
-      { label: 'SK Tracking & Radar', value: 'tracking', description: 'Player tracking and game alerts' },
-      { label: 'Admin & Announcements', value: 'admin', description: 'Administrator-only announcements' },
-      { label: 'Server Configuration', value: 'settings', description: 'Prefix, aliases and server settings' },
+      { label: 'Overview', value: 'overview', description: 'All command groups' },
+      { label: 'Moderation', value: 'moderation', description: 'Moderation and safety' },
+      { label: 'Members & Channels', value: 'members', description: 'Member and role tools' },
+      { label: 'SK Tracking & Radar', value: 'tracking', description: 'Track and remove players' },
+      { label: 'Admin & Audit', value: 'admin', description: 'Announcements and searchable logs' },
+      { label: 'Server Configuration', value: 'settings', description: 'Prefix, aliases and policies' },
+      { label: 'SK Fleet Duel', value: 'fleet', description: 'Private Duel hosting' },
     )
     .setMinValues(1)
     .setMaxValues(1);
@@ -121,7 +180,19 @@ function helpPayload(category, config, ownerId) {
     .setFooter({ text: 'DEV BY ABDELALIM  •  PREMIUM COMMAND INTERFACE' });
   return { embeds: [card], components: [new ActionRowBuilder().addComponents(menu)] };
 }
-const helpReply = (message, config) => message.reply(helpPayload('overview', config, message.author.id)).catch(() => {});
+function helpReply(message, config, args = []) {
+  const query = String(args[0] || '').trim().toLowerCase();
+  if (query) {
+    const canonical = commandMap.get(query) || query;
+    if (helpCategories[canonical]) return message.reply(helpPayload(canonical, config, message.author.id));
+    const doc = commandHelp[canonical];
+    if (!doc) return reply(message, 'Command not found', 'No command documentation for **' + query + '**. Use ' + config.prefix + 'help to browse all categories.', 0xef4444);
+    const text = '**' + config.prefix + canonical + '**\n' + doc.summary + '\n\n**Usage**\n' + config.prefix + doc.usage +
+      '\n\n**Permission**\n' + doc.access + '\n\n**Example**\n' + config.prefix + doc.example;
+    return message.reply({ embeds: [embed('COMMAND DIRECTORY / ' + canonical.toUpperCase(), text, 0x941b2b)] });
+  }
+  return message.reply(helpPayload('overview', config, message.author.id)).catch(() => {});
+}
 const moderator = (message, config) => isModerator(message.member, config);
 const administrator = (message, config) => isAdmin(message.member, config, message.guild?.ownerId);
 const allowed = (message, config, name) => isCommandAllowed(message, config, name);
@@ -135,7 +206,7 @@ const target = async (message, raw) => {
 const why = args => args.slice(1).join(' ') || 'No reason provided';
 const channelFor = (guild, reference) => {
   if (!reference) return null;
-  const normalized = String(reference).replace(/^#/, '');
+  const normalized = String(reference).trim().replace(/^<#|>$/gu, '').replace(/^#/, '');
   return guild.channels.cache.get(normalized) || guild.channels.cache.find(channel => channel.name === normalized);
 };
 async function sendAuditLog(client, guildId, kind, title, description, color = 0x8b93ff) {
@@ -145,9 +216,48 @@ async function sendAuditLog(client, guildId, kind, title, description, color = 0
   const channel = channelFor(guild, config.logChannels?.[kind] || config.logChannels?.all);
   if (channel?.isTextBased()) await channel.send({ embeds: [embed(title, description, color)] }).catch(() => {});
 }
-function recordAudit(client, entry, { kind = 'all', title = 'Audit event', description = '', color = 0x8b93ff } = {}) {
+function auditCategory(entry) {
+  const type = String(entry?.type || '').toLowerCase();
+  if (['moderation', 'role-management'].includes(type)) return 'moderation';
+  if (type === 'announcement') return 'announcements';
+  if (['duel-host', 'duel-access'].includes(type)) return 'duel';
+  if (['tracker-start', 'tracker-remove'].includes(type)) return 'tracking';
+  if (type === 'member-join' || type === 'member-leave') return 'members';
+  if (type === 'message-delete' || type === 'message-edit') return 'messages';
+  if (type === 'avatar-change') return 'avatars';
+  return 'all';
+}
+function recordAudit(client, entry, { kind, title = 'Audit event', description = '', color = 0x8b93ff } = {}) {
   addLog(entry);
-  if (entry.guildId) void sendAuditLog(client, entry.guildId, kind, title, description, color);
+  if (entry.guildId) void sendAuditLog(client, entry.guildId, kind || auditCategory(entry), title, description, color);
+}
+const LOG_CATEGORY_TYPES = {
+  moderation: new Set(['moderation', 'role-management']),
+  announcements: new Set(['announcement']),
+  duel: new Set(['duel-host', 'duel-access']),
+  tracking: new Set(['tracker-start', 'tracker-remove']),
+  members: new Set(['member-join', 'member-leave']),
+  messages: new Set(['message-delete', 'message-edit']),
+  avatars: new Set(['avatar-change']),
+};
+function selectAuditEntries(guildId, category = 'all', search = '') {
+  const allowed = LOG_CATEGORY_TYPES[category];
+  const needle = String(search || '').trim().toLocaleLowerCase('en-US');
+  return getState().logs.filter(entry => {
+    if (String(entry.guildId || '') !== String(guildId)) return false;
+    if (allowed && !allowed.has(String(entry.type || '').toLowerCase())) return false;
+    if (category !== 'all' && !allowed) return false;
+    return !needle || JSON.stringify(entry).toLocaleLowerCase('en-US').includes(needle);
+  });
+}
+function auditEntryLine(entry, index) {
+  const when = entry.at ? new Date(entry.at).toISOString().replace('T', ' ').replace('Z', ' UTC') : 'time unavailable';
+  const subject = entry.targetId ? ' · target ' + entry.targetId : '';
+  const actor = entry.executorId ? ' · actor ' + entry.executorId : '';
+  const reason = entry.reason ? '\nReason: ' + String(entry.reason).slice(0, 180) : '';
+  const detail = entry.roleName ? '\nRole: ' + entry.roleName : entry.roomId ? '\nRoom: ' + entry.roomId : '';
+  return '**' + (index + 1) + '. ' + String(entry.action || entry.type || 'event').slice(0, 80) +
+    '**\n' + when + actor + subject + detail + reason;
 }
 async function punish(message, config, commandName, label, member, reason, operation) {
   if (!member) return reply(message, 'Target required', 'Mention a valid member or provide a valid member ID.', 0xef4444);
@@ -195,6 +305,7 @@ async function interactionAsMessage(interaction, actorMember) {
   const duelTarget = interaction.commandName === 'duel' ? options.getMentionable('target') : null;
   const name = interaction.commandName;
   let args = [];
+  if (name === 'help') args = [options.getString('command') || ''];
   if (['ban', 'kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
   else if (name === 'mute') args = [targetMember?.id, options.getInteger('minutes') || 10, options.getString('reason') || 'No reason provided'];
   else if (name === 'unban') args = [options.getString('user_id'), options.getString('reason') || 'No reason provided'];
@@ -203,9 +314,12 @@ async function interactionAsMessage(interaction, actorMember) {
   else if (name === 'clear') args = [options.getInteger('amount') || 10];
   else if (name === 'slowmode') args = [options.getInteger('seconds') ?? 0];
   else if (name === 'nick') args = [targetMember?.id, options.getString('nickname') || ''];
-  else if (name === 'role') args = [options.getString('action'), targetMember?.id];
+  else if (name === 'role') args = [options.getString('action'), targetMember?.id, role ? '<@&' + role.id + '>' : ''];
   else if (name === 'move') args = [targetMember?.id];
   else if (name === 'track') args = [options.getString('player'), options.getString('duration') || 'forever', options.getString('destination') || 'both', destinationChannel?.id || ''];
+  else if (name === 'untrack') args = [options.getString('player')];
+  else if (name === 'logs') args = [options.getString('category') || 'all', options.getString('search') || '', ...(options.getBoolean('export') ? ['export'] : [])];
+  else if (name === 'logchannel') args = [options.getString('category'), options.getChannel('channel')?.id || 'off'];
   else if (name === 'newgamedetect') args = [options.getBoolean('enabled') ? 'on' : 'off'];
   else if (name === 'prefix') args = [options.getString('value')];
   else if (name === 'alias') args = [options.getString('command'), options.getString('alias'), options.getString('action') || 'add'];
@@ -219,7 +333,7 @@ async function interactionAsMessage(interaction, actorMember) {
     const group = options.getSubcommandGroup(false);
     const subcommand = options.getSubcommand(false);
     if (group === 'access') args = ['access', subcommand, duelTarget?.user ? 'user' : 'role', duelTarget?.id || ''];
-    else args = [subcommand, options.getString('room') || ''];
+    else args = [subcommand, options.getString('room') || '', ...(options.getString('channel_name') ? ['--channel-name', options.getString('channel_name')] : [])];
   }
   return {
     guild: interaction.guild, member: actorMember, author: interaction.user,
@@ -268,7 +382,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (!aliases[cmd.name]) return reply(message, 'Unknown command', `Use **${config.prefix}help** to see available commands.`, 0xef4444);
     if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', 0xef4444);
     if (config.commands?.[cmd.name]?.autoDelete && typeof message.delete === 'function') await message.delete().catch(() => {});
-    if (cmd.name === 'help') return helpReply(message, config);
+    if (cmd.name === 'help') return helpReply(message, config, cmd.args || []);
     if (cmd.name === 'duel') {
       const args = cmd.args || [];
       const owner = message.author.id === message.guild.ownerId;
@@ -317,12 +431,15 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       const roleIds = message.member?.roles?.cache ? [...message.member.roles.cache.keys()] : [];
       if (!isDuelAuthorized({ guildOwnerId: message.guild.ownerId, userId: message.author.id, roleIds, access: config.duelAccess }))
         return reply(message, 'ACCESS DENIED', 'You are not authorized to host Fleet Duel rooms through SK Moderator. Contact the Discord server owner to request access.', 0xef4444);
-      const preset = String(args[1] || '').trim().toUpperCase();
+      let duelOptions;
+      try { duelOptions = parseDuelHostArgs(args.slice(1)); }
+      catch (error) { return reply(message, 'INVALID DUEL OPTIONS', error.message, 0xef4444); }
+      const preset = duelOptions.preset;
       if (!resolveDuelPreset(preset)) return reply(message, 'INVALID DUEL PRESET', 'Choose EU-1, NA-1, or AS-1. Use !duel info for details.', 0xef4444);
       const rateNow = Date.now();
       config.duelLaunchAttempts ||= {};
       const previous = config.duelLaunchAttempts[message.author.id];
-      const replay = previous && previous.preset === preset && rateNow - previous.at < 7200000;
+      const replay = previous && previous.preset === preset && previous.channelName === (duelOptions.channelName || null) && rateNow - previous.at < 7200000;
       if (!replay) {
         config.duelRateLimit ||= { users: {}, guild: { startedAt: rateNow, count: 0 } };
         config.duelRateLimit.users ||= {};
@@ -336,11 +453,11 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         rate.users[message.author.id] = rateNow;
         rate.guild.count = Number(rate.guild.count || 0) + 1;
       }
-      const attempt = replay ? previous : { preset, key: randomUUID(), at: rateNow };
+      const attempt = replay ? previous : { preset, channelName: duelOptions.channelName || null, key: randomUUID(), at: rateNow };
       config.duelLaunchAttempts[message.author.id] = attempt;
       await persist();
       try {
-        const room = await hostFleetDuel({ preset, guildId: message.guild.id, discordUserId: message.author.id, requestId: attempt.key });
+        const room = await hostFleetDuel({ preset, channelName: duelOptions.channelName, guildId: message.guild.id, discordUserId: message.author.id, requestId: attempt.key });
         delete config.duelLaunchAttempts[message.author.id];
         await persist();
         recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, roomId: room.id, status: room.status }, {
@@ -356,12 +473,48 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       }
     }
 
-    if (cmd.name === 'announce') {
+    if (['announce', 'logs', 'logchannel'].includes(cmd.name)) {
       if (!administrator(message, config)) return reply(message, 'Access Restricted', 'This command is limited to the server owner, native Administrators, and configured Administrator Roles.', 0xef4444);
-    } else if (!moderator(message, config) && !['track', 'tracklist', 'duel'].includes(cmd.name)) {
+    } else if (!moderator(message, config) && !(cmd.name === 'role' && administrator(message, config)) && !['track', 'tracklist', 'untrack', 'duel'].includes(cmd.name)) {
       return reply(message, 'Moderator Access Required', 'You need a configured Moderator role or Manage Server permission to use this command.', 0xef4444);
     }
-    const member = await target(message, cmd.args[0]);
+    if (cmd.name === 'logs') {
+      const args = [...(cmd.args || [])];
+      const exportAll = String(args[0] || '').toLowerCase() === 'export';
+      const exportIndex = args.findIndex(value => String(value).toLowerCase() === 'export');
+      const category = String(exportAll ? args[1] || 'all' : args[0] || 'all').toLowerCase();
+      const search = (exportAll ? args.slice(2) : args.slice(1)).filter(value => String(value).toLowerCase() !== 'export').join(' ').trim();
+      if (category !== 'all' && !LOG_CATEGORY_TYPES[category]) return reply(message, 'Unknown log category', 'Choose all, moderation, announcements, duel, tracking, members, messages, or avatars.', 0xef4444);
+      const entries = selectAuditEntries(message.guild.id, category, search);
+      if (exportIndex >= 0) {
+        const exportRows = entries.slice(0, 250);
+        if (!exportRows.length) return reply(message, 'No matching audit entries', 'Nothing matched the selected category and search text.', 0x8b93ff);
+        const file = new AttachmentBuilder(Buffer.from(JSON.stringify(exportRows, null, 2), 'utf8'), { name: 'sk-audit-' + category + '-' + Date.now() + '.json' });
+        try { await message.author.send({ files: [file] }); }
+        catch { return reply(message, 'Audit export not delivered', 'The JSON export contains moderation data and was not posted publicly. Enable direct messages from server members, then retry.', 0xef4444); }
+        return reply(message, 'Audit export sent privately', 'Sent **' + exportRows.length + '** matching entries to your DMs as JSON' + (entries.length > exportRows.length ? '. The export is capped at 250 newest records.' : '.'), 0x23a55a);
+      }
+      const rows = entries.slice(0, 10).map(auditEntryLine);
+      const description = rows.length ? rows.join('\n\n').slice(0, 3900) : 'No matching audit entries.';
+      return message.reply({ embeds: [embed('AUDIT LOGS · ' + category.toUpperCase(), description, 0x941b2b)] });
+    }
+    if (cmd.name === 'logchannel') {
+      const category = String(cmd.args[0] || '').toLowerCase();
+      if (!['all', 'moderation', 'announcements', 'duel', 'tracking', 'members', 'messages', 'avatars'].includes(category))
+        return reply(message, 'Log channel syntax', 'Use ' + config.prefix + 'logchannel <all|moderation|announcements|duel|tracking|members|messages|avatars> <#channel|off>.', 0xef4444);
+      const reference = String(cmd.args[1] || 'off').trim();
+      if (reference.toLowerCase() === 'off') config.logChannels[category] = '';
+      else {
+        const selected = channelFor(message.guild, reference);
+        if (!selected?.isTextBased() || selected.guildId !== message.guild.id) return reply(message, 'Invalid log channel', 'Choose an accessible text channel in this server.', 0xef4444);
+        config.logChannels[category] = selected.id;
+      }
+      await persist();
+      recordAudit(message.client, { type: 'log-channel-config', guildId: message.guild.id, action: 'log-channel-' + category, executorId: message.author.id, channelId: config.logChannels[category] || null }, { kind: 'all', title: 'Audit destination updated', description: '**' + category + '** → ' + (config.logChannels[category] ? '<#' + config.logChannels[category] + '>' : 'disabled'), color: 0x23a55a });
+      return reply(message, 'Log destination updated', '**' + category + '** logs → ' + (config.logChannels[category] ? '<#' + config.logChannels[category] + '>' : 'disabled; fallback to All logs when configured') + '.', 0x23a55a);
+    }
+    const roleActionOffset = cmd.name === 'role' && ['add', 'remove', 'del', 'toggle'].includes(String(cmd.args[0] || '').toLowerCase()) ? 1 : 0;
+    const member = await target(message, cmd.args[roleActionOffset]);
     if (cmd.name === 'ban') return punish(message, config, 'ban', 'ban', member, why(cmd.args), () => member.ban({ reason: why(cmd.args) }));
     if (cmd.name === 'kick') return punish(message, config, 'kick', 'kick', member, why(cmd.args), () => member.kick(why(cmd.args)));
     if (cmd.name === 'mute') { const minutes = Math.min(40320, Math.max(1, Number(cmd.args[1]) || 10)); const reason = cmd.args.slice(2).join(' ') || 'No reason provided'; return punish(message, config, 'mute', 'muted', member, reason, () => member.timeout(minutes * 60000, reason)); }
@@ -411,7 +564,54 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (cmd.name === 'lock' || cmd.name === 'unlock') { const locked = cmd.name === 'lock'; await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: !locked }); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: cmd.name, executorId: message.author.id }, { title: locked ? 'Channel locked' : 'Channel unlocked', description: `#${message.channel.name} is now ${locked ? 'read-only' : 'open'}.`, color: locked ? 0xef4444 : 0x23a55a }); return reply(message, locked ? 'Channel locked' : 'Channel unlocked', `#${message.channel.name} is now ${locked ? 'read-only' : 'open'}.`, locked ? 0xef4444 : 0x23a55a); }
     if (cmd.name === 'slowmode') { const seconds = Math.min(21600, Math.max(0, Number(cmd.args[0]) || 0)); await message.channel.setRateLimitPerUser(seconds); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'slowmode', executorId: message.author.id, seconds }, { title: 'Slowmode updated', description: `${seconds} second(s) per user in <#${message.channel.id}>.`, color: 0x8b93ff }); return reply(message, 'Slowmode updated', `${seconds} second(s) per user.`, 0x8b93ff); }
     if (cmd.name === 'nick') { if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444); const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null); const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, requireBotHierarchy: true }); if (safetyError) return reply(message, 'Nickname change blocked', safetyError, 0xef4444); await member.setNickname(cmd.args.slice(1).join(' ') || null); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'nick', executorId: message.author.id, targetId: member.id }, { title: 'Nickname updated', description: `Nickname updated for <@${member.id}>.`, color: 0x23a55a }); return reply(message, 'Nickname updated', `${member.user.tag || member.user.username} has a new nickname.`, 0x23a55a); }
-    if (cmd.name === 'role') { const action = ['remove', 'del'].includes(cmd.args[0]?.toLowerCase()) ? 'remove' : 'add'; const role = message.mentions.roles.first(); if (!member || !role) return reply(message, 'Role syntax', `Use **${config.prefix}role add/remove @user @role**.`, 0xef4444); const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null); const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, requireBotHierarchy: true }); if (safetyError) return reply(message, 'Role change blocked', safetyError, 0xef4444); if (role.position >= (message.member.roles.highest?.position ?? -1) && message.member.id !== message.guild.ownerId) return reply(message, 'Role change blocked', 'You cannot manage a role equal to or above your highest role.', 0xef4444); if (role.position >= (botMember?.roles.highest?.position ?? -1)) return reply(message, 'Role change blocked', 'Move the SK Moderator role above the selected role first.', 0xef4444); await member.roles[action](role); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: `role-${action}`, executorId: message.author.id, targetId: member.id, roleId: role.id }, { title: action === 'add' ? 'Role added' : 'Role removed', description: `${role.name} ${action === 'add' ? 'added to' : 'removed from'} <@${member.id}>.`, color: 0x23a55a }); return reply(message, action === 'add' ? 'Role added' : 'Role removed', `${role.name} ${action === 'add' ? 'added to' : 'removed from'} ${member.user.tag || member.user.username}.`, 0x23a55a); }
+    if (cmd.name === 'role') {
+      if (!member) return reply(message, 'Target required', 'Mention a valid member or provide a valid member ID.', 0xef4444);
+      const rawArgs = [...(cmd.args || [])];
+      let defaultAction = 'toggle';
+      const requestedAction = String(rawArgs[0] || '').toLowerCase();
+      if (['add', 'remove', 'del', 'toggle'].includes(requestedAction)) {
+        defaultAction = requestedAction === 'del' ? 'remove' : requestedAction;
+        rawArgs.shift();
+      }
+      const roleTokens = rawArgs.filter(token => String(token).replace(/[<@!>]/gu, '') !== member.id);
+      if (!roleTokens.length && message.mentions.roles.first()) roleTokens.push('<@&' + message.mentions.roles.first().id + '>');
+      let operations;
+      try { operations = parseRoleOperations(roleTokens, defaultAction); }
+      catch (error) { return reply(message, 'Role syntax', error.message + '\n\nUse **' + config.prefix + 'role @user +Role -Role RoleToToggle** or **' + config.prefix + 'give @user +Role**.', 0xef4444); }
+      let resolved;
+      try { resolved = resolveRoleOperations(message.guild.roles, operations); }
+      catch (error) { return reply(message, 'Role not found', error.message, 0xef4444); }
+      const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+      const actorIsOwner = message.author.id === message.guild.ownerId;
+      const actorIsAdmin = administrator(message, config);
+      for (const operation of resolved) {
+        const safetyError = roleHierarchyError({
+          guildId: message.guild.id, guildOwnerId: message.guild.ownerId,
+          target: member, actorMember: message.member, botMember, role: operation.role,
+          actorIsOwner, actorIsAdmin, protectedRoleIds: config.protectedRoleIds || [],
+        });
+        if (safetyError) return reply(message, 'Role change blocked', '**' + operation.role.name + '** - ' + safetyError, 0xef4444);
+      }
+      const results = await withRoleMutationLock(message.guild.id + ':' + member.id,
+        () => applyRoleOperations(member, resolved, 'SK Moderator role command by ' + message.author.id));
+      for (const result of results) {
+        if (result.status === 'unchanged') continue;
+        recordAudit(message.client, {
+          type: 'role-management', guildId: message.guild.id, action: result.action,
+          executorId: message.author.id, targetId: member.id, roleId: result.role.id,
+          roleName: result.role.name, status: result.status,
+        }, {
+          title: result.status === 'applied' ? 'Role ' + result.action : 'Role change failed',
+          description: (result.status === 'applied' ? 'Changed ' : 'Could not change ') + '**' + result.role.name +
+            '** for <@' + member.id + '> by <@' + message.author.id + '>.',
+          color: result.status === 'applied' ? 0x23a55a : 0xef4444,
+        });
+      }
+      const failures = results.filter(result => result.status === 'failed').length;
+      return reply(message, failures ? 'Role changes partially completed' : 'Role changes complete',
+        '**Target:** ' + (member.user.tag || member.user.username) + '\n' + summarizeRoleResults(results),
+        failures ? 0xf59e0b : 0x23a55a);
+    }
     if (cmd.name === 'move') { const voice = message.mentions.channels.find(channel => channel.isVoiceBased()); if (!member || !voice) return reply(message, 'Voice move syntax', `Use **${config.prefix}move @user #voice-channel**.`, 0xef4444); const safetyError = targetSafetyError({ actor: message.member, target: member, guildOwnerId: message.guild.ownerId, requireBotHierarchy: false }); if (safetyError) return reply(message, 'Voice move blocked', safetyError, 0xef4444); await member.voice.setChannel(voice); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'voice-move', executorId: message.author.id, targetId: member.id, channelId: voice.id }, { title: 'Member moved', description: `<@${member.id}> moved to <#${voice.id}>.`, color: 0x23a55a }); return reply(message, 'Member moved', `${member.user.tag || member.user.username} → ${voice.name}.`, 0x23a55a); }
     if (cmd.name === 'track') {
       const playerName = String(cmd.args[0] || '').trim();
@@ -434,9 +634,27 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         status: 'WATCHING / OFFLINE', createdAt: new Date().toISOString(),
       });
       await persist();
+      recordAudit(message.client, { type: 'tracker-start', guildId: message.guild.id, action: 'track', executorId: message.author.id, playerName, destination, count: forever ? null : count }, { title: 'Player tracking started', description: '**' + playerName + '** · ' + destination.toUpperCase() + ' notifications requested by <@' + message.author.id + '>.', color: 0x23a55a });
       return reply(message, 'Tracking Activated', 'Monitoring **' + playerName + '**.\n**Duration:** ' + (forever ? 'Unlimited' : count + ' join notification(s)') + '\n**Delivery:** ' + destination.toUpperCase() + (deliveryChannel ? ' → <#' + deliveryChannel.id + '>' : ''), 0x23a55a);
     }
     if (cmd.name === 'tracklist') return reply(message, 'Active Player Trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => '**' + item.playerName + '** · ' + (item.forever ? 'Unlimited' : item.remaining + ' notification(s) remaining') + ' · ' + String(item.destination || 'both').toUpperCase() + (item.channelId ? ' → <#' + item.channelId + '>' : '') + ' · ' + (item.status || 'WATCHING / OFFLINE')).join('\n') || 'No active trackers.'), 0x8b93ff);
+    if (cmd.name === 'untrack') {
+      const playerName = String(cmd.args[0] || '').trim();
+      const normalized = normalizePlayerName(playerName);
+      if (!normalized) return reply(message, 'Player name required', 'Use ' + config.prefix + 'untrack "PlayerName".', 0xef4444);
+      const matches = getState().trackers.filter(item => item.guildId === message.guild.id && normalizePlayerName(item.playerName) === normalized);
+      if (!matches.length) return reply(message, 'Tracker not found', 'No active tracker matches **' + playerName + '**.', 0x8b93ff);
+      const privileged = administrator(message, config) || moderator(message, config);
+      const removable = matches.filter(item => privileged || item.requesterId === message.author.id);
+      if (!removable.length) return reply(message, 'Tracker access restricted', 'You can remove only trackers you created. A Moderator or Administrator can remove any server tracker.', 0xef4444);
+      const removeIds = new Set(removable.map(item => item.id));
+      const before = getState().trackers.length;
+      getState().trackers = getState().trackers.filter(item => !removeIds.has(item.id));
+      const removed = before - getState().trackers.length;
+      await persist();
+      recordAudit(message.client, { type: 'tracker-remove', guildId: message.guild.id, action: 'untrack', executorId: message.author.id, playerName, count: removed }, { title: 'Player tracking removed', description: '**' + playerName + '** · ' + removed + ' tracker(s) removed by <@' + message.author.id + '>.', color: 0xf59e0b });
+      return reply(message, 'Tracking removed', 'Removed **' + removed + '** tracker(s) for **' + playerName + '**.', 0x23a55a);
+    }
     if (cmd.name === 'newgamedetect') { const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(cmd.args[0]).toLowerCase()); config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
     if (cmd.name === 'prefix') { const value = String(cmd.args[0] || '').trim(); if (!/^[^\s]{1,3}$/u.test(value)) return reply(message, 'Invalid prefix', 'Use one to three non-space characters, for example `!`, `?`, or `sk!`.', 0xef4444); config.prefix = value; await persist(); return reply(message, 'Prefix updated', `The server prefix is now **${value}**.`, 0x23a55a); }
     if (cmd.name === 'alias') {

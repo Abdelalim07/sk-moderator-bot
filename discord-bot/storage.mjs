@@ -11,8 +11,9 @@ const defaults = {
       prefix: "!",
       modRoles: [],
       adminRoles: [],
+      protectedRoleIds: [],
       duelAccess: { users: [], roles: [] },
-      logChannels: { all: "mod-logs", avatars: "avatar-logs", members: "member-logs", messages: "message-logs" },
+      logChannels: { all: "mod-logs", avatars: "avatar-logs", members: "member-logs", messages: "message-logs", moderation: "mod-logs", announcements: "mod-logs", duel: "mod-logs", tracking: "mod-logs" },
       aliases: { ban: ["حظر"], clear: ["مسح"], mute: ["اسكات"] },
       commands: {},
       dmPunishments: true,
@@ -40,6 +41,7 @@ function normalizeGuild(id, saved = {}) {
     name: saved.name || id,
     modRoles: Array.isArray(saved.modRoles) ? saved.modRoles : [],
     adminRoles: Array.isArray(saved.adminRoles) ? saved.adminRoles : [],
+    protectedRoleIds: Array.isArray(saved.protectedRoleIds) ? saved.protectedRoleIds : [],
     duelAccess: {
       users: Array.isArray(saved.duelAccess?.users) ? saved.duelAccess.users : [],
       roles: Array.isArray(saved.duelAccess?.roles) ? saved.duelAccess.roles : [],
