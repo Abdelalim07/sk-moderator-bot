@@ -1345,11 +1345,15 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(replyCount, 1);
     assert.equal(replyContent, 'Hello from SK AI.');
     assert.equal(requests.length, 1);
+    assert.equal(requests.length, 2);
     assert.equal(requests[0].messages[0].role, 'system');
     assert.match(requests[0].messages[0].content, /You are SK Moderator/u);
-    assert.equal(requests[0].temperature, 1.1);
-    assert.equal(requests[0].top_p, 0.95);
+    assert.equal(requests[0].temperature, 0);
+    assert.equal(requests[0].top_p, 1);
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
+    assert.equal(requests[1].temperature, 1.1);
+    assert.equal(requests[1].top_p, 0.95);
+    assert.equal(requests[1].tools, undefined);
     const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
     assert.equal(replyCount, 1);
