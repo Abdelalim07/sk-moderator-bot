@@ -76,7 +76,7 @@ async function postJson(fetchImpl, url, headers, body, timeoutMs) {
 }
 
 const CLOUDFLARE_SCHEMA_KEYS = new Set([
-  'type', 'description', 'properties', 'required', 'enum', 'items', 'additionalProperties'
+  'type', 'description', 'properties', 'required', 'enum', 'items', 'additionalProperties', 'minItems', 'maxItems'
 ]);
 
 function normalizeCloudflareSchema(schema) {

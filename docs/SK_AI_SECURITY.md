@@ -19,7 +19,7 @@ The application checks actual Discord membership and permissions. The model is n
 
 ## Confirmation protocol
 
-Every write action is prepared, not executed, by a model tool call.
+Supported writes requested by the verified guild owner execute immediately after the application checks `actorId === guild.ownerId` server-side. The model cannot claim owner status. Other administrators retain the existing confirmation flow:
 
 - A cryptographically random confirmation ID is generated.
 - Pending state is held in memory only.
@@ -30,9 +30,11 @@ Every write action is prepared, not executed, by a model tool call.
 - Permissions, bot permissions, target, and role hierarchy are checked again at execution time.
 - A process restart invalidates all pending actions.
 
+Role-targeted DM campaigns are restricted to one or more exact existing roles (OR logic), exclude bots, deduplicate members by Discord ID, cap the recipient count, use an idempotency reservation plus an audience cooldown, and send one DM per eligible member. Per-recipient mentions are allowlisted individually; `@everyone`, `@here`, and role mentions are never parsed. A campaign never queries arbitrary guild-wide recipients.
+
 ## Discord mention safety
 
-All assistant replies and AI-generated channel posts use allowedMentions: { parse: [] }. The assistant cannot trigger @everyone, @here, user, or role mentions through generated text.
+Assistant replies and AI-generated channel posts disable mention parsing. Campaign DMs also set `parse: []` and `roles: []`, and allow only the current recipient's user ID when an individual mention is explicitly requested. Text containing `@everyone`, `@here`, or another user's mention cannot notify them.
 
 ## Logging and privacy
 
@@ -40,10 +42,12 @@ All assistant replies and AI-generated channel posts use allowedMentions: { pars
 - Audit records contain guild ID, actor ID, action name, status, and bounded action identifiers.
 - Audit retention is 30 days.
 - Persistent memory is guild-scoped, limited to 100 facts of up to 1,000 characters each, and has no member-profile fields.
-- Memory writes/deletions require an administrator request and the same one-time confirmation workflow as other changes. Discord mentions/IDs, mass mentions, email addresses, and phone-like contact strings are rejected by the memory writer.
+- Memory writes/deletions require an administrator request. The verified owner executes immediately; other administrators use the same one-time confirmation workflow as other changes. Discord mentions/IDs, mass mentions, email addresses, and phone-like contact strings are rejected by the memory writer.
 - No persistent member profiles or per-member memory are stored.
 - API secrets are read only from environment variables and are never returned by the assistant.
 
 ## Limitations
 
-The confirmation control protects only the write tools explicitly registered in tools.mjs. Never add a new write tool without adding authorization checks, argument validation, confirmation, revalidation, tests, and audit coverage.
+Authorization and execution controls protect only write tools explicitly registered in `tools.mjs` and `actions.mjs`. Never add a write tool without server-side authorization, argument validation, the correct owner/confirmation workflow, revalidation, regression tests, and audit coverage.
+
+Activity filtering is explicit: the default `discord_presence` source treats online/idle Discord status only as a community-activity proxy, not proof of Starblast gameplay. `starblast_activity` requires a visible Discord activity named Starblast; `none` disables active-only campaigns. No Discord-to-game identity mapping is inferred from usernames.

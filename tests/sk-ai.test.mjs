@@ -61,7 +61,7 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     const inspect = new DatabaseSync(db.path);
     const tables = inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
     inspect.close();
-    assert.deepEqual(tables.sort(), ['ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_conversations', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
+    assert.deepEqual(tables.sort(), ['ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
   });
 });
 
@@ -275,6 +275,7 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
     'create_text_channel',
     'send_channel_message',
     'send_direct_message',
+    'send_role_dm_campaign',
     'manage_member_role',
     'list_server_structure',
     'delete_text_channel',

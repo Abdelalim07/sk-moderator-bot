@@ -22,12 +22,15 @@ export async function openAIDatabase(dataRoot) {
     'CREATE TABLE IF NOT EXISTS ai_access_settings (guild_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS ai_allowed_senders (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, added_by TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (guild_id, user_id));' +
     'CREATE TABLE IF NOT EXISTS ai_conversations (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, channel_id, user_id));' +
+    'CREATE TABLE IF NOT EXISTS ai_dm_campaigns (campaign_key TEXT PRIMARY KEY, scope_key TEXT NOT NULL, guild_id TEXT NOT NULL, actor_id TEXT NOT NULL, role_names_json TEXT NOT NULL, activity_source TEXT NOT NULL, status TEXT NOT NULL, sent_count INTEGER NOT NULL DEFAULT 0, skipped_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, completed_at TEXT);' +
+    'CREATE INDEX IF NOT EXISTS ai_dm_campaign_scope_created ON ai_dm_campaigns(guild_id, scope_key, created_at DESC);' +
     'CREATE INDEX IF NOT EXISTS ai_audit_guild_created ON ai_audit(guild_id, created_at DESC);' +
     'CREATE INDEX IF NOT EXISTS ai_conversations_updated ON ai_conversations(updated_at DESC);'
   );
   db.exec("DELETE FROM ai_audit WHERE created_at < datetime('now', '-30 days');");
   db.exec("DELETE FROM ai_conversations WHERE julianday(updated_at) < julianday('now', '-2 days');");
   db.exec("DELETE FROM ai_usage WHERE updated_at < datetime('now', '-45 days');");
+  db.exec("DELETE FROM ai_dm_campaigns WHERE julianday(created_at) < julianday('now', '-30 days');");
 
   const getSettings = db.prepare('SELECT instructions, updated_by, updated_at FROM ai_guild_settings WHERE guild_id = ?');
   const setSettings = db.prepare('INSERT INTO ai_guild_settings(guild_id, instructions, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id) DO UPDATE SET instructions = excluded.instructions, updated_by = excluded.updated_by, updated_at = excluded.updated_at');
@@ -48,6 +51,41 @@ export async function openAIDatabase(dataRoot) {
   const getConversation = db.prepare('SELECT messages_json, updated_at FROM ai_conversations WHERE guild_id = ? AND channel_id = ? AND user_id = ?');
   const setConversation = db.prepare('INSERT INTO ai_conversations(guild_id, channel_id, user_id, messages_json, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(guild_id, channel_id, user_id) DO UPDATE SET messages_json = excluded.messages_json, updated_at = excluded.updated_at');
   const deleteConversation = db.prepare('DELETE FROM ai_conversations WHERE guild_id = ? AND channel_id = ? AND user_id = ?');
+  const getDMCampaign = db.prepare('SELECT campaign_key, scope_key, status, sent_count, skipped_count, failed_count, created_at FROM ai_dm_campaigns WHERE campaign_key = ?');
+  const getRecentDMCampaign = db.prepare('SELECT campaign_key, status, sent_count, skipped_count, failed_count, created_at FROM ai_dm_campaigns WHERE guild_id = ? AND scope_key = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1');
+  const insertDMCampaign = db.prepare('INSERT INTO ai_dm_campaigns(campaign_key, scope_key, guild_id, actor_id, role_names_json, activity_source, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  const updateDMCampaign = db.prepare('UPDATE ai_dm_campaigns SET status = ?, sent_count = ?, skipped_count = ?, failed_count = ?, completed_at = ? WHERE campaign_key = ? AND status = \'in_progress\'');
+  function beginDMCampaignTransaction(input) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = getDMCampaign.get(input.campaignKey);
+      if (existing) {
+        db.exec('COMMIT');
+        return {
+          status: 'duplicate', sentCount: Number(existing.sent_count),
+          skippedCount: Number(existing.skipped_count), failedCount: Number(existing.failed_count)
+        };
+      }
+      const cutoff = new Date(Date.now() - Math.max(0, Number(input.cooldownMs) || 0)).toISOString();
+      const recent = getRecentDMCampaign.get(input.guildId, input.scopeKey, cutoff);
+      if (recent) {
+        db.exec('COMMIT');
+        return {
+          status: 'cooldown', sentCount: Number(recent.sent_count),
+          skippedCount: Number(recent.skipped_count), failedCount: Number(recent.failed_count)
+        };
+      }
+      insertDMCampaign.run(
+        input.campaignKey, input.scopeKey, input.guildId, input.actorId,
+        JSON.stringify(input.roleNames).slice(0, 1000), input.activitySource, 'in_progress', new Date().toISOString()
+      );
+      db.exec('COMMIT');
+      return { status: 'created', sentCount: 0, skippedCount: 0, failedCount: 0 };
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+  }
 
   return {
     path: dbPath,
@@ -90,6 +128,22 @@ export async function openAIDatabase(dataRoot) {
     },
     audit({ guildId, actorId, action, status, details = {} }) {
       addAudit.run(String(guildId), String(actorId), String(action).slice(0, 80), String(status).slice(0, 40), JSON.stringify(details).slice(0, 4000), new Date().toISOString());
+    },
+    beginDMCampaign(input) {
+      return beginDMCampaignTransaction({
+        campaignKey: String(input.campaignKey), scopeKey: String(input.scopeKey),
+        guildId: String(input.guildId), actorId: String(input.actorId),
+        roleNames: Array.isArray(input.roleNames) ? input.roleNames : [],
+        activitySource: String(input.activitySource || 'unknown'), cooldownMs: Number(input.cooldownMs) || 0
+      });
+    },
+    completeDMCampaign(input) {
+      const result = updateDMCampaign.run(
+        String(input.status), Number(input.sent) || 0, Number(input.skipped) || 0,
+        Number(input.failed) || 0, new Date().toISOString(), String(input.campaignKey)
+      );
+      if (!Number(result.changes || 0)) throw new Error('The campaign reservation is missing or was already finalized.');
+      return true;
     },
     getGuildAIAccess(guildId) {
       const id = String(guildId);
