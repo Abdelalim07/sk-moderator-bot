@@ -376,8 +376,16 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const publicChatEnabled = isConfiguredPublicChannel && db.getAIChannelAccess(message.guild.id, config.publicChatChannelId, true);
     const isAutoChatAllowed = isConfiguredPublicChannel && (publicChatEnabled || isGuildOwner);
     const mentioned = Boolean(message.mentions?.users?.has?.(client.user.id));
-    const prefix = String(getGuildConfig(message.guild.id)?.prefix || '');
-    if (prefix && String(message.content || '').trim().startsWith(prefix)) return false;
+    const guildConfig = getGuildConfig(message.guild.id) || {};
+    const prefix = String(guildConfig.prefix || '');
+    const messageContent = String(message.content || '').trim();
+    if (prefix && messageContent.startsWith(prefix)) return false;
+    const firstToken = messageContent.split(/\\s+/u, 1)[0].replace(/^"|"$/gu, '').toLocaleLowerCase('en-US');
+    const configuredAliases = guildConfig.aliases || {};
+    const isPrefixFreeAlias = Object.values(configuredAliases).some(values =>
+      Array.isArray(values) && values.some(alias => String(alias).toLocaleLowerCase('en-US') === firstToken)
+    );
+    if (isPrefixFreeAlias) return false;
     if (!mentioned && !isAutoChatAllowed) return false;
     if (!(await canAccess(message.guild, message.author.id, channelId))) return true;
     const discordMentions = await collectDiscordMentions(message, client.user.id);
