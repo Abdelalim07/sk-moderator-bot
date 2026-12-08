@@ -571,7 +571,8 @@ test('Fleet AI client uses the existing authenticated API and confirmation-bound
   const requests = [];
   const client = createFleetClient({
     env: {
-      SK_FLEET_SECRET: 'test-only-secret',
+      SK_FLEET_SECRET: 'fallback-test-secret',
+      SK_FLEET_BOT_SECRET: 'bot-test-secret',
       SK_FLEET_CONTROL_URL: 'https://sk-serverlist.pages.dev/api/bot/duel/control'
     },
     fetchImpl: async (url, options) => {
@@ -587,6 +588,7 @@ test('Fleet AI client uses the existing authenticated API and confirmation-bound
   assert.equal(actionUrl.pathname, '/api/bot/duel/control/room-1/actions');
   assert.equal(actionUrl.searchParams.get('guildId'), identity.guildId);
   assert.equal(actionUrl.searchParams.get('discordUserId'), identity.discordUserId);
+  assert.equal(requests[0].options.headers.Authorization, 'Bearer bot-test-secret');
   assert.equal(requests[0].options.headers['Idempotency-Key'], 'confirm-kick-1');
   assert.equal(requests[1].options.headers['Idempotency-Key'], 'confirm-stop-1');
   assert.equal(requests[1].options.method, 'DELETE');
