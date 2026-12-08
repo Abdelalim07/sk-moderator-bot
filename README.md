@@ -200,4 +200,4 @@ The authenticated `GET /api/state` response includes an aggregated `performance`
 - `process`: uptime, RSS/heap/external memory, and cumulative CPU time.
 - `counters`: aggregate command, acknowledgement, Fleet, storage, and tracker errors/timeouts.
 
-Metrics use a fixed allowlist of names and do not contain user IDs, message contents, tokens, authorization headers, or raw interaction payloads. Gateway ping, command execution time, acknowledgement time, and Fleet request time are separate measurements.
+Metrics use a fixed allowlist of names and do not contain user IDs, message contents, tokens, authorization headers, or raw interaction payloads. Gateway ping, command execution time, acknowledgement time, and Fleet request time are separate measurements. The dashboard displays the actual WebSocket ping and observed P95 command/Fleet/event-loop values; unavailable measurements display `—` and are never replaced with demo numbers. Legacy persisted `botLatencyMs` values are ignored.

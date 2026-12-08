@@ -23,7 +23,6 @@ function updateBotStatus(status) {
   shared.telemetry = {
     ...(shared.telemetry || {}),
     botStatus: state.bot.status,
-    botLatencyMs: bot?.client?.ws?.ping ?? 0,
   };
 }
 

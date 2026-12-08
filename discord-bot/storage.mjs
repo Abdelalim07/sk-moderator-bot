@@ -23,7 +23,7 @@ const defaults = {
   },
   trackers: [{ id: "preview-1", guildId: "demo", playerName: "Abdelalim", forever: true, remaining: null, requesterId: "preview", channelId: "game-links", status: "Watching / Offline" }],
   logs: [],
-  telemetry: { skRooms: 3, skLastSync: new Date().toISOString(), botLatencyMs: 42 },
+  telemetry: { skRooms: 3, skLastSync: new Date().toISOString() },
   rooms: [
     { id: "room-7F2A", mode: "Survival", region: "EU", count: 7, link: "https://sk-serverlist.pages.dev/room/room-7F2A" },
     { id: "room-A19C", mode: "Team Mode", region: "NA", count: 12, link: "https://sk-serverlist.pages.dev/room/room-A19C" },
@@ -57,6 +57,8 @@ function normalizeGuild(id, saved = {}) {
 
 function mergeState(saved) {
   const sourceGuilds = saved.guilds && typeof saved.guilds === "object" ? saved.guilds : defaults.guilds;
+  const telemetry = { ...structuredClone(defaults.telemetry), ...(saved.telemetry || {}) };
+  delete telemetry.botLatencyMs;
   return {
     ...structuredClone(defaults),
     ...saved,
@@ -64,7 +66,7 @@ function mergeState(saved) {
     trackers: Array.isArray(saved.trackers) ? saved.trackers : structuredClone(defaults.trackers),
     logs: Array.isArray(saved.logs) ? saved.logs : [],
     rooms: Array.isArray(saved.rooms) ? saved.rooms : structuredClone(defaults.rooms),
-    telemetry: { ...structuredClone(defaults.telemetry), ...(saved.telemetry || {}) },
+    telemetry,
   };
 }
 
