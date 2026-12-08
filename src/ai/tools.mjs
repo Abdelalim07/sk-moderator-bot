@@ -544,8 +544,8 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     const client = fleetClientFactory();
     const identity = { guildId: guild.id, discordUserId: actorId };
     const result = item.action === 'fleet_stop_room'
-      ? await client.stop(validated.args.roomId, identity)
-      : await client.control(validated.args.roomId, validated.args.fleetAction, Object.fromEntries(Object.entries(validated.args).filter(([key]) => ['id','uuid','name','reason','text','public','shipType','value'].includes(key))), identity);
+      ? await client.stop(validated.args.roomId, identity, item.id)
+      : await client.control(validated.args.roomId, validated.args.fleetAction, Object.fromEntries(Object.entries(validated.args).filter(([key]) => ['id','uuid','name','reason','text','public','shipType','value'].includes(key))), identity, item.id);
     return { message: item.action === 'fleet_stop_room' ? 'Fleet room stopped: ' + validated.args.roomName : 'Fleet action completed in ' + validated.args.roomName + '.', result };
   }
   if (item.action === 'remember_server_fact') {
