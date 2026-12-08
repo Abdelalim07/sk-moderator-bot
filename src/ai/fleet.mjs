@@ -32,9 +32,9 @@ function cleanPayload(value) {
 }
 
 export function createFleetClient({ env = process.env, fetchImpl = fetch } = {}) {
-  const secret = String(env.SK_FLEET_SECRET || env.SK_FLEET_BOT_SECRET || '').trim();
+  const secret = String(env.SK_FLEET_BOT_SECRET || env.SK_FLEET_SECRET || '').trim();
   const base = endpointFromEnv(env);
-  if (!secret) throw new Error('Fleet control is not configured. Set SK_FLEET_SECRET.');
+  if (!secret) throw new Error('Fleet control is not configured. Set SK_FLEET_BOT_SECRET.');
 
   async function request(method, path, body, identity, idempotencyKey = randomUUID()) {
     assertIdentity(identity.guildId, identity.discordUserId);
