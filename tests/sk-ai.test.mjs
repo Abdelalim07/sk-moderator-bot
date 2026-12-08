@@ -622,6 +622,17 @@ test('AI access management is administrator-only and exposes add/remove/list/on/
       assistant.manageAccess({ guild, actorId: targetId, action: 'off' }),
       /Only server administrators/u
     );
+    let unauthorizedReplies = 0;
+    const ignored = await assistant.handleMessage({
+      guild,
+      author: { id: targetId, bot: false },
+      channel: { id: 'channel-ai-access' },
+      mentions: { users: { has: id => id === 'bot-ai-access' } },
+      content: '<@bot-ai-access> do something',
+      reply: async () => { unauthorizedReplies += 1; }
+    });
+    assert.equal(ignored, true);
+    assert.equal(unauthorizedReplies, 0);
   } finally {
     assistant?.close();
     if (previous === undefined) delete process.env.SK_AI_ENABLED;
