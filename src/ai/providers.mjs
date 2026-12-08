@@ -167,7 +167,16 @@ function saveGroqRateLimits(db, rateLimits = {}) {
 }
 
 export function createProviderRouter({ config, db, fetchImpl = fetch }) {
-  async function groq(messages, tools) {
+  function normalizeSampling({ temperature = 1.1, topP = 0.95 } = {}) {
+    const safeTemperature = Number(temperature);
+    const safeTopP = Number(topP);
+    return {
+      temperature: Number.isFinite(safeTemperature) ? Math.min(2, Math.max(0, safeTemperature)) : 1.1,
+      top_p: Number.isFinite(safeTopP) ? Math.min(1, Math.max(0, safeTopP)) : 0.95
+    };
+  }
+
+  async function groq(messages, tools, sampling) {
     if (!config.groqKey) throw new Error('Groq API key is not configured.');
     const reservation = reserveGroqRequest(db, estimateTokens(messages, config.maxOutputTokens), config);
     if (!reservation.allowed) throw new Error(reservation.reason);
@@ -180,7 +189,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
         tools,
         tool_choice: tools?.length ? 'auto' : undefined,
         max_tokens: config.maxOutputTokens,
-        temperature: 0.2
+        ...sampling
       }, config.requestTimeoutMs);
       saveGroqRateLimits(db, result._rateLimits);
       return result;
@@ -190,7 +199,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
     }
   }
 
-  async function cloudflare(messages, tools) {
+  async function cloudflare(messages, tools, sampling) {
     if (!config.cloudflareAccountId || !config.cloudflareToken) throw new Error('Cloudflare Workers AI fallback is not configured.');
     const estimatedInputTokens = estimateInputTokens(messages);
     const reservation = reserveCloudflareRequest(db, estimatedInputTokens, config.maxOutputTokens, config);
@@ -204,7 +213,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
         tools: normalizeCloudflareTools(tools),
         tool_choice: tools?.length ? 'auto' : undefined,
         max_tokens: config.maxOutputTokens,
-        temperature: 0.2
+        ...sampling
       }, config.requestTimeoutMs);
     const usage = data.usage || {};
     const inputTokens = Number(usage.prompt_tokens ?? usage.input_tokens);
@@ -218,11 +227,12 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
   }
 
   return {
-    async complete(messages, tools) {
+    async complete(messages, tools, samplingOptions = {}) {
+      const sampling = normalizeSampling(samplingOptions);
       const failures = [];
       if (config.groqKey) {
         try {
-          const result = await groq(messages, tools);
+          const result = await groq(messages, tools, sampling);
           return { ...result, provider: 'groq' };
         } catch (error) {
           failures.push('Groq: ' + String(error.message || 'unavailable'));
@@ -230,7 +240,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
       }
       if (config.cloudflareAccountId && config.cloudflareToken) {
         try {
-          const result = await cloudflare(messages, tools);
+          const result = await cloudflare(messages, tools, sampling);
           return { ...result, provider: 'cloudflare' };
         } catch (error) {
           failures.push('Cloudflare: ' + String(error.message || 'unavailable'));
