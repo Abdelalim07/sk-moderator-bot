@@ -13,6 +13,7 @@ import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter } from '../src/ai/providers.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
+import { createAIAssistant } from '../src/ai/assistant.mjs';
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
@@ -589,4 +590,42 @@ test('Fleet AI client uses the existing authenticated API and confirmation-bound
   assert.equal(requests[0].options.headers['Idempotency-Key'], 'confirm-kick-1');
   assert.equal(requests[1].options.headers['Idempotency-Key'], 'confirm-stop-1');
   assert.equal(requests[1].options.method, 'DELETE');
+});
+
+test('AI access management is administrator-only and exposes add/remove/list/on/off operations', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-access-test-'));
+  const previous = process.env.SK_AI_ENABLED;
+  process.env.SK_AI_ENABLED = 'true';
+  let assistant;
+  try {
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-ai-access' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({}),
+      isAdmin: member => member?.id === '11111111111111111'
+    });
+    const guild = {
+      id: '99999999999999999',
+      ownerId: '88888888888888888',
+      members: {
+        fetch: async ({ user }) => ({ id: String(user) })
+      }
+    };
+    const adminId = '11111111111111111';
+    const targetId = '22222222222222222';
+    assert.match(await assistant.manageAccess({ guild, actorId: adminId, action: 'add', targetId }), /granted/u);
+    assert.match(await assistant.manageAccess({ guild, actorId: adminId, action: 'list' }), new RegExp(targetId));
+    assert.match(await assistant.manageAccess({ guild, actorId: adminId, action: 'off' }), /disabled/u);
+    assert.match(await assistant.manageAccess({ guild, actorId: adminId, action: 'on' }), /enabled/u);
+    assert.match(await assistant.manageAccess({ guild, actorId: adminId, action: 'remove', targetId }), /removed/u);
+    await assert.rejects(
+      assistant.manageAccess({ guild, actorId: targetId, action: 'off' }),
+      /Only server administrators/u
+    );
+  } finally {
+    assistant?.close();
+    if (previous === undefined) delete process.env.SK_AI_ENABLED;
+    else process.env.SK_AI_ENABLED = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
 });
