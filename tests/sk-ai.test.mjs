@@ -642,3 +642,80 @@ test('AI access management is administrator-only and exposes add/remove/list/on/
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('assistant conversation regression completes “create an AI channel in community” without requesting any IDs', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-dialogue-test-'));
+  const previousEnv = {
+    enabled: process.env.SK_AI_ENABLED,
+    groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY
+  };
+  process.env.SK_AI_ENABLED = 'true';
+  process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'mock-only-key';
+  const actor = { id: 'admin-dialogue', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-dialogue', permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels }, roles: { highest: { position: 20 } } };
+  const category = { id: '12345678901234567', name: 'Community', type: ChannelType.GuildCategory, guildId: 'guild-dialogue', parentId: null, position: 1 };
+  const sibling = { id: '12345678901234568', name: '💬・general', type: ChannelType.GuildText, guildId: 'guild-dialogue', parentId: category.id, isTextBased: () => true };
+  const channels = new Map([[category.id, category], [sibling.id, sibling]]);
+  let created;
+  const guild = {
+    id: 'guild-dialogue', ownerId: 'owner-dialogue', available: true,
+    members: { fetch: async ({ user }) => user === actor.id ? actor : null, fetchMe: async () => bot },
+    channels: {
+      cache: channels,
+      fetch: async id => channels.get(String(id)) || null,
+      create: async options => { created = options; return { id: 'new-channel', name: options.name }; }
+    },
+    roles: { cache: new Map() }
+  };
+  const completions = [
+    { choices: [{ message: { tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'list_server_structure', arguments: '{}' } }] } }] },
+    { choices: [{ message: { tool_calls: [{ id: 'call-2', type: 'function', function: { name: 'create_text_channel', arguments: JSON.stringify({ name: 'AI', category_name: 'community' }) } }] } }] },
+    { choices: [{ message: { content: 'جهزت قناة الذكاء الاصطناعي داخل Community.' } }] }
+  ];
+  const requests = [];
+  const fetchImpl = async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    return {
+      ok: true, status: 200, headers: { get: () => null },
+      json: async () => completions.shift()
+    };
+  };
+  let replyPayload;
+  let assistant;
+  try {
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-dialogue' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({}),
+      isAdmin: member => member?.id === actor.id,
+      fetchImpl
+    });
+    await assistant.handleMessage({
+      guild, author: { id: actor.id, bot: false }, channel: { id: 'channel-dialogue' },
+      mentions: { users: { has: id => id === 'bot-dialogue' } },
+      content: '<@bot-dialogue> create an AI channel in community',
+      reply: async payload => { replyPayload = payload; }
+    });
+    assert.equal(requests.length, 3);
+    const createTool = requests[1].tools.find(tool => tool.function.name === 'create_text_channel');
+    assert.ok(createTool.function.parameters.properties.category_name);
+    assert.equal(createTool.function.parameters.properties.parent_category_id, undefined);
+    assert.match(replyPayload.content, /🤖・ai/u);
+    assert.equal(replyPayload.components.length, 1);
+    assert.equal(created, undefined);
+    assert.equal(replyPayload.content.includes('ID'), false);
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previousEnv.enabled,
+      SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
+      GROQ_API_KEY: previousEnv.groqKey
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
