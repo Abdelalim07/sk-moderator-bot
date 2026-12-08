@@ -21,6 +21,7 @@ SQLite is stored at BOT_DATA_DIR/sk-ai.sqlite. The existing Railway service moun
 
 Tables:
 - ai_guild_settings: server-level instructions only.
+- ai_server_memory: up to 100 server-wide facts per guild, with no member-profile fields.
 - ai_usage: provider quota counters.
 - ai_audit: administrative action audit records, retained for 30 days.
 

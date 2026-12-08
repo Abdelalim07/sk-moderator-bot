@@ -17,7 +17,7 @@ A premium single-host Discord moderation bot and operations dashboard for Shadow
 - Configurable audit-log channels, warnings, avatar snapshots, and new-game alerts.
 - OAuth dashboard state scoped to servers the signed-in user can manage; STATUS_TOKEN is read-only.
 - Atomic local JSON persistence through `BOT_DATA_DIR`.
-- Optional SK AI Assistant in `src/ai/`, disabled by default, with Groq/Cloudflare inference, Tavily/Exa search, SQLite server instructions, and confirmation-gated Discord tools.
+- Optional SK AI Assistant in `src/ai/`, disabled by default, with Groq/Cloudflare inference, Tavily/Exa search, SQLite server instructions and guild-scoped memory, and confirmation-gated Discord tools.
 
 This project intentionally remains a **single-host deployment**. Redis, Upstash, and distributed failover are not used.
 

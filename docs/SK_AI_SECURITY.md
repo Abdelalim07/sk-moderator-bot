@@ -39,6 +39,8 @@ All assistant replies and AI-generated channel posts use allowedMentions: { pars
 - Do not log prompts, model completions, webpage bodies, API keys, or conversation histories.
 - Audit records contain guild ID, actor ID, action name, status, and bounded action identifiers.
 - Audit retention is 30 days.
+- Persistent memory is guild-scoped, limited to 100 facts of up to 1,000 characters each, and has no member-profile fields.
+- Memory writes/deletions require an administrator request and the same one-time confirmation workflow as other changes. Discord mentions/IDs, mass mentions, email addresses, and phone-like contact strings are rejected by the memory writer.
 - No persistent member profiles or per-member memory are stored.
 - API secrets are read only from environment variables and are never returned by the assistant.
 

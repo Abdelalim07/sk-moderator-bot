@@ -11,6 +11,7 @@ export async function openAIDatabase(dataRoot) {
     'CREATE TABLE IF NOT EXISTS ai_guild_settings (guild_id TEXT PRIMARY KEY, instructions TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS ai_usage (provider TEXT NOT NULL, metric TEXT NOT NULL, period TEXT NOT NULL, value REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY (provider, metric, period));' +
     'CREATE TABLE IF NOT EXISTS ai_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, actor_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, details_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
+    'CREATE TABLE IF NOT EXISTS ai_server_memory (guild_id TEXT NOT NULL, memory_key TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, memory_key));' +
     'CREATE INDEX IF NOT EXISTS ai_audit_guild_created ON ai_audit(guild_id, created_at DESC);'
   );
   db.exec("DELETE FROM ai_audit WHERE created_at < datetime('now', '-30 days');");
@@ -22,6 +23,11 @@ export async function openAIDatabase(dataRoot) {
   const incrementUsage = db.prepare('INSERT INTO ai_usage(provider, metric, period, value, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider, metric, period) DO UPDATE SET value = ai_usage.value + excluded.value, updated_at = excluded.updated_at');
   const setUsage = db.prepare('INSERT INTO ai_usage(provider, metric, period, value, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider, metric, period) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at');
   const addAudit = db.prepare('INSERT INTO ai_audit(guild_id, actor_id, action, status, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+  const getMemory = db.prepare('SELECT memory_key, content, updated_at FROM ai_server_memory WHERE guild_id = ? AND memory_key = ?');
+  const listMemory = db.prepare('SELECT memory_key, content, updated_at FROM ai_server_memory WHERE guild_id = ? ORDER BY updated_at DESC LIMIT 100');
+  const countMemory = db.prepare('SELECT COUNT(*) AS count FROM ai_server_memory WHERE guild_id = ?');
+  const upsertMemory = db.prepare('INSERT INTO ai_server_memory(guild_id, memory_key, content, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id, memory_key) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at');
+  const deleteMemory = db.prepare('DELETE FROM ai_server_memory WHERE guild_id = ? AND memory_key = ?');
 
   return {
     path: dbPath,
@@ -40,6 +46,27 @@ export async function openAIDatabase(dataRoot) {
     },
     setUsage(provider, metric, period, value) {
       setUsage.run(String(provider), String(metric), String(period), Number(value), new Date().toISOString());
+    },
+    hasGuildMemory(guildId, key) {
+      return Boolean(getMemory.get(String(guildId), String(key).trim().toLowerCase()));
+    },
+    listGuildMemory(guildId, query = '') {
+      const rows = listMemory.all(String(guildId));
+      const needle = String(query || '').trim().toLowerCase();
+      return (needle ? rows.filter(row => (row.memory_key + ' ' + row.content).toLowerCase().includes(needle)) : rows).slice(0, 5).map(row => ({ key: row.memory_key, content: row.content, updatedAt: row.updated_at }));
+    },
+    saveGuildMemory(guildId, key, content) {
+      const normalizedKey = String(key).trim().toLowerCase();
+      const value = String(content).trim();
+      if (!/^[a-z0-9][a-z0-9_-]{1,63}$/u.test(normalizedKey)) throw new Error('Memory key must be 2–64 lowercase letters, numbers, underscores, or hyphens.');
+      if (value.length < 5 || value.length > 1000) throw new Error('Server memory content must contain 5–1000 characters.');
+      const existing = getMemory.get(String(guildId), normalizedKey);
+      if (!existing && Number(countMemory.get(String(guildId))?.count || 0) >= 100) throw new Error('This server has reached its 100-item memory limit.');
+      upsertMemory.run(String(guildId), normalizedKey, value, new Date().toISOString());
+      return { key: normalizedKey, content: value };
+    },
+    deleteGuildMemory(guildId, key) {
+      return Number(deleteMemory.run(String(guildId), String(key).trim().toLowerCase()).changes || 0) > 0;
     },
     audit({ guildId, actorId, action, status, details = {} }) {
       addAudit.run(String(guildId), String(actorId), String(action).slice(0, 80), String(status).slice(0, 40), JSON.stringify(details).slice(0, 4000), new Date().toISOString());

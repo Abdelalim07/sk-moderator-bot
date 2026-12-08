@@ -12,7 +12,7 @@ SK_AI_ENABLED=false. The AI module is not activated until the owner explicitly c
 
 ## Existing persistent storage
 
-The existing Railway service uses BOT_DATA_DIR=/app/data and the already-mounted persistent volume at /app/data. SQLite is written to /app/data/sk-ai.sqlite. The existing state.json is not modified.
+The existing Railway service uses BOT_DATA_DIR=/app/data and the already-mounted persistent volume at /app/data. SQLite is written to /app/data/sk-ai.sqlite. It stores server instructions, up to 100 shared server facts per guild, quota counters, and audit records. It does not store per-member profiles or persistent conversation histories. The existing state.json is not modified.
 
 ## Manual provider setup
 

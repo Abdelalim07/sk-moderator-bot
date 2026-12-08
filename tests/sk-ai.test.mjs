@@ -57,7 +57,7 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     const inspect = new DatabaseSync(db.path);
     const tables = inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
     inspect.close();
-    assert.deepEqual(tables.sort(), ['ai_audit', 'ai_guild_settings', 'ai_usage', 'sqlite_sequence'].sort());
+    assert.deepEqual(tables.sort(), ['ai_audit', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
   });
 });
 
@@ -195,12 +195,27 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
   });
 });
 
+test('SQLite server memory is guild-scoped, persistent, and has no member-profile table', async () => {
+  await withDatabase(async db => {
+    db.saveGuildMemory('guild-memory-a', 'tournament_rules', 'Tournament matches are best of three rounds.');
+    db.saveGuildMemory('guild-memory-b', 'tournament_rules', 'This other guild has different rules.');
+    assert.equal(db.listGuildMemory('guild-memory-a', 'best of three')[0].key, 'tournament_rules');
+    assert.equal(db.listGuildMemory('guild-memory-b')[0].content, 'This other guild has different rules.');
+    assert.equal(db.hasGuildMemory('guild-memory-a', 'tournament_rules'), true);
+    assert.equal(db.deleteGuildMemory('guild-memory-a', 'tournament_rules'), true);
+    assert.equal(db.hasGuildMemory('guild-memory-a', 'tournament_rules'), false);
+  });
+});
+
 test('AI tool allowlist exposes only read tools and explicit confirmation-gated write tools', async () => {
   const names = AI_TOOL_ALLOWLIST.map(tool => tool.function.name);
   assert.deepEqual(names, [
     'get_server_overview',
     'search_web',
     'read_webpage',
+    'recall_server_memory',
+    'remember_server_fact',
+    'forget_server_fact',
     'create_text_channel',
     'send_channel_message',
     'manage_member_role'
@@ -311,7 +326,9 @@ test('confirmed channel posts always disable mention parsing', async () => {
     name: 'announcements',
     guildId: 'guild-6',
     isTextBased: () => true,
-    permissionsFor: () => ({ has: permission => permission === PermissionFlagsBits.ViewChannel || permission === PermissionFlagsBits.SendMessages }),
+    permissionsFor: member => ({ has: permission => member.id === actor.id
+      ? permission === PermissionFlagsBits.ViewChannel || permission === PermissionFlagsBits.ManageMessages
+      : permission === PermissionFlagsBits.ViewChannel || permission === PermissionFlagsBits.SendMessages }),
     send: async payload => { sentPayload = payload; return { id: 'message-1' }; }
   };
   const guild = {
@@ -345,4 +362,67 @@ test('confirmed channel posts always disable mention parsing', async () => {
   assert.equal(result.ok, true);
   assert.deepEqual(sentPayload.allowedMentions, { parse: [] });
   assert.equal(sentPayload.content, '@everyone tournament starts soon');
+});
+
+
+test('server memory writes and deletions are administrator-only and confirmation-gated', async () => {
+  await withDatabase(async db => {
+    const actor = { id: 'admin-memory', displayName: 'SK Admin' };
+    const bot = { id: 'bot-memory' };
+    const guild = {
+      id: 'guild-memory',
+      ownerId: 'owner-memory',
+      members: {
+        fetch: async options => options.user === actor.id ? actor : null,
+        fetchMe: async () => bot
+      }
+    };
+    const getGuildConfig = () => ({});
+    const isAdmin = member => member?.id === actor.id;
+    const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+    const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db });
+
+    const pendingSave = await executor('remember_server_fact', JSON.stringify({
+      key: 'tournament_rules',
+      content: 'SK tournaments use best of three rounds.'
+    }), context);
+    assert.equal(pendingSave.status, 'awaiting_confirmation');
+    assert.equal(db.hasGuildMemory(guild.id, 'tournament_rules'), false);
+
+    const saved = await confirmPendingAction({
+      id: pendingSave.pendingAction.id,
+      guildId: guild.id,
+      requesterId: actor.id,
+      authorize: async () => ({ ok: true }),
+      execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db })
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(db.hasGuildMemory(guild.id, 'tournament_rules'), true);
+
+    const recalled = await executor('recall_server_memory', JSON.stringify({ query: 'best of three' }), context);
+    assert.equal(recalled.trust, 'SERVER_MEMORY_REFERENCE_ONLY');
+    assert.equal(recalled.items[0].key, 'tournament_rules');
+
+    const pendingDelete = await executor('forget_server_fact', JSON.stringify({ key: 'tournament_rules' }), context);
+    const deleted = await confirmPendingAction({
+      id: pendingDelete.pendingAction.id,
+      guildId: guild.id,
+      requesterId: actor.id,
+      authorize: async () => ({ ok: true }),
+      execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db })
+    });
+    assert.equal(deleted.ok, true);
+    assert.equal(db.hasGuildMemory(guild.id, 'tournament_rules'), false);
+
+    await assert.rejects(() => executor('remember_server_fact', JSON.stringify({
+      key: 'contact_details',
+      content: 'Contact admin@example.com for access.'
+    }), context), /neutral server-wide memory key|contact details/u);
+
+    const unprivileged = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin: () => false, db });
+    await assert.rejects(() => unprivileged('remember_server_fact', JSON.stringify({
+      key: 'server_fact',
+      content: 'This must not be saved by a member.'
+    }), context), /Administrator access/u);
+  });
 });

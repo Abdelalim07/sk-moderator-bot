@@ -20,8 +20,11 @@ Read-only:
 - get_server_overview
 - search_web
 - read_webpage
+- recall_server_memory
 
-Write actions, all confirmation-gated:
+Write actions, all administrator-only and confirmation-gated:
+- remember_server_fact
+- forget_server_fact
 - create_text_channel
 - send_channel_message
 - manage_member_role
