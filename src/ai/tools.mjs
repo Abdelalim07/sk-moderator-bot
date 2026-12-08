@@ -318,6 +318,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   if (action === 'fleet_room_action' || action === 'fleet_stop_room') {
     const roomId = String(args.room_id || args.roomId || '').trim();
     if (!/^[a-zA-Z0-9-]{1,100}$/u.test(roomId)) throw new Error('Invalid Fleet room reference.');
+    // The Fleet bot gateway has a privileged service identity; enforce the invoking user's Discord/Fleet ownership here.
     const identity = { guildId: guild.id, discordUserId: actorId };
     const fleet = await getFleetClient();
     const roomResponse = await fleet.getRoom(roomId, identity);
