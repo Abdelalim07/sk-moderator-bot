@@ -21,11 +21,12 @@ const aliases = {
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'give', 'رتبة'],
   move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'], untrack: ['untrack', 'stoptrack', 'removetrack'], logs: ['logs', 'auditlogs'], logchannel: ['logchannel'],
   newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
-  announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel']
+  announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel'], ping: ['ping', 'بنغ']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
 const slashCommands = [
   new SlashCommandBuilder().setName('help').setDescription('Browse commands or inspect one command').addStringOption(option => option.setName('command').setDescription('Command to inspect')),
+  new SlashCommandBuilder().setName('ping').setDescription('Show live Discord gateway ping and bot response time'),
   new SlashCommandBuilder().setName('ban').setDescription('Ban a member').addUserOption(option => option.setName('user').setDescription('Member to ban').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('unban').setDescription('Unban a user ID').addStringOption(option => option.setName('user_id').setDescription('User ID').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('kick').setDescription('Kick a member').addUserOption(option => option.setName('user').setDescription('Member to kick').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
@@ -74,7 +75,7 @@ const helpCategories = {
     fields: [
       { name: 'Moderation', value: 'ban\nunban\nkick\nmute\nunmute\nwarn\nwarnings\nremovewarn' },
       { name: 'Members & channels', value: 'clear\nlock\nunlock\nslowmode\nnick\nrole\ngive\nmove' },
-      { name: 'SK tools', value: 'track\ntracklist\nuntrack\nduel' },
+      { name: 'SK tools', value: 'track\ntracklist\nuntrack\nduel\nping' },
       { name: 'Administration', value: 'announce\nlogs\nlogchannel\nprefix\nalias\nnewgamedetect' },
     ],
   },
@@ -118,6 +119,11 @@ const helpCategories = {
       { name: 'Access', value: 'Configured Moderators or members with Manage Server. Protected roles and log destinations are managed in the authenticated dashboard.' },
     ],
   },
+  diagnostics: {
+    title: 'Diagnostics',
+    description: 'ping',
+    fields: [{ name: 'Usage', value: '!ping or /ping' }, { name: 'Metrics', value: 'Live Discord Gateway heartbeat and bot-side command handling time. Unavailable measurements are shown as —, never fabricated.' }],
+  },
   fleet: {
     title: 'SK Fleet Duel',
     description: 'duel info\nduel host\nduel access grant\nduel access revoke\nduel access list',
@@ -129,6 +135,7 @@ const helpCategories = {
 };
 const commandHelp = {
   help: { summary: 'Open the command directory or inspect one command.', usage: 'help [command]', access: 'Everyone', example: '!help role' },
+  ping: { summary: 'Show the live Discord WebSocket heartbeat ping and this command handler response time.', usage: 'ping', access: 'Everyone', example: '!ping' },
   ban: { summary: 'Ban a server member.', usage: 'ban @user [reason]', access: 'Moderator; hierarchy enforced', example: '!ban @user repeated spam' },
   unban: { summary: 'Remove a ban using the Discord user ID.', usage: 'unban <user-id> [reason]', access: 'Moderator', example: '!unban 123456789012345678 appeal accepted' },
   kick: { summary: 'Remove a member from the server.', usage: 'kick @user [reason]', access: 'Moderator; hierarchy enforced', example: '!kick @user disruption' },
@@ -384,6 +391,18 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', 0xef4444);
     if (config.commands?.[cmd.name]?.autoDelete && typeof message.delete === 'function') await message.delete().catch(() => {});
     if (cmd.name === 'help') return helpReply(message, config, cmd.args || []);
+    if (cmd.name === 'ping') {
+      const gatewayPing = Number.isFinite(message.client.ws?.ping) && message.client.ws.ping >= 0
+        ? Math.round(message.client.ws.ping) : null;
+      const responseMs = Number.isFinite(message.commandStartedAt)
+        ? Number((performance.now() - message.commandStartedAt).toFixed(2)) : null;
+      const gatewayLabel = gatewayPing === null ? '— (not available yet)' : gatewayPing + ' ms';
+      const responseLabel = responseMs === null ? '—' : responseMs + ' ms';
+      return message.reply({ embeds: [embed('SK MODERATOR / PING',
+        '**Discord Gateway**\n' + gatewayLabel + '\n\n**Bot Response**\n' + responseLabel +
+        '\n\n' + (gatewayPing === null ? 'Gateway heartbeat measurement is not available yet.' : 'Live heartbeat measurement from Discord.js.') +
+        '\nBot response measures local command handling up to this reply; it is not a round-trip network benchmark.', 0x941b2b)] });
+    }
     if (cmd.name === 'duel') {
       const args = cmd.args || [];
       const owner = message.author.id === message.guild.ownerId;
@@ -482,7 +501,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
 
     if (['announce', 'logs', 'logchannel'].includes(cmd.name)) {
       if (!administrator(message, config)) return reply(message, 'Access Restricted', 'This command is limited to the server owner, native Administrators, and configured Administrator Roles.', 0xef4444);
-    } else if (!moderator(message, config) && !(cmd.name === 'role' && administrator(message, config)) && !['track', 'tracklist', 'untrack', 'duel'].includes(cmd.name)) {
+    } else if (!moderator(message, config) && !(cmd.name === 'role' && administrator(message, config)) && !['track', 'tracklist', 'untrack', 'duel', 'ping'].includes(cmd.name)) {
       return reply(message, 'Moderator Access Required', 'You need a configured Moderator role or Manage Server permission to use this command.', 0xef4444);
     }
     if (cmd.name === 'logs') {
@@ -713,6 +732,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   };
   runCommand = async (message, source) => {
     const startedAt = performance.now();
+    message.commandStartedAt = startedAt;
     try {
       return await executeCommand(message);
     } catch (error) {

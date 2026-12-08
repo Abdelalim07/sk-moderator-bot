@@ -1,6 +1,6 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 
-const COMMAND_NAMES = ['help', 'ban', 'unban', 'kick', 'mute', 'unmute', 'warn', 'warnings', 'removewarn', 'clear', 'lock', 'unlock', 'slowmode', 'nick', 'role', 'move', 'track', 'tracklist', 'untrack', 'logs', 'logchannel', 'newgamedetect', 'prefix', 'alias', 'announce', 'duel'];
+const COMMAND_NAMES = ['ping', 'help', 'ban', 'unban', 'kick', 'mute', 'unmute', 'warn', 'warnings', 'removewarn', 'clear', 'lock', 'unlock', 'slowmode', 'nick', 'role', 'move', 'track', 'tracklist', 'untrack', 'logs', 'logchannel', 'newgamedetect', 'prefix', 'alias', 'announce', 'duel'];
 const TIMING_NAMES = new Set([
   ...COMMAND_NAMES.map(name => 'command.' + name),
   'command.prefix',
