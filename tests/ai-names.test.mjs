@@ -13,6 +13,7 @@ test('named entity resolution handles exact and approximate matches without expo
   assert.equal(result.status, 'matched');
   assert.equal(result.item, channel);
   assert.equal(result.name, channel.name);
+  assert.equal(resolveNamedEntity([channel], 'commnity').item, channel);
 });
 
 test('ambiguous matches return one bounded choice set instead of guessing', () => {
