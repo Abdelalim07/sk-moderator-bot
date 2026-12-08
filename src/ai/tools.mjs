@@ -20,13 +20,13 @@ async function resolveMemberByName(guild, requested) {
   const query = String(requested || '').trim();
   if (!query) throw new Error('Provide the member name.');
   const members = collectionValues(guild.members.cache);
-  const found = resolveNamedEntity(members, query, { getName: member => member.displayName || member.user?.username || member.user?.tag });
+  const found = resolveNamedEntity(members, query, { getName: member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || member.id) + ')' });
   if (found.status === 'matched') return found.item;
   if (found.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + found.options.join(' / '));
   if (typeof guild.members.search === 'function') {
     const fetched = await guild.members.search({ query, limit: 10 }).catch(() => null);
     const remote = collectionValues(fetched);
-    const match = resolveNamedEntity(remote, query, { getName: member => member.displayName || member.user?.username || member.user?.tag });
+    const match = resolveNamedEntity(remote, query, { getName: member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || member.id) + ')' });
     if (match.status === 'matched') return match.item;
     if (match.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + match.options.join(' / '));
   }
@@ -255,7 +255,10 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const categoryName = args.category_name || args.parent_category_name;
     const parent = categoryId
       ? await guild.channels.fetch(String(categoryId), { force: true })
-      : categoryName ? resolveNamed(categories, categoryName, 'category') : null;
+      : categoryName ? resolveNamed(categories, categoryName, 'category', item => {
+          const count = collectionValues(guild.channels.cache).filter(channel => channel.parentId === item.id).length;
+          return item.name + ' (position ' + item.position + ', ' + count + ' channels)';
+        }) : null;
     if (parent && parent.type !== ChannelType.GuildCategory) throw new Error('The selected parent must be a category in this server.');
     if (parent && parent.guildId !== guild.id) throw new Error('The selected category does not belong to this server.');
     const siblings = collectionValues(guild.channels.cache)
@@ -268,7 +271,10 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
 
   if (action === 'delete_text_channel') {
     if (!hasPermission(actor, PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) throw new Error('Manage Channels is required for both you and SK Moderator.');
-    const channel = resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel');
+    const channel = resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel', item => {
+      const parentName = item.parent?.name || guild.channels.cache.get?.(item.parentId)?.name;
+      return parentName ? item.name + ' — ' + parentName : item.name;
+    });
     if (channel.guildId !== guild.id || !channel.delete) throw new Error('Choose a deletable channel in this server.');
     if (channel.id === guild.systemChannelId || channel.id === guild.rulesChannelId) throw new Error('System and rules channels must be changed manually first.');
     return { args: { channelId: channel.id, channelName: channel.name }, actor, botMember, config };
@@ -284,7 +290,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
 
   if (action === 'delete_role') {
     if (!hasPermission(actor, PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
-    const role = resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role');
+    const role = resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role', item => item.name + ' (position ' + item.position + ')');
     if (!role || role.id === guild.id || role.managed) throw new Error('The selected role cannot be deleted.');
     if (Number(role.position) >= Number(botMember.roles.highest.position)) throw new Error('Move SK Moderator above this role first.');
     if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && actor.id !== guild.ownerId) throw new Error('Only the server owner may delete an Administrator role.');
@@ -340,7 +346,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
         const availablePlayers = (Array.isArray(room.players) ? room.players : []).map(player => String(player.name || '')).filter(Boolean).slice(0, 12);
         throw new Error('Choose a player by name. Current roster: ' + (availablePlayers.join(' / ') || 'no players are currently in this room') + '.');
       }
-      const player = resolveNamed(room.players || [], requestedPlayer, 'player');
+      const player = resolveNamed(room.players || [], requestedPlayer, 'player', item => item.name + ' (score ' + (Number(item.score) || 0) + ', ship ' + (Number(item.type) || 0) + ')');
       payload.id = Number(player.id);
       payload.uuid = String(player.uuid || '');
       payload.name = String(player.name || '');
