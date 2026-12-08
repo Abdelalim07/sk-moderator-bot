@@ -12,6 +12,7 @@ import { createPendingAction, confirmPendingAction, cancelPendingAction } from '
 import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter } from '../src/ai/providers.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
+import { createFleetClient } from '../src/ai/fleet.mjs';
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
@@ -563,4 +564,25 @@ test('AI Fleet Duel hosting is administrator-only and confirmation-gated', async
   assert.equal(hosted.preset, 'EU-1');
   assert.equal(hosted.channelName, 'SK Scrim');
   assert.equal(hosted.requestId, proposal.pendingAction.id);
+});
+
+test('Fleet AI client uses the existing authenticated API and confirmation-bound idempotency keys', async () => {
+  const requests = [];
+  const client = createFleetClient({
+    env: {
+      SK_FLEET_SECRET: 'test-only-secret',
+      SK_FLEET_CONTROL_URL: 'https://sk-serverlist.pages.dev/api/bot/duel/control'
+    },
+    fetchImpl: async (url, options) => {
+      requests.push({ url: String(url), options });
+      return { ok: true, json: async () => ({ ok: true, room: { id: 'room-1' } }) };
+    }
+  });
+  const identity = { guildId: '12345678901234567', discordUserId: '12345678901234568' };
+  await client.control('room-1', 'kick', { id: 7, uuid: 'session', name: 'Ace' }, identity, 'confirm-kick-1');
+  await client.stop('room-1', identity, 'confirm-stop-1');
+  assert.match(requests[0].url, /^https:\/\/sk-serverlist\.pages\.dev\/api\/bot\/duel\/control\/room-1\/actions/u);
+  assert.equal(requests[0].options.headers['Idempotency-Key'], 'confirm-kick-1');
+  assert.equal(requests[1].options.headers['Idempotency-Key'], 'confirm-stop-1');
+  assert.equal(requests[1].options.method, 'DELETE');
 });
