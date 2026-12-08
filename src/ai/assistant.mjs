@@ -81,14 +81,18 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       db.setGuildAIEnabled(guild.id, normalizedAction === 'on', actorId);
       message = normalizedAction === 'on' ? 'SK AI is enabled for this server.' : 'SK AI is disabled for this server.';
     } else if (normalizedAction === 'add' || normalizedAction === 'remove') {
-      if (!/^\d{17,22}$/u.test(String(targetId || ''))) throw new Error('Mention a current server member.');
-      const member = await guild.members.fetch({ user: String(targetId), force: true });
-      if (!member) throw new Error('That user is not a current member of this server.');
+      if (!/^\d{17,22}$/u.test(String(targetId || ''))) throw new Error('Mention a server member.');
+      let selectedId = String(targetId);
+      if (normalizedAction === 'add') {
+        const member = await guild.members.fetch({ user: selectedId, force: true });
+        if (!member) throw new Error('That user is not a current member of this server.');
+        selectedId = member.id;
+      }
       const changed = normalizedAction === 'add'
-        ? db.addAISender(guild.id, member.id, actorId)
-        : db.removeAISender(guild.id, member.id);
+        ? db.addAISender(guild.id, selectedId, actorId)
+        : db.removeAISender(guild.id, selectedId);
       message = changed
-        ? (normalizedAction === 'add' ? 'AI access granted to ' : 'AI access removed from ') + '<@' + member.id + '>.'
+        ? (normalizedAction === 'add' ? 'AI access granted to ' : 'AI access removed from ') + '<@' + selectedId + '>.'
         : (normalizedAction === 'add' ? 'That member already has AI access.' : 'That member was not on the AI allowlist.');
     } else if (normalizedAction === 'list') {
       const access = db.getGuildAIAccess(guild.id);
