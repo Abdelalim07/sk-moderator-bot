@@ -581,7 +581,11 @@ test('Fleet AI client uses the existing authenticated API and confirmation-bound
   const identity = { guildId: '12345678901234567', discordUserId: '12345678901234568' };
   await client.control('room-1', 'kick', { id: 7, uuid: 'session', name: 'Ace' }, identity, 'confirm-kick-1');
   await client.stop('room-1', identity, 'confirm-stop-1');
-  assert.match(requests[0].url, /^https:\/\/sk-serverlist\.pages\.dev\/api\/bot\/duel\/control\/room-1\/actions/u);
+  const actionUrl = new URL(requests[0].url);
+  assert.equal(actionUrl.origin, 'https://sk-serverlist.pages.dev');
+  assert.equal(actionUrl.pathname, '/api/bot/duel/control/room-1/actions');
+  assert.equal(actionUrl.searchParams.get('guildId'), identity.guildId);
+  assert.equal(actionUrl.searchParams.get('discordUserId'), identity.discordUserId);
   assert.equal(requests[0].options.headers['Idempotency-Key'], 'confirm-kick-1');
   assert.equal(requests[1].options.headers['Idempotency-Key'], 'confirm-stop-1');
   assert.equal(requests[1].options.method, 'DELETE');
