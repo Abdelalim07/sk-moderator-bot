@@ -94,13 +94,13 @@ export async function openAIDatabase(dataRoot) {
     },
     addAISender(guildId, userId, actorId) {
       const id = String(userId);
-      if (!/^\\d{17,22}$/u.test(id)) throw new Error('Select a valid Discord user.');
+      if (!/^\d{17,22}$/u.test(id)) throw new Error('Select a valid Discord user.');
       const result = addAllowedSender.run(String(guildId), id, String(actorId), new Date().toISOString());
       return Number(result.changes || 0) > 0;
     },
     removeAISender(guildId, userId) {
       const id = String(userId);
-      if (!/^\\d{17,22}$/u.test(id)) throw new Error('Select a valid Discord user.');
+      if (!/^\d{17,22}$/u.test(id)) throw new Error('Select a valid Discord user.');
       return Number(removeAllowedSender.run(String(guildId), id).changes || 0) > 0;
     },
     close() {
