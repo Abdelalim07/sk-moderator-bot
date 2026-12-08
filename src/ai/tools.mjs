@@ -356,6 +356,10 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     if (['kick','ban'].includes(fleetAction) && !payload.name) throw new Error('Choose a current player from the room roster.');
     if (fleetAction === 'private_message' && (!payload.text || /[\r\n]/u.test(payload.text))) throw new Error('Fleet private messages must be one line.');
     if (fleetAction === 'broadcast' && (!payload.text || /[\r\n]/u.test(payload.text))) throw new Error('Fleet broadcasts must be one line.');
+    if (fleetAction === 'set_public' && typeof payload.public !== 'boolean') throw new Error('Choose whether the Fleet room should be public or private.');
+    if (fleetAction === 'set_tick_throttle' && (!Number.isInteger(payload.value) || payload.value < 1 || payload.value > 30)) throw new Error('Fleet tick throttle must be an integer from 1 to 30.');
+    if (fleetAction === 'set_rate_limit' && (!Number.isInteger(payload.value) || payload.value < 0 || payload.value > 60)) throw new Error('Fleet rate limit must be an integer from 0 to 60.');
+    if (fleetAction === 'require_ship' && (!Number.isInteger(payload.shipType) || payload.shipType < 101 || payload.shipType > 704)) throw new Error('Choose a valid ship type.');
     return { args: payload, actor, botMember, config };
   }
 
