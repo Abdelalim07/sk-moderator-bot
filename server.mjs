@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { loadState, refreshState, getState, guildConfig, persist } from "./discord-bot/storage.mjs";
 import { createDiscordBot } from "./discord-bot/bot-core.mjs";
+import { performanceSnapshot, stopPerformanceMonitoring } from "./discord-bot/performance.mjs";
 import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } from "./discord-bot/dashboard-auth.mjs";
 
 const port = Number(process.env.PORT || 3000);
@@ -222,6 +223,7 @@ const server = createServer(async (request, response) => {
         return send(response, 200, {
           ...visibleState(identity),
           bot: state.bot,
+          performance: performanceSnapshot({ gatewayPingMs: bot?.client?.ws?.ping }),
           oauthEnabled,
         });
       }
@@ -271,9 +273,15 @@ const server = createServer(async (request, response) => {
 
 server.listen(port, "0.0.0.0", () => console.log(`SK Moderator dashboard on :${port}`));
 
+let shuttingDown = false;
 async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const closed = new Promise(resolve => server.close(resolve));
+  server.closeIdleConnections?.();
   await stopDiscordClient("shutdown");
-  server.close(() => process.exit(0));
+  await closed;
+  stopPerformanceMonitoring();
 }
 process.once("SIGTERM", () => { void shutdown(); });
 process.once("SIGINT", () => { void shutdown(); });

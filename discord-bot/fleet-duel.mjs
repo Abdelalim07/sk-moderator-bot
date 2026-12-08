@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { recordTiming, incrementCounter } from './performance.mjs';
 
 const PRESETS = Object.freeze({
   'EU-1': { region: 'Europe', name: 'EU' },
@@ -48,6 +49,7 @@ export async function hostFleetDuel({ preset, channelName, guildId, discordUserI
   if (!secret) throw Object.assign(new Error('Fleet Duel hosting is not configured. Ask the bot operator to set SK_FLEET_BOT_SECRET.'), { code: 'NOT_CONFIGURED' });
   const idempotencyKey = requestId || randomUUID();
   let response;
+  const requestStartedAt = performance.now();
   try {
     response = await fetchImpl(endpoint, {
       method: 'POST',
@@ -63,13 +65,22 @@ export async function hostFleetDuel({ preset, channelName, guildId, discordUserI
       }),
       signal: AbortSignal.timeout(82000),
     });
-  } catch {
+  } catch (error) {
+    recordTiming('fleet.request', performance.now() - requestStartedAt);
+    incrementCounter('fleet.errors');
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') incrementCounter('fleet.timeouts');
     throw Object.assign(new Error('The connection to Fleet was lost before hosting could be confirmed. Check Hosted Rooms, then retry the same preset to reuse the request ID.'), { code: 'NETWORK_UNCERTAIN', uncertain: true });
   }
   let payload;
   try { payload = await response.json(); }
-  catch { throw Object.assign(new Error('Fleet hosting returned an unreadable response. Check Hosted Rooms before retrying.'), { code: 'INVALID_RESPONSE', uncertain: true }); }
+  catch {
+    recordTiming('fleet.request', performance.now() - requestStartedAt);
+    incrementCounter('fleet.errors');
+    throw Object.assign(new Error('Fleet hosting returned an unreadable response. Check Hosted Rooms before retrying.'), { code: 'INVALID_RESPONSE', uncertain: true });
+  }
+  recordTiming('fleet.request', performance.now() - requestStartedAt);
   if (!response.ok) {
+    incrementCounter('fleet.errors');
     const error = new Error(typeof payload?.error === 'string' ? payload.error.slice(0, 300) : 'Fleet hosting failed (' + response.status + ').');
     error.code = typeof payload?.code === 'string' ? payload.code : 'HOST_FAILED';
     error.status = response.status;
@@ -77,7 +88,9 @@ export async function hostFleetDuel({ preset, channelName, guildId, discordUserI
   }
   const room = payload?.room;
   if (!room || typeof room.id !== 'string' || room.status !== 'running' ||
-      typeof room.invite !== 'string' || !/^https:\/\/starblast\.io\/#\d+@\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/u.test(room.invite))
+      typeof room.invite !== 'string' || !/^https:\/\/starblast\.io\/#\d+@\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/u.test(room.invite)) {
+    incrementCounter('fleet.errors');
     throw Object.assign(new Error('Fleet did not confirm a valid live Duel invitation. Check Hosted Rooms before retrying.'), { code: 'UNCONFIRMED_HOST', uncertain: true });
+  }
   return room;
 }

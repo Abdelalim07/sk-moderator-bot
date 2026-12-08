@@ -189,3 +189,15 @@ The test suite uses local mocks and does not require a real Discord token.
 - Verify `/health` after deployment.
 - Confirm command permissions and role hierarchy in a private test channel.
 - GitHub Actions success confirms CI only; production readiness requires a separate live health check.
+
+## Performance telemetry
+
+The authenticated `GET /api/state` response includes an aggregated `performance` object:
+
+- `gatewayPingMs`: Discord WebSocket ping, or `null` while unavailable.
+- `timings`: count, average, approximate p95, and maximum for command, interaction acknowledgement/total, Fleet request, storage load/write, and tracker poll durations.
+- `eventLoop`: mean, p95, and maximum event-loop delay since process start.
+- `process`: uptime, RSS/heap/external memory, and cumulative CPU time.
+- `counters`: aggregate command, acknowledgement, Fleet, storage, and tracker errors/timeouts.
+
+Metrics use a fixed allowlist of names and do not contain user IDs, message contents, tokens, authorization headers, or raw interaction payloads. Gateway ping, command execution time, acknowledgement time, and Fleet request time are separate measurements.

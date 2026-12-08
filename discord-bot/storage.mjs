@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
+import { recordTiming, incrementCounter } from "./performance.mjs";
 
 const dataRoot = process.env.BOT_DATA_DIR || path.join(process.cwd(), "data");
 const stateFile = path.join(dataRoot, "state.json");
@@ -68,12 +69,16 @@ function mergeState(saved) {
 }
 
 export async function loadState() {
+  const startedAt = performance.now();
   await mkdir(dataRoot, { recursive: true });
   try {
     const saved = JSON.parse(await readFile(stateFile, "utf8"));
     if (saved && typeof saved === "object" && !Array.isArray(saved)) state = mergeState(saved);
-  } catch {
+  } catch (error) {
+    if (error?.code !== "ENOENT") incrementCounter("storage.load_errors");
     await persist();
+  } finally {
+    recordTiming("storage.load", performance.now() - startedAt);
   }
   return state;
 }
@@ -93,13 +98,21 @@ export function guildConfig(id) {
 }
 
 export async function persist() {
+  const queuedAt = performance.now();
   await mkdir(dataRoot, { recursive: true });
-  pending = pending.catch(() => {}).then(async () => {
+  const operation = pending.catch(() => {}).then(async () => {
     const temporaryFile = `${stateFile}.tmp`;
     await writeFile(temporaryFile, JSON.stringify(state, null, 2), "utf8");
     await rename(temporaryFile, stateFile);
   });
-  return pending;
+  pending = operation;
+  try {
+    await operation;
+    recordTiming("storage.persist", performance.now() - queuedAt);
+  } catch (error) {
+    incrementCounter("storage.persist_errors");
+    throw error;
+  }
 }
 
 export function addLog(entry) {
