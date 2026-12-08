@@ -2,7 +2,11 @@ const TOKEN_PATTERN = /(?:[^\s"]+|"[^"]*")+/gu;
 const ALIAS_PATTERN = /^[a-z0-9_-]{1,32}$/iu;
 
 export function tokenizeCommand(input) {
-  return (String(input || '').match(TOKEN_PATTERN) || []).map(value => value.replace(/^"|"$/gu, ''));
+  return (String(input || '').match(TOKEN_PATTERN) || []).map(value => {
+    const signedQuotedValue = /^([+-])"([^"]*)"$/u.exec(value);
+    if (signedQuotedValue) return signedQuotedValue[1] + signedQuotedValue[2];
+    return value.replace(/^"|"$/gu, '');
+  });
 }
 
 function customAliasOwner(alias, configuredAliases = {}) {
