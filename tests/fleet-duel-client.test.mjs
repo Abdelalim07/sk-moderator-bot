@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hostFleetDuel, normalizeDuelChannelName, parseDuelHostArgs, resolveDuelPreset } from '../discord-bot/fleet-duel.mjs';
+import { hostFleetDuel, normalizeDuelChannelName, parseDuelHostArgs, resolveDuelPreset, canonicalDuelPreset, publicDuelPresetName } from '../discord-bot/fleet-duel.mjs';
 import { performanceSnapshot } from '../discord-bot/performance.mjs';
 
 const guildId = '11111111111111111';
@@ -10,8 +10,16 @@ const room = { id: 'room-1', name: 'EU', status: 'running', invite: 'https://sta
 
 test('internal presets preserve their regions and expose clean display names', () => {
   assert.deepEqual(resolveDuelPreset('EU-1'), { region: 'Europe', name: 'EU' });
-  assert.deepEqual(resolveDuelPreset('NA-1'), { region: 'America', name: 'NA' });
-  assert.deepEqual(resolveDuelPreset('AS-1'), { region: 'Asia', name: 'AS' });
+  assert.deepEqual(resolveDuelPreset('NA-1'), { region: 'America', name: 'US' });
+  assert.deepEqual(resolveDuelPreset('AS-1'), { region: 'Asia', name: 'Asia' });
+  assert.equal(resolveDuelPreset('EU'), resolveDuelPreset('EU-1'));
+  assert.equal(resolveDuelPreset('US'), resolveDuelPreset('NA-1'));
+  assert.equal(resolveDuelPreset('Asia'), resolveDuelPreset('AS-1'));
+  assert.equal(canonicalDuelPreset('EU'), 'EU-1');
+  assert.equal(canonicalDuelPreset('US'), 'NA-1');
+  assert.equal(canonicalDuelPreset('Asia'), 'AS-1');
+  assert.equal(publicDuelPresetName('NA-1'), 'US');
+  assert.equal(publicDuelPresetName('AS'), 'Asia');
   assert.equal(resolveDuelPreset('EU-9'), null);
 });
 test('custom room names are normalized without changing the selected preset', () => {
@@ -24,7 +32,7 @@ test('custom room names are normalized without changing the selected preset', ()
 test('sends an authenticated, idempotent Fleet preset request with a clean default name', async () => {
   let request;
   await hostFleetDuel({
-    preset: 'EU-1', guildId, discordUserId: userId, requestId: key,
+    preset: 'EU', guildId, discordUserId: userId, requestId: key,
     env: { SK_FLEET_BOT_SECRET: 'test-secret' },
     fetchImpl: async (url, options) => {
       request = { url, options };
@@ -41,7 +49,7 @@ test('sends an authenticated, idempotent Fleet preset request with a clean defau
 test('forwards a custom channel name while preserving EU-1 routing', async () => {
   let payload;
   await hostFleetDuel({
-    preset: 'EU-1', channelName: 'SK Scrim 04', guildId, discordUserId: userId, requestId: key,
+    preset: 'EU', channelName: 'SK Scrim 04', guildId, discordUserId: userId, requestId: key,
     env: { SK_FLEET_BOT_SECRET: 'test-secret' },
     fetchImpl: async (_url, options) => {
       payload = JSON.parse(options.body);
@@ -64,7 +72,7 @@ test('rejects an unknown preset before making a network request', async () => {
     preset: 'EU-9', guildId, discordUserId: userId,
     env: { SK_FLEET_BOT_SECRET: 'test-secret' },
     fetchImpl: async () => { called = true; },
-  }), /Unknown Duel preset/);
+  }), /Unknown Duel region/);
   assert.equal(called, false);
 });
 
