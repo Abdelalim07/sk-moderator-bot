@@ -1,5 +1,6 @@
+import { resolveNamedEntity, normalizeEntityName } from '../src/ai/names.mjs';
+
 const SNOWFLAKE = /^\d{17,22}$/u;
-const normalizeName = value => String(value || '').normalize('NFKC').trim().toLocaleLowerCase('en-US');
 
 export function parseRoleOperations(tokens = [], defaultAction = 'toggle') {
   if (!Array.isArray(tokens) || !tokens.length) throw new Error('Select at least one role.');
@@ -16,8 +17,8 @@ export function parseRoleOperations(tokens = [], defaultAction = 'toggle') {
     if (!raw) throw new Error('A role operation cannot be empty.');
     const mention = /^<@&(\d{17,22})>$/u.exec(raw);
     const id = mention?.[1] || (SNOWFLAKE.test(raw) ? raw : null);
-    const key = id ? 'id:' + id : 'name:' + normalizeName(raw);
-    if (!id && !normalizeName(raw)) throw new Error('A role name cannot be empty.');
+    const key = id ? 'id:' + id : 'name:' + normalizeEntityName(raw);
+    if (!id && !normalizeEntityName(raw)) throw new Error('A role name cannot be empty.');
     const prior = seen.get(key);
     if (prior) {
       if (prior.action !== action) throw new Error('The same role was assigned conflicting operations. Specify it only once.');
@@ -41,11 +42,14 @@ export function resolveRoleOperations(roles, operations = []) {
       const role = collection?.get?.(operation.id) || values.find(item => String(item.id) === operation.id);
       matches = role ? [role] : [];
     } else {
-      const wanted = normalizeName(operation.raw);
-      matches = values.filter(role => normalizeName(role.name) === wanted);
+      const resolved = resolveNamedEntity(values, operation.raw, { getName: role => role.name });
+      if (resolved.status === 'ambiguous') {
+        throw new Error('Role name is ambiguous: ' + operation.raw + '. Choose one: ' + resolved.options.join(' / ') + '.');
+      }
+      matches = resolved.status === 'matched' ? [resolved.item] : [];
     }
     if (!matches.length) throw new Error('Role not found: ' + operation.raw);
-    if (matches.length > 1) throw new Error('Role name is ambiguous: ' + operation.raw + '. Use a role mention or ID.');
+    if (matches.length > 1) throw new Error('Role name is ambiguous: ' + operation.raw + '. Choose one: ' + matches.map(role => role.name).slice(0, 5).join(' / ') + '.');
     return { ...operation, role: matches[0] };
   });
 }

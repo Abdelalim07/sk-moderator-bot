@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 
 const pending = new Map();
 const ACTION_ALLOWLIST = new Set([
-  'create_text_channel', 'delete_text_channel', 'send_channel_message', 'manage_member_role',
-  'create_role', 'delete_role', 'moderate_member', 'remember_server_fact', 'forget_server_fact',
+  'create_text_channel', 'create_channel', 'delete_text_channel', 'delete_channel', 'manage_channel', 'set_channel_access', 'send_channel_message', 'manage_member_role',
+  'create_role', 'edit_role', 'delete_role', 'moderate_member', 'remember_server_fact', 'forget_server_fact',
   'fleet_room_action', 'fleet_stop_room', 'fleet_host_duel'
 ]);
 
@@ -35,6 +35,11 @@ export function createPendingAction({ guildId, requesterId, action, args, now = 
 
 function describeAction(action, args) {
   if (action === 'create_text_channel') return 'Create text channel #' + args.name + (args.topic ? ' — topic: ' + args.topic.slice(0, 160) : '');
+  if (action === 'create_channel') return 'Create ' + args.channelType + ' channel ' + args.name + (args.categoryName ? ' under ' + args.categoryName : '');
+  if (action === 'delete_channel') return 'Delete Discord channel/category ' + args.channelName;
+  if (action === 'manage_channel') return 'Update channel #' + args.channelName + ': ' + args.operation;
+  if (action === 'set_channel_access') return 'Set ' + args.permission + ' access for ' + args.targetLabel + ' in #' + args.channelName + ' to ' + (args.allowed ? 'allowed' : 'denied');
+  if (action === 'edit_role') return 'Update role ' + args.roleName + ': ' + args.operation;
   if (action === 'send_channel_message') return 'Send to #' + (args.channelName || args.channelId) + ': ' + args.content.slice(0, 180);
   if (action === 'manage_member_role') return (args.operation === 'add' ? 'Assign role ' : 'Remove role ') + (args.roleName || args.roleId) + ' for member ' + (args.memberLabel || args.memberId);
   if (action === 'create_role') return 'Create Discord role ' + args.name;

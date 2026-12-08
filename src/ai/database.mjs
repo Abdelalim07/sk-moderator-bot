@@ -2,6 +2,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
+function redactConversationContent(value) {
+  return String(value)
+    .replace(/(\b[\w-]*(?:token|secret|api[_-]?key|password|private[_-]?key)[\w-]*\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, '$1[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [REDACTED]')
+    .replace(/\b(?:ghp_|github_pat_|glpat-|xox[baprs]-)[A-Za-z0-9_-]{12,}/giu, '[REDACTED]');
+}
+
 export async function openAIDatabase(dataRoot) {
   await mkdir(dataRoot, { recursive: true });
   const dbPath = path.join(dataRoot, 'sk-ai.sqlite');
@@ -14,9 +21,12 @@ export async function openAIDatabase(dataRoot) {
     'CREATE TABLE IF NOT EXISTS ai_server_memory (guild_id TEXT NOT NULL, memory_key TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, memory_key));' +
     'CREATE TABLE IF NOT EXISTS ai_access_settings (guild_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS ai_allowed_senders (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, added_by TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (guild_id, user_id));' +
-    'CREATE INDEX IF NOT EXISTS ai_audit_guild_created ON ai_audit(guild_id, created_at DESC);'
+    'CREATE TABLE IF NOT EXISTS ai_conversations (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, channel_id, user_id));' +
+    'CREATE INDEX IF NOT EXISTS ai_audit_guild_created ON ai_audit(guild_id, created_at DESC);' +
+    'CREATE INDEX IF NOT EXISTS ai_conversations_updated ON ai_conversations(updated_at DESC);'
   );
   db.exec("DELETE FROM ai_audit WHERE created_at < datetime('now', '-30 days');");
+  db.exec("DELETE FROM ai_conversations WHERE julianday(updated_at) < julianday('now', '-2 days');");
   db.exec("DELETE FROM ai_usage WHERE updated_at < datetime('now', '-45 days');");
 
   const getSettings = db.prepare('SELECT instructions, updated_by, updated_at FROM ai_guild_settings WHERE guild_id = ?');
@@ -35,6 +45,9 @@ export async function openAIDatabase(dataRoot) {
   const listAllowedSenders = db.prepare('SELECT user_id, added_by, created_at FROM ai_allowed_senders WHERE guild_id = ? ORDER BY created_at ASC');
   const addAllowedSender = db.prepare('INSERT INTO ai_allowed_senders(guild_id, user_id, added_by, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id, user_id) DO NOTHING');
   const removeAllowedSender = db.prepare('DELETE FROM ai_allowed_senders WHERE guild_id = ? AND user_id = ?');
+  const getConversation = db.prepare('SELECT messages_json, updated_at FROM ai_conversations WHERE guild_id = ? AND channel_id = ? AND user_id = ?');
+  const setConversation = db.prepare('INSERT INTO ai_conversations(guild_id, channel_id, user_id, messages_json, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(guild_id, channel_id, user_id) DO UPDATE SET messages_json = excluded.messages_json, updated_at = excluded.updated_at');
+  const deleteConversation = db.prepare('DELETE FROM ai_conversations WHERE guild_id = ? AND channel_id = ? AND user_id = ?');
 
   return {
     path: dbPath,
@@ -102,6 +115,42 @@ export async function openAIDatabase(dataRoot) {
       const id = String(userId);
       if (!/^\d{17,22}$/u.test(id)) throw new Error('Select a valid Discord user.');
       return Number(removeAllowedSender.run(String(guildId), id).changes || 0) > 0;
+    },
+    loadConversation({ guildId, channelId, userId, now = Date.now(), ttlMs = 30 * 60_000 } = {}) {
+      const key = [guildId, channelId, userId].map(value => String(value || '').trim());
+      if (key.some(value => !value || value.length > 128)) throw new Error('Invalid AI conversation scope.');
+      const row = getConversation.get(...key);
+      if (!row) return [];
+      const updatedAt = Date.parse(row.updated_at);
+      if (!Number.isFinite(updatedAt) || now - updatedAt > ttlMs || updatedAt > now + 60_000) {
+        deleteConversation.run(...key);
+        return [];
+      }
+      try {
+        const messages = JSON.parse(row.messages_json);
+        if (!Array.isArray(messages)) throw new Error('Invalid conversation data.');
+        return messages.filter(message => message && ['user', 'assistant'].includes(message.role) && typeof message.content === 'string')
+          .map(message => ({ role: message.role, content: redactConversationContent(message.content.slice(0, 2500)) })).slice(-16);
+      } catch {
+        deleteConversation.run(...key);
+        return [];
+      }
+    },
+    saveConversation({ guildId, channelId, userId, messages, now = Date.now() } = {}) {
+      const key = [guildId, channelId, userId].map(value => String(value || '').trim());
+      if (key.some(value => !value || value.length > 128)) throw new Error('Invalid AI conversation scope.');
+      if (!Array.isArray(messages)) throw new Error('Conversation messages must be an array.');
+      const safeMessages = messages.filter(message => message && ['user', 'assistant'].includes(message.role) && typeof message.content === 'string')
+        .slice(-16).map(message => ({ role: message.role, content: redactConversationContent(message.content.slice(0, 2500)) }));
+      const serialized = JSON.stringify(safeMessages);
+      if (serialized.length > 40_000) throw new Error('Conversation context exceeds the storage limit.');
+      setConversation.run(...key, serialized, new Date(now).toISOString());
+      return safeMessages.length;
+    },
+    clearConversation({ guildId, channelId, userId } = {}) {
+      const key = [guildId, channelId, userId].map(value => String(value || '').trim());
+      if (key.some(value => !value || value.length > 128)) throw new Error('Invalid AI conversation scope.');
+      return Number(deleteConversation.run(...key).changes || 0) > 0;
     },
     close() {
       db.close();

@@ -40,6 +40,18 @@ test('resolves role names case-insensitively and rejects ambiguous names', () =>
   assert.throws(() => resolveRoleOperations(roles, parseRoleOperations(['Leader'])), /ambiguous/);
   assert.throws(() => resolveRoleOperations(roles, parseRoleOperations(['Missing'])), /not found/);
 });
+test('resolves role names while ignoring emoji and separators, and reports fuzzy ambiguity', () => {
+  const roles = { cache: new Map([
+    ['1', makeRole('1', '🛡・Moderator')],
+    ['2', makeRole('2', '🎮・Training')],
+    ['3', makeRole('3', 'Moderator Team')],
+  ]) };
+  assert.equal(resolveRoleOperations(roles, parseRoleOperations(['moderator']))[0].role.id, '1');
+  assert.equal(resolveRoleOperations(roles, parseRoleOperations(['TRAINING']))[0].role.id, '2');
+  assert.throws(() => resolveRoleOperations(roles, parseRoleOperations(['moder'])), /ambiguous|not found/i);
+  assert.throws(() => resolveRoleOperations(roles, parseRoleOperations(['missing'])), /not found/i);
+});
+
 test('hierarchy allows Administrator targets below the bot, but not the guild owner or equal roles', () => {
   const bot = { ...makeMember('bot', ['bot'], 20, ['ManageRoles']) };
   const role = makeRole('r', 'Leader', 10);
