@@ -181,7 +181,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'moderate_member',
       description: 'Prepare kicking, banning, or timing out a member. Requires Discord permissions, hierarchy checks, and confirmation.',
-      parameters: { type: 'object', properties: { member_id: { type: 'string', minLength: 17, maxLength: 22 }, operation: { type: 'string', enum: ['kick', 'ban', 'timeout'] }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 60, maximum: 2419200 } }, required: ['member_id', 'operation'], additionalProperties: false }
+      parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'timeout'] }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 60, maximum: 2419200 } }, required: ['member_name', 'operation'], additionalProperties: false }
     }
   },
   {
@@ -304,9 +304,9 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const permissions = { kick: PermissionFlagsBits.KickMembers, ban: PermissionFlagsBits.BanMembers, timeout: PermissionFlagsBits.ModerateMembers };
     if (!permissions[operation]) throw new Error('Unsupported member moderation operation.');
     if (!hasPermission(actor, permissions[operation]) || !hasPermission(botMember, permissions[operation])) throw new Error('The required Discord moderation permission is missing.');
-    const memberId = args.member_id || args.memberId;
-    if (!SNOWFLAKE.test(String(memberId))) throw new Error('Invalid member ID.');
-    const member = await guild.members.fetch({ user: String(memberId), force: true });
+    const member = args.memberId
+      ? await guild.members.fetch({ user: String(args.memberId), force: true })
+      : await resolveMemberByName(guild, args.member_name || args.memberName);
     const safety = targetSafetyError({ actor, target: member, botMember, guildOwnerId: guild.ownerId });
     if (safety) throw new Error(safety);
     const reason = String(args.reason || 'SK AI moderation action').replace(/[\r\n\u0000]/gu, ' ').slice(0, 300);
