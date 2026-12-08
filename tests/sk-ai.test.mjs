@@ -1,0 +1,348 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { PermissionFlagsBits } from 'discord.js';
+import { isAIEnabled, getAIConfig } from '../src/ai/config.mjs';
+import { openAIDatabase } from '../src/ai/database.mjs';
+import { reserveGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from '../src/ai/quota.mjs';
+import { createPendingAction, confirmPendingAction, cancelPendingAction } from '../src/ai/actions.mjs';
+import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
+import { createProviderRouter } from '../src/ai/providers.mjs';
+import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
+
+async function withDatabase(run) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
+  const db = await openAIDatabase(directory);
+  try {
+    await run(db, directory);
+  } finally {
+    db.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function quotaConfig(overrides = {}) {
+  return {
+    groqDailyLimit: 2,
+    groqTpmLimit: 100,
+    tavilyMonthlyLimit: 1,
+    exaMonthlyMicrosLimit: 4000,
+    jinaRpmLimit: 1,
+    cfDailyNeuronLimit: 10,
+    cfInputNeuronsPerMillion: 18182,
+    cfOutputNeuronsPerMillion: 27273,
+    ...overrides
+  };
+}
+
+test('AI feature is disabled by default and uses only the approved model defaults', () => {
+  assert.equal(isAIEnabled({}), false);
+  assert.equal(isAIEnabled({ SK_AI_ENABLED: 'true' }), true);
+  const config = getAIConfig({});
+  assert.equal(config.groqModel, 'openai/gpt-oss-120b');
+  assert.equal(config.cloudflareModel, '@cf/openai/gpt-oss-20b');
+});
+
+test('SQLite stores server instructions, usage and audit without member-profile tables', async () => {
+  await withDatabase(async (db, directory) => {
+    assert.equal(db.getGuildSettings('guild-1'), null);
+    db.setGuildInstructions('guild-1', 'Use Egyptian Arabic and be concise.', 'admin-1');
+    assert.equal(db.getGuildSettings('guild-1').instructions, 'Use Egyptian Arabic and be concise.');
+    assert.equal(db.incrementUsage('groq', 'requests', '2026-12-08', 1), 1);
+    db.audit({ guildId: 'guild-1', actorId: 'admin-1', action: 'test-action', status: 'completed' });
+    assert.ok(db.path.startsWith(directory));
+    const inspect = new DatabaseSync(db.path);
+    const tables = inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
+    inspect.close();
+    assert.deepEqual(tables.sort(), ['ai_audit', 'ai_guild_settings', 'ai_usage', 'sqlite_sequence'].sort());
+  });
+});
+
+test('quota reservations stop at the configured 90 percent safety limits', async () => {
+  await withDatabase(async db => {
+    const config = quotaConfig();
+    const now = Date.now() + 20_000_000;
+    assert.equal(reserveGroqRequest(db, 40, config, now).allowed, true);
+    assert.equal(reserveGroqRequest(db, 70, config, now + 1).allowed, false);
+    assert.equal(reserveTavilyCredit(db, config).allowed, true);
+    assert.equal(reserveTavilyCredit(db, config).allowed, false);
+    assert.equal(reserveExaSearch(db, config).allowed, true);
+    assert.equal(reserveExaSearch(db, config).allowed, false);
+    assert.equal(reserveJinaRequest(db, config, now).allowed, true);
+    assert.equal(reserveJinaRequest(db, config, now).allowed, false);
+    assert.equal(reserveCloudflareRequest(db, 3, 450, config).allowed, false);
+  });
+});
+
+test('Groq quota uses observed account headers and stops at 90 percent', async () => {
+  await withDatabase(async db => {
+    const config = quotaConfig({ groqDailyLimit: 900, groqTpmLimit: 7200 });
+    const now = Date.now() + 40_000_000;
+    db.setUsage('groq', 'limit_requests', new Date(now).toISOString().slice(0, 10), 20);
+    db.setUsage('groq', 'remaining_requests', new Date(now).toISOString().slice(0, 10), 2);
+    assert.equal(reserveGroqRequest(db, 10, config, now).allowed, false);
+  });
+});
+
+test('Cloudflare neuron accounting uses the selected model published input/output rates', async () => {
+  const config = quotaConfig();
+  assert.equal(estimateCloudflareNeurons(1_000_000, 1_000_000, config), 45_455);
+});
+
+test('pending actions are requester-bound, guild-bound, expiring and one-time', async () => {
+  const pending = createPendingAction({
+    guildId: 'guild-1',
+    requesterId: 'user-1',
+    action: 'send_channel_message',
+    args: { channelId: '12345678901234567', content: 'Approved text' },
+    now: 1000
+  });
+  let executed = 0;
+  const wrongUser = await confirmPendingAction({
+    id: pending.id,
+    guildId: 'guild-1',
+    requesterId: 'user-2',
+    authorize: async () => ({ ok: true }),
+    execute: async () => { executed += 1; },
+    now: 1100
+  });
+  assert.equal(wrongUser.ok, false);
+  const success = await confirmPendingAction({
+    id: pending.id,
+    guildId: 'guild-1',
+    requesterId: 'user-1',
+    authorize: async () => ({ ok: true }),
+    execute: async item => { executed += 1; return item.args.content; },
+    now: 1200
+  });
+  assert.equal(success.ok, true);
+  assert.equal(success.result, 'Approved text');
+  assert.equal(executed, 1);
+  const replay = await confirmPendingAction({
+    id: pending.id,
+    guildId: 'guild-1',
+    requesterId: 'user-1',
+    authorize: async () => ({ ok: true }),
+    execute: async () => { executed += 1; },
+    now: 1300
+  });
+  assert.equal(replay.ok, false);
+  assert.equal(executed, 1);
+
+  const expiring = createPendingAction({ guildId: 'guild-2', requesterId: 'user-3', action: 'create_text_channel', args: { name: 'private-room' }, now: 2000 });
+  const expired = await confirmPendingAction({
+    id: expiring.id,
+    guildId: 'guild-2',
+    requesterId: 'user-3',
+    authorize: async () => ({ ok: true }),
+    execute: async () => assert.fail('Expired actions must never execute.'),
+    now: 122001
+  });
+  assert.equal(expired.ok, false);
+});
+
+test('pending actions can only be cancelled by their original requester', () => {
+  const pending = createPendingAction({ guildId: 'guild-3', requesterId: 'user-4', action: 'create_text_channel', args: { name: 'test-room' } });
+  assert.equal(cancelPendingAction({ id: pending.id, guildId: 'guild-3', requesterId: 'other' }), false);
+  assert.equal(cancelPendingAction({ id: pending.id, guildId: 'guild-3', requesterId: 'user-4' }), true);
+});
+
+test('web reader rejects non-HTTPS, IP literals, local and credentialed URLs', () => {
+  assert.equal(validatePublicHttpsUrl('https://example.com/news'), 'https://example.com/news');
+  for (const url of [
+    'http://example.com',
+    'https://localhost/admin',
+    'https://127.0.0.1/private',
+    'https://[::1]/private',
+    'https://user:pass@example.com/private',
+    'https://metadata.google.internal/latest'
+  ]) {
+    assert.throws(() => validatePublicHttpsUrl(url));
+  }
+});
+
+test('provider router uses Groq first and Cloudflare only as fallback', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'test-groq-key',
+      groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: 'account-id',
+      cloudflareToken: 'test-cloudflare-token',
+      cloudflareModel: '@cf/openai/gpt-oss-20b',
+      maxOutputTokens: 50,
+      groqDailyLimit: 900,
+      groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000,
+      cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273,
+      requestTimeoutMs: 1000
+    };
+    let calls = 0;
+    const fetchImpl = async url => {
+      calls += 1;
+      if (String(url).includes('groq.com')) return new Response(JSON.stringify({ error: { message: 'limited' } }), { status: 429 });
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'fallback answer' } }], usage: { prompt_tokens: 100, completion_tokens: 50 } }), { status: 200 });
+    };
+    const router = createProviderRouter({ config, db, fetchImpl });
+    const result = await router.complete([{ role: 'user', content: 'hello' }], []);
+    assert.equal(result.provider, 'cloudflare');
+    assert.equal(result.choices[0].message.content, 'fallback answer');
+    assert.equal(db.getUsage('cloudflare', 'neurons', new Date().toISOString().slice(0, 10)), estimateCloudflareNeurons(100, 50, config));
+    assert.equal(calls, 2);
+  });
+});
+
+test('AI tool allowlist exposes only read tools and explicit confirmation-gated write tools', async () => {
+  const names = AI_TOOL_ALLOWLIST.map(tool => tool.function.name);
+  assert.deepEqual(names, [
+    'get_server_overview',
+    'search_web',
+    'read_webpage',
+    'create_text_channel',
+    'send_channel_message',
+    'manage_member_role'
+  ]);
+  assert.equal(names.includes('ban_member'), false);
+  const executor = createToolExecutor({
+    webResearch: { search: async () => ({ provider: 'mock', results: [] }), read: async () => ({ text: '' }), promptGuard: async () => ({ signal: 'unavailable' }) },
+    getGuildConfig: () => ({}),
+    isAdmin: () => false
+  });
+  const result = await executor('get_server_overview', '{}', {
+    guild: { id: 'guild-1', name: 'Shadow Kings', memberCount: 42, channels: { cache: new Map([['c', {}]]) }, roles: { cache: new Map([['r', {}]]) } },
+    actorId: 'member-1'
+  });
+  assert.equal(result.name, 'Shadow Kings');
+  assert.equal(result.memberCount, 42);
+  assert.match(result.note, /No member profiles/u);
+});
+
+test('channel creation tool prepares a confirmation and does not execute immediately', async () => {
+  const actor = {
+    id: 'admin-1',
+    permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels },
+    roles: { highest: { position: 10 } }
+  };
+  const bot = {
+    id: 'bot-1',
+    permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels },
+    roles: { highest: { position: 20 } }
+  };
+  const guild = {
+    id: 'guild-4',
+    ownerId: 'owner-1',
+    members: {
+      cache: new Map([['admin-1', actor]]),
+      fetch: async options => options.user === 'admin-1' ? actor : null,
+      fetchMe: async () => bot
+    },
+    channels: { cache: new Map(), create: async options => ({ id: 'new-channel-id', name: options.name }) },
+    roles: { cache: new Map() }
+  };
+  const executor = createToolExecutor({
+    webResearch: {},
+    getGuildConfig: () => ({}),
+    isAdmin: member => member?.id === 'admin-1'
+  });
+  const result = await executor('create_text_channel', JSON.stringify({ name: 'Private Room' }), {
+    guild,
+    actorId: 'admin-1',
+    getGuildConfig: () => ({}),
+    isAdmin: member => member?.id === 'admin-1'
+  });
+  assert.equal(result.status, 'awaiting_confirmation');
+  assert.equal(result.pendingAction.action, 'create_text_channel');
+  assert.equal(guild.channels.cache.size, 0);
+  const confirmed = await confirmPendingAction({
+    id: result.pendingAction.id,
+    guildId: 'guild-4',
+    requesterId: 'admin-1',
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: 'admin-1', item, getGuildConfig: () => ({}), isAdmin: member => member?.id === 'admin-1' })
+  });
+  assert.equal(confirmed.ok, true);
+  assert.equal(confirmed.result.channelId, 'new-channel-id');
+  const replay = await confirmPendingAction({ id: result.pendingAction.id, guildId: 'guild-4', requesterId: 'admin-1', authorize: async () => ({ ok: true }), execute: async () => assert.fail('A used confirmation must not execute twice.') });
+  assert.equal(replay.ok, false);
+});
+
+test('role tool checks requester and bot role hierarchy before creating a pending action', async () => {
+  const makeMember = (id, position, permission) => ({
+    id,
+    permissions: { has: value => value === permission || value === 'ManageRoles' },
+    roles: { highest: { position }, cache: new Map() }
+  });
+  const actor = makeMember('admin-2', 10, PermissionFlagsBits.ManageRoles);
+  const bot = makeMember('bot-2', 20, PermissionFlagsBits.ManageRoles);
+  const target = makeMember('12345678901234567', 2, null);
+  const role = { id: '12345678901234568', name: 'Helper', position: 5, managed: false, permissions: { has: () => false } };
+  const members = new Map([[actor.id, actor], [bot.id, bot], [target.id, target]]);
+  const guild = {
+    id: 'guild-5',
+    ownerId: 'owner-5',
+    members: { cache: members, fetch: async options => members.get(options.user), fetchMe: async () => bot },
+    roles: { cache: new Map([[role.id, role]]), fetch: async () => role }
+  };
+  const isAdmin = member => member?.id === actor.id;
+  const getGuildConfig = () => ({ protectedRoleIds: [] });
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin });
+  const pending = await executor('manage_member_role', JSON.stringify({ member_id: target.id, role_id: role.id, operation: 'add' }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
+  assert.equal(pending.status, 'awaiting_confirmation');
+  assert.equal(pending.pendingAction.action, 'manage_member_role');
+  cancelPendingAction({ id: pending.pendingAction.id, guildId: guild.id, requesterId: actor.id });
+
+  target.roles.highest.position = 10;
+  await assert.rejects(() => executor('manage_member_role', JSON.stringify({ member_id: target.id, role_id: role.id, operation: 'add' }), { guild, actorId: actor.id, getGuildConfig, isAdmin }), /equal to or above/u);
+});
+
+
+test('confirmed channel posts always disable mention parsing', async () => {
+  const actor = {
+    id: 'admin-3',
+    permissions: { has: permission => permission === PermissionFlagsBits.ManageMessages || permission === PermissionFlagsBits.ViewChannel }
+  };
+  const bot = { id: 'bot-3', permissions: { has: () => true } };
+  let sentPayload;
+  const channel = {
+    id: '12345678901234569',
+    name: 'announcements',
+    guildId: 'guild-6',
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: permission => permission === PermissionFlagsBits.ViewChannel || permission === PermissionFlagsBits.SendMessages }),
+    send: async payload => { sentPayload = payload; return { id: 'message-1' }; }
+  };
+  const guild = {
+    id: 'guild-6',
+    ownerId: 'owner-6',
+    members: {
+      cache: new Map([[actor.id, actor]]),
+      fetch: async options => options.user === actor.id ? actor : null,
+      fetchMe: async () => bot
+    },
+    channels: {
+      cache: new Map([[channel.id, channel]]),
+      fetch: async () => channel
+    },
+    roles: { cache: new Map() }
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = member => member?.id === actor.id;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin });
+  const pending = await executor('send_channel_message', JSON.stringify({
+    channel_id: channel.id,
+    content: '@everyone tournament starts soon'
+  }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
+  const result = await confirmPendingAction({
+    id: pending.pendingAction.id,
+    guildId: guild.id,
+    requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin })
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(sentPayload.allowedMentions, { parse: [] });
+  assert.equal(sentPayload.content, '@everyone tournament starts soon');
+});

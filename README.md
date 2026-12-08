@@ -17,12 +17,13 @@ A premium single-host Discord moderation bot and operations dashboard for Shadow
 - Configurable audit-log channels, warnings, avatar snapshots, and new-game alerts.
 - OAuth dashboard state scoped to servers the signed-in user can manage; STATUS_TOKEN is read-only.
 - Atomic local JSON persistence through `BOT_DATA_DIR`.
+- Optional SK AI Assistant in `src/ai/`, disabled by default, with Groq/Cloudflare inference, Tavily/Exa search, SQLite server instructions, and confirmation-gated Discord tools.
 
 This project intentionally remains a **single-host deployment**. Redis, Upstash, and distributed failover are not used.
 
 ## Requirements
 
-- Node.js 20.6 or newer.
+- Node.js 22.13.0 or newer (the AI module uses the built-in `node:sqlite` module).
 - A Discord application and bot token.
 - A host that can keep a Node.js process running.
 
@@ -52,6 +53,17 @@ The dashboard listens on `http://localhost:3000` by default.
 ### Diagnostics
 
 `/ping` and `!ping` show the live Discord WebSocket heartbeat ping and the bot-side command handling time. If Discord has not provided a heartbeat measurement yet, Gateway Ping displays `—`; the bot never substitutes a fabricated value. Bot Response is local handler time up to the reply, not a full network round-trip measurement.
+
+### SK AI Assistant (optional)
+
+Enable with `SK_AI_ENABLED=true` after configuring verified free provider keys. Mention the bot or use `/ai`; administrators can update server instructions with `/ai-settings`. The AI feature is isolated and does not block existing moderation commands. Write tools require a requester-bound, one-time confirmation that expires after two minutes.
+
+- [Architecture](docs/SK_AI_ARCHITECTURE.md)
+- [Security model](docs/SK_AI_SECURITY.md)
+- [Provider limits and privacy](docs/SK_AI_PROVIDERS.md)
+- [Deployment and manual setup](docs/SK_AI_DEPLOYMENT.md)
+- [Commands and tools](docs/SK_AI_COMMANDS.md)
+- [Troubleshooting](docs/SK_AI_TROUBLESHOOTING.md)
 
 ### SK tracking
 

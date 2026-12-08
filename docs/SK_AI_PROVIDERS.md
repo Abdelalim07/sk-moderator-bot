@@ -1,0 +1,69 @@
+# SK AI Providers and Free-Tier Guardrails
+
+Terms and limits can change. Verify provider dashboards before enabling the feature. The code never enables billing, upgrades a plan, or configures a payment method.
+
+## Groq primary
+
+- Model: openai/gpt-oss-120b.
+- Endpoint: Groq OpenAI-compatible chat completions.
+- Groq's published rate-limit table lists 1,000 requests/day and 8,000 tokens/minute for this model in the Developer-plan table. This is not a guarantee for the Free plan. The exact account limits are visible in the account console and are returned in rate-limit headers.
+- The application uses conservative local caps and reads provider rate-limit headers. It stops at 90% of the known limit where available.
+- Enable Zero Data Retention manually in Groq Console > Data Controls. ZDR is not activated by the API key. Verify that the account shows ZDR enabled before using real Discord content.
+- Prompt Guard model: meta-llama/llama-prompt-guard-2-86m. It is a signal only, not a policy gate, and its Arabic performance is not assumed.
+
+Official references:
+- https://console.groq.com/docs/rate-limits
+- https://console.groq.com/docs/your-data
+- https://console.groq.com/docs/tool-use/overview
+
+## Cloudflare Workers AI fallback
+
+- Model: @cf/openai/gpt-oss-20b.
+- Workers Free allocation: 10,000 neurons per day, reset at 00:00 UTC.
+- Cloudflare says standard Workers AI inference has zero data retention and customer content is not used to train models.
+- The application stops at 9,000 neurons (90% of the free allocation). Before each request it reserves a conservative estimate using up to two input tokens per character plus the configured maximum output. When the API returns token usage, it reconciles the reservation using Cloudflare's published model conversion: 18,182 neurons per million input tokens and 27,273 neurons per million output tokens for gpt-oss-20b. If usage metadata is absent, the conservative reservation remains. The dashboard remains the account-level source of truth because other apps on the same account can consume the shared allocation.
+- The selected gpt-oss-20b model is not among the models listed by Cloudflare as requiring a paid billing method in the current pricing docs. Re-check before use.
+
+Official references:
+- https://developers.cloudflare.com/workers-ai/platform/pricing/
+- https://developers.cloudflare.com/workers-ai/platform/data-usage/
+- https://developers.cloudflare.com/workers-ai/models/gpt-oss-20b/
+- https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/
+
+## Tavily search
+
+- Primary search uses the basic search depth.
+- Tavily Researcher currently provides 1,000 credits/month and does not require a card.
+- Basic search uses one credit.
+- The application stops at 900 locally recorded credits.
+- Do not turn on Pay As You Go.
+
+Official references:
+- https://www.tavily.com/pricing
+- https://help.tavily.com/articles/8298987937-billing-credits-usage-limits
+
+## Exa fallback search
+
+- Fallback uses the Lite Search endpoint.
+- Exa currently states that its Free tier includes $10 monthly credits and does not require a payment method. Lite Search is listed at $4 per 1,000 requests.
+- The application reserves $0.004 per request and stops at $9 of locally tracked use.
+- Do not add a payment method or purchase credits. If the account balance is used by another application, the provider may stop early.
+
+Official references:
+- https://exa.ai/pricing
+- https://docs.exa.ai/reference/search
+- https://tpc-search.exa.ai/how-to-search-the-web-and-extract-content-programmatically-with-one-api
+
+## Jina Reader
+
+- No-key Reader limit: 20 requests per minute; the application uses 18 RPM.
+- Reader API does not require a key for basic public URL extraction.
+- Jina states API requests, inputs, and outputs are not used to train its models.
+
+Official references:
+- https://jina.ai/en-US/api-dashboard/rate-limit/
+- https://jina.ai/reader/
+
+## Important shared-account limitation
+
+Local counters measure usage made by this bot only. Other applications using the same provider account can consume shared quotas. Provider headers are used where available; dashboard monitoring remains necessary.

@@ -13,6 +13,7 @@ import { hostFleetDuel, resolveDuelPreset, parseDuelHostArgs } from './fleet-due
 import { recordTiming, incrementCounter } from './performance.mjs';
 import { deferInteraction, replyToInteraction } from './interaction-response.mjs';
 import { parseRoleOperations, resolveRoleOperations, roleHierarchyError, applyRoleOperations, summarizeRoleResults, withRoleMutationLock } from './role-management.mjs';
+import { createAIAssistant, isAIEnabled } from '../src/ai/index.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -58,6 +59,10 @@ const slashCommands = [
       .addSubcommand(sub => sub.setName('grant').setDescription('Grant a user or role permission to host').addMentionableOption(option => option.setName('target').setDescription('User or role').setRequired(true)))
       .addSubcommand(sub => sub.setName('revoke').setDescription('Revoke a user or role hosting permission').addMentionableOption(option => option.setName('target').setDescription('User or role').setRequired(true)))
       .addSubcommand(sub => sub.setName('list').setDescription('List authorized Duel hosts'))),
+  ...(isAIEnabled() ? [
+    new SlashCommandBuilder().setName('ai').setDescription('Ask the SK AI Assistant').addStringOption(option => option.setName('prompt').setDescription('Your question or task').setRequired(true).setMaxLength(3500)),
+    new SlashCommandBuilder().setName('ai-settings').setDescription('Administrator-only SK AI instructions').addStringOption(option => option.setName('instructions').setDescription('Replace this server AI instruction set').setRequired(true).setMaxLength(3000))
+  ] : []),
 ].map(command => command.toJSON());
 const parse = (message, config) => parseCommand(message.content, config, aliases);
 const embed = (title, description, color = 0x09090b) => new EmbedBuilder()
@@ -361,9 +366,18 @@ async function interactionAsMessage(interaction, actorMember) {
 export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
   let trackerTimer;
+  let aiAssistant;
   const applyPresence = () => client.user?.setPresence({ status: 'dnd', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
   client.once('clientReady', async () => {
     applyPresence();
+    if (isAIEnabled()) {
+      try {
+        aiAssistant = await createAIAssistant({ client, dataRoot, getGuildConfig: guildConfig, isAdmin });
+        console.log('[SK AI] Assistant module initialized.');
+      } catch (error) {
+        console.error('[SK AI] Initialization failed:', error?.message || 'unknown error');
+      }
+    }
     for (const guild of client.guilds.cache.values()) {
       guildConfig(guild.id);
       await guild.commands.set(slashCommands).catch(() => {});
@@ -379,6 +393,9 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     void runCommand(message, 'prefix').catch(error => {
       console.error('[SK Command] Prefix handler failed:', error);
       void reply(message, 'Command failed', friendlyDiscordError(error), 0xef4444);
+    });
+    if (aiAssistant) void aiAssistant.handleMessage(message).catch(error => {
+      console.error('[SK AI] Message handler failed:', error?.message || 'unknown error');
     });
   });
   executeCommand = async message => {
@@ -746,6 +763,18 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
   };
   client.on('interactionCreate', async interaction => {
+    if (interaction.isButton?.() && (interaction.customId.startsWith('sk-ai-confirm:') || interaction.customId.startsWith('sk-ai-cancel:'))) {
+      if (aiAssistant) {
+        try { await aiAssistant.handleInteraction(interaction); }
+        catch (error) {
+          console.error('[SK AI] Confirmation failed:', error?.message || 'unknown error');
+          const payload = { content: 'SK AI could not process this confirmation.', ephemeral: true, allowedMentions: { parse: [] } };
+          if (interaction.deferred || interaction.replied) await interaction.editReply(payload).catch(() => {});
+          else await interaction.reply(payload).catch(() => {});
+        }
+      } else await interaction.reply({ content: 'SK AI is unavailable or this confirmation has expired.', ephemeral: true, allowedMentions: { parse: [] } }).catch(() => {});
+      return;
+    }
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('sk-help:')) {
       const ownerId = interaction.customId.slice('sk-help:'.length);
       if (interaction.user.id !== ownerId) {
@@ -758,6 +787,18 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       return;
     }
     if (!interaction.isChatInputCommand() || !interaction.guild || interaction.user.bot) return;
+    if (interaction.commandName === 'ai' || interaction.commandName === 'ai-settings') {
+      if (aiAssistant) {
+        try { await aiAssistant.handleInteraction(interaction); }
+        catch (error) {
+          console.error('[SK AI] Slash handler failed:', error?.message || 'unknown error');
+          const payload = { content: 'SK AI is temporarily unavailable.', ephemeral: true, allowedMentions: { parse: [] } };
+          if (interaction.deferred || interaction.replied) await interaction.editReply(payload).catch(() => {});
+          else await interaction.reply(payload).catch(() => {});
+        }
+      } else await interaction.reply({ content: 'SK AI is disabled or temporarily unavailable.', ephemeral: true, allowedMentions: { parse: [] } }).catch(() => {});
+      return;
+    }
     const receivedAt = performance.now();
     try {
       const acknowledged = await deferInteraction(interaction, MessageFlags.Ephemeral);
@@ -789,5 +830,5 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     for (const [label, url] of [['old', oldUrl], ['new', newUrl]]) { const response = await fetch(url).catch(() => null); if (response?.ok) await writeFile(path.join(dir, `${after.id}-${Date.now()}-${label}.png`), Buffer.from(await response.arrayBuffer())); }
     for (const guild of client.guilds.cache.values()) if (guild.members.cache.has(after.id)) recordAudit(client, { type: 'avatar-change', guildId: guild.id, userId: after.id }, { kind: 'avatars', title: 'Avatar changed', description: `<@${after.id}> · ${after.id}\nOld and new avatar snapshots saved to the bot cache.`, color: 0x8b93ff });
   });
-  return { client, async login(token) { await client.login(token); }, destroy() { if (trackerTimer) clearInterval(trackerTimer); trackerTimer = undefined; return client.destroy(); } };
+  return { client, async login(token) { await client.login(token); }, async destroy() { if (trackerTimer) clearInterval(trackerTimer); trackerTimer = undefined; aiAssistant?.close(); aiAssistant = undefined; return client.destroy(); } };
 }
