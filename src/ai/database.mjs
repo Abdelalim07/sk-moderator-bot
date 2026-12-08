@@ -12,6 +12,8 @@ export async function openAIDatabase(dataRoot) {
     'CREATE TABLE IF NOT EXISTS ai_usage (provider TEXT NOT NULL, metric TEXT NOT NULL, period TEXT NOT NULL, value REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY (provider, metric, period));' +
     'CREATE TABLE IF NOT EXISTS ai_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, actor_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, details_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS ai_server_memory (guild_id TEXT NOT NULL, memory_key TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, memory_key));' +
+    'CREATE TABLE IF NOT EXISTS ai_access_settings (guild_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +
+    'CREATE TABLE IF NOT EXISTS ai_allowed_senders (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, added_by TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (guild_id, user_id));' +
     'CREATE INDEX IF NOT EXISTS ai_audit_guild_created ON ai_audit(guild_id, created_at DESC);'
   );
   db.exec("DELETE FROM ai_audit WHERE created_at < datetime('now', '-30 days');");
@@ -28,6 +30,11 @@ export async function openAIDatabase(dataRoot) {
   const countMemory = db.prepare('SELECT COUNT(*) AS count FROM ai_server_memory WHERE guild_id = ?');
   const upsertMemory = db.prepare('INSERT INTO ai_server_memory(guild_id, memory_key, content, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id, memory_key) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at');
   const deleteMemory = db.prepare('DELETE FROM ai_server_memory WHERE guild_id = ? AND memory_key = ?');
+  const getAccessSettings = db.prepare('SELECT enabled FROM ai_access_settings WHERE guild_id = ?');
+  const setAccessSettings = db.prepare('INSERT INTO ai_access_settings(guild_id, enabled, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at');
+  const listAllowedSenders = db.prepare('SELECT user_id, added_by, created_at FROM ai_allowed_senders WHERE guild_id = ? ORDER BY created_at ASC');
+  const addAllowedSender = db.prepare('INSERT INTO ai_allowed_senders(guild_id, user_id, added_by, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id, user_id) DO NOTHING');
+  const removeAllowedSender = db.prepare('DELETE FROM ai_allowed_senders WHERE guild_id = ? AND user_id = ?');
 
   return {
     path: dbPath,
@@ -70,6 +77,31 @@ export async function openAIDatabase(dataRoot) {
     },
     audit({ guildId, actorId, action, status, details = {} }) {
       addAudit.run(String(guildId), String(actorId), String(action).slice(0, 80), String(status).slice(0, 40), JSON.stringify(details).slice(0, 4000), new Date().toISOString());
+    },
+    getGuildAIAccess(guildId) {
+      const id = String(guildId);
+      return {
+        enabled: getAccessSettings.get(id)?.enabled !== 0,
+        allowedUserIds: listAllowedSenders.all(id).map(row => String(row.user_id))
+      };
+    },
+    isAISenderAllowed(guildId, userId) {
+      return listAllowedSenders.all(String(guildId)).some(row => String(row.user_id) === String(userId));
+    },
+    setGuildAIEnabled(guildId, enabled, actorId) {
+      setAccessSettings.run(String(guildId), enabled ? 1 : 0, String(actorId), new Date().toISOString());
+      return enabled === true;
+    },
+    addAISender(guildId, userId, actorId) {
+      const id = String(userId);
+      if (!/^\\d{17,22}$/u.test(id)) throw new Error('Select a valid Discord user.');
+      const result = addAllowedSender.run(String(guildId), id, String(actorId), new Date().toISOString());
+      return Number(result.changes || 0) > 0;
+    },
+    removeAISender(guildId, userId) {
+      const id = String(userId);
+      if (!/^\\d{17,22}$/u.test(id)) throw new Error('Select a valid Discord user.');
+      return Number(removeAllowedSender.run(String(guildId), id).changes || 0) > 0;
     },
     close() {
       db.close();
