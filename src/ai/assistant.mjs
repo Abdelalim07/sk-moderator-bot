@@ -293,7 +293,19 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         const guild = interaction.guild;
         const actor = await guild.members.fetch({ user: interaction.user.id, force: true });
         if (!isAdminMember(actor, guild, getGuildConfig, isAdmin)) {
-          return { ok: false, reason: 'Administrator permissions were removed or are no longer valid.' };
+          if (item.action !== 'fleet_room_action' && item.action !== 'fleet_stop_room') {
+            return { ok: false, reason: 'Administrator permissions were removed or are no longer valid.' };
+          }
+          try {
+            const fleet = createFleetClient();
+            const response = await fleet.getRoom(item.args.roomId, { guildId: guild.id, discordUserId: interaction.user.id });
+            const room = response?.room || response;
+            if (String(room?.ownerId || '') !== String(interaction.user.id)) {
+              return { ok: false, reason: 'Fleet no longer verifies you as the owner of this room.' };
+            }
+          } catch {
+            return { ok: false, reason: 'Fleet could not verify room ownership. No action was executed.' };
+          }
         }
         return { ok: true, context: { guild } };
       },
