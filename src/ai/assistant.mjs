@@ -331,6 +331,11 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       }
       const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
       if (!toolCalls.length) {
+        if (!String(assistantMessage.content || '').trim()) {
+          const answer = getLocalizedFallback(clean, 'empty');
+          saveHistory(historyKey, [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY), historyScope);
+          return { content: answer, pendingAction, provider: providerName, degraded: true };
+        }
         let conversationalAnswer = '';
         try {
           // Only natural-language generation uses the requested creative sampling.
