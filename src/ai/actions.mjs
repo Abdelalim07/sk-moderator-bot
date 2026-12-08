@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 const pending = new Map();
-const ACTION_ALLOWLIST = new Set(['create_text_channel', 'send_channel_message', 'manage_member_role', 'remember_server_fact', 'forget_server_fact']);
+const ACTION_ALLOWLIST = new Set([
+  'create_text_channel', 'delete_text_channel', 'send_channel_message', 'manage_member_role',
+  'create_role', 'delete_role', 'moderate_member', 'remember_server_fact', 'forget_server_fact',
+  'fleet_room_action', 'fleet_stop_room'
+]);
 
 function digest(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -33,6 +37,12 @@ function describeAction(action, args) {
   if (action === 'create_text_channel') return 'Create text channel #' + args.name + (args.topic ? ' — topic: ' + args.topic.slice(0, 160) : '');
   if (action === 'send_channel_message') return 'Send to #' + (args.channelName || args.channelId) + ': ' + args.content.slice(0, 180);
   if (action === 'manage_member_role') return (args.operation === 'add' ? 'Assign role ' : 'Remove role ') + (args.roleName || args.roleId) + ' for member ' + (args.memberLabel || args.memberId);
+  if (action === 'create_role') return 'Create Discord role ' + args.name;
+  if (action === 'delete_role') return 'Delete Discord role ' + (args.roleName || args.roleId);
+  if (action === 'delete_text_channel') return 'Delete channel #' + (args.channelName || args.channelId);
+  if (action === 'moderate_member') return String(args.operation || 'moderate') + ' member ' + (args.memberLabel || args.memberId);
+  if (action === 'fleet_room_action') return 'Fleet room ' + args.roomId + ': ' + args.fleetAction;
+  if (action === 'fleet_stop_room') return 'Stop Fleet room ' + args.roomId;
   if (action === 'remember_server_fact') return 'Save server memory [' + args.key + ']: ' + args.content.slice(0, 180);
   if (action === 'forget_server_fact') return 'Delete server memory [' + args.key + ']';
   return 'Execute an administrative action';

@@ -220,7 +220,16 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
     'forget_server_fact',
     'create_text_channel',
     'send_channel_message',
-    'manage_member_role'
+    'manage_member_role',
+    'list_server_structure',
+    'delete_text_channel',
+    'create_role',
+    'delete_role',
+    'moderate_member',
+    'get_fleet_rooms',
+    'fleet_room_action',
+    'fleet_stop_room',
+    'get_bot_health'
   ]);
   assert.equal(names.includes('ban_member'), false);
   const executor = createToolExecutor({

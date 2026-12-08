@@ -1,10 +1,22 @@
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { createPendingAction } from './actions.mjs';
 import { resolveRoleOperations, roleHierarchyError, applyRoleOperations, withRoleMutationLock } from '../../discord-bot/role-management.mjs';
+import { createFleetClient } from './fleet.mjs';
 
 const SNOWFLAKE = /^\d{17,22}$/u;
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
 const safeName = value => String(value || '').toLowerCase().trim().replace(/[^\p{L}\p{N}_-]/gu, '-').replace(/-+/gu, '-').replace(/^-|-$/gu, '').slice(0, 90);
+function targetSafetyError({ actor, target, botMember, guildOwnerId }) {
+  if (!target || !botMember) return 'Could not resolve the target member or bot member.';
+  if (target.id === guildOwnerId) return 'The server owner cannot be moderated by the bot.';
+  if (target.id === botMember.id) return 'The bot cannot moderate itself.';
+  const targetPosition = Number(target.roles?.highest?.position ?? -1);
+  const botPosition = Number(botMember.roles?.highest?.position ?? -1);
+  const actorPosition = Number(actor?.roles?.highest?.position ?? -1);
+  if (botPosition <= targetPosition) return 'Move the SK Moderator role above the target member first.';
+  if (actor?.id !== guildOwnerId && targetPosition >= actorPosition) return 'You cannot moderate a member whose highest role is equal to or above your own.';
+  return null;
+}
 
 export const AI_TOOL_ALLOWLIST = Object.freeze([
   {
@@ -104,6 +116,78 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
         additionalProperties: false
       }
     }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_server_structure',
+      description: 'Read channels and roles in the current server. Never changes anything.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_text_channel',
+      description: 'Prepare deleting a text channel. Requires Manage Channels and one-time confirmation.',
+      parameters: { type: 'object', properties: { channel_id: { type: 'string', minLength: 17, maxLength: 22 } }, required: ['channel_id'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_role',
+      description: 'Prepare creating a Discord role without Administrator permissions. Requires confirmation.',
+      parameters: { type: 'object', properties: { name: { type: 'string', minLength: 1, maxLength: 100 }, color: { type: 'integer', minimum: 0, maximum: 16777215 } }, required: ['name'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_role',
+      description: 'Prepare deleting a Discord role after hierarchy and managed-role checks. Requires confirmation.',
+      parameters: { type: 'object', properties: { role_id: { type: 'string', minLength: 17, maxLength: 22 } }, required: ['role_id'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'moderate_member',
+      description: 'Prepare kicking, banning, or timing out a member. Requires Discord permissions, hierarchy checks, and confirmation.',
+      parameters: { type: 'object', properties: { member_id: { type: 'string', minLength: 17, maxLength: 22 }, operation: { type: 'string', enum: ['kick', 'ban', 'timeout'] }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 60, maximum: 2419200 } }, required: ['member_id', 'operation'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_fleet_rooms',
+      description: 'Read active SK Fleet Tools rooms and current player rosters.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fleet_room_action',
+      description: 'Prepare a validated Fleet Tools room action such as kick, ban, force_spec, or broadcast. Requires confirmation.',
+      parameters: { type: 'object', properties: { room_id: { type: 'string', minLength: 1, maxLength: 100 }, fleet_action: { type: 'string', enum: ['kick', 'ban', 'unban', 'force_spec', 'give_admin', 'remove_admin', 'ghost', 'give_ship', 'private_message', 'bf_ban', 'force_spec_all', 'broadcast', 'require_ship', 'unrequire_ship', 'afk_on', 'afk_off', 'set_public', 'set_tick_throttle', 'set_rate_limit'] }, id: { type: 'integer', minimum: 0, maximum: 255 }, uuid: { type: 'string', maxLength: 128 }, name: { type: 'string', maxLength: 128 }, reason: { type: 'string', maxLength: 160 }, text: { type: 'string', maxLength: 240 }, public: { type: 'boolean' }, shipType: { type: 'integer', minimum: 101, maximum: 704 }, value: { type: 'integer', minimum: 0, maximum: 60 } }, required: ['room_id', 'fleet_action'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fleet_stop_room',
+      description: 'Prepare stopping an active Fleet Tools room. Requires confirmation.',
+      parameters: { type: 'object', properties: { room_id: { type: 'string', minLength: 1, maxLength: 100 } }, required: ['room_id'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_bot_health',
+      description: 'Read AI provider, SQLite, Discord, and Fleet configuration health. Never changes anything.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false }
+    }
   }
 ]);
 
@@ -146,6 +230,65 @@ async function validateAction(context, action, args, db) {
       if (!parent || parent.type !== ChannelType.GuildCategory || parent.guildId !== guild.id) throw new Error('The selected parent must be a category in this server.');
     }
     return { args: { name, topic: String(args.topic || '').replace(/\u0000/gu, '').slice(0, 1024), parentCategoryId: parent?.id || null }, actor, botMember, config };
+  }
+
+  if (action === 'delete_text_channel') {
+    if (!hasPermission(actor, PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) throw new Error('Manage Channels is required for both you and SK Moderator.');
+    const channelId = args.channel_id || args.channelId;
+    if (!SNOWFLAKE.test(String(channelId))) throw new Error('Invalid channel ID.');
+    const channel = await guild.channels.fetch(String(channelId), { force: true });
+    if (!channel || channel.guildId !== guild.id || !channel.delete) throw new Error('Choose a deletable channel in this server.');
+    if (channel.id === guild.systemChannelId || channel.id === guild.rulesChannelId) throw new Error('System and rules channels must be changed manually first.');
+    return { args: { channelId: channel.id, channelName: channel.name }, actor, botMember, config };
+  }
+
+  if (action === 'create_role') {
+    if (!hasPermission(actor, PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
+    const name = String(args.name || '').replace(/[\u0000-\u001f\u007f]/gu, ' ').trim().slice(0, 100);
+    if (!name) throw new Error('Role name cannot be empty.');
+    const color = Number.isInteger(args.color) && args.color >= 0 && args.color <= 0xffffff ? args.color : 0;
+    return { args: { name, color }, actor, botMember, config };
+  }
+
+  if (action === 'delete_role') {
+    if (!hasPermission(actor, PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
+    const roleId = args.role_id || args.roleId;
+    if (!SNOWFLAKE.test(String(roleId))) throw new Error('Invalid role ID.');
+    const role = await guild.roles.fetch(String(roleId), { force: true });
+    if (!role || role.id === guild.id || role.managed) throw new Error('The selected role cannot be deleted.');
+    if (Number(role.position) >= Number(botMember.roles.highest.position)) throw new Error('Move SK Moderator above this role first.');
+    if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && actor.id !== guild.ownerId) throw new Error('Only the server owner may delete an Administrator role.');
+    return { args: { roleId: role.id, roleName: role.name }, actor, botMember, config };
+  }
+
+  if (action === 'moderate_member') {
+    const operation = String(args.operation || '');
+    const permissions = { kick: PermissionFlagsBits.KickMembers, ban: PermissionFlagsBits.BanMembers, timeout: PermissionFlagsBits.ModerateMembers };
+    if (!permissions[operation]) throw new Error('Unsupported member moderation operation.');
+    if (!hasPermission(actor, permissions[operation]) || !hasPermission(botMember, permissions[operation])) throw new Error('The required Discord moderation permission is missing.');
+    const memberId = args.member_id || args.memberId;
+    if (!SNOWFLAKE.test(String(memberId))) throw new Error('Invalid member ID.');
+    const member = await guild.members.fetch({ user: String(memberId), force: true });
+    const safety = targetSafetyError({ actor, target: member, botMember, guildOwnerId: guild.ownerId });
+    if (safety) throw new Error(safety);
+    const reason = String(args.reason || 'SK AI moderation action').replace(/[\r\n\u0000]/gu, ' ').slice(0, 300);
+    const durationSeconds = Number.isInteger(args.duration_seconds) ? Math.max(60, Math.min(2419200, args.duration_seconds)) : 600;
+    return { args: { memberId: member.id, memberLabel: member.displayName, operation, reason, durationSeconds }, actor, botMember, config };
+  }
+
+  if (action === 'fleet_room_action' || action === 'fleet_stop_room') {
+    const roomId = String(args.room_id || args.roomId || '').trim();
+    if (!/^[a-zA-Z0-9-]{1,100}$/u.test(roomId)) throw new Error('Invalid Fleet room ID.');
+    if (action === 'fleet_stop_room') return { args: { roomId }, actor, botMember, config };
+    const fleetAction = String(args.fleet_action || args.fleetAction || '');
+    const allowed = new Set(['kick','ban','unban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban','force_spec_all','broadcast','require_ship','unrequire_ship','afk_on','afk_off','set_public','set_tick_throttle','set_rate_limit']);
+    if (!allowed.has(fleetAction)) throw new Error('Unsupported Fleet control action.');
+    const payload = { roomId, fleetAction };
+    for (const key of ['id','uuid','name','reason','text','public','shipType','value']) if (args[key] !== undefined) payload[key] = args[key];
+    if (['kick','ban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban'].includes(fleetAction) && (!Number.isInteger(payload.id) || !payload.uuid)) throw new Error('Fleet player id and current session UUID are required.');
+    if (['ban','kick'].includes(fleetAction) && !payload.name) throw new Error('Refresh the roster and provide the current player name.');
+    if (fleetAction === 'private_message' && (!payload.text || /[\r\n]/u.test(payload.text))) throw new Error('Fleet private messages must be one line.');
+    return { args: payload, actor, botMember, config };
   }
 
   if (action === 'send_channel_message') {
@@ -208,6 +351,11 @@ async function validateAction(context, action, args, db) {
 }
 
 export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db }) {
+  let fleetClient;
+  const getFleetClient = () => {
+    if (!fleetClient) fleetClient = createFleetClient();
+    return fleetClient;
+  };
   return async function executeTool(name, rawArgs, context) {
     if (!AI_TOOL_ALLOWLIST.some(tool => tool.function.name === name)) throw new Error('Tool is not allowlisted.');
     const args = parseArgs(rawArgs);
@@ -239,6 +387,21 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db })
       const query = String(args.query || '').trim();
       if (query.length > 200) throw new Error('Memory search query cannot exceed 200 characters.');
       return { trust: 'SERVER_MEMORY_REFERENCE_ONLY', items: db.listGuildMemory(context.guild.id, query) };
+    }
+    if (name === 'list_server_structure') {
+      const guild = context.guild;
+      return {
+        channels: guild.channels.cache.map(channel => ({ id: channel.id, name: channel.name, type: channel.type, parentId: channel.parentId || null })).slice(0, 500),
+        roles: guild.roles.cache.map(role => ({ id: role.id, name: role.name, position: role.position, managed: role.managed })).sort((a, b) => b.position - a.position).slice(0, 250)
+      };
+    }
+    if (name === 'get_fleet_rooms') {
+      return await getFleetClient().listRooms({ guildId: context.guild.id, discordUserId: context.actorId });
+    }
+    if (name === 'get_bot_health') {
+      let fleet = { configured: false };
+      try { getFleetClient(); fleet = { configured: true }; } catch (error) { fleet.error = error.message; }
+      return { discord: { connected: Boolean(context.guild?.available), guildId: context.guild?.id }, database: { available: Boolean(db) }, fleet };
     }
 
     const actionName = name;
@@ -275,6 +438,36 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     const channel = await guild.channels.fetch(validated.args.channelId, { force: true });
     await channel.send({ content: validated.args.content, allowedMentions: { parse: [] } });
     return { message: 'Message sent to #' + channel.name, channelId: channel.id };
+  }
+  if (item.action === 'delete_text_channel') {
+    const channel = await guild.channels.fetch(validated.args.channelId, { force: true });
+    await channel.delete('SK AI Assistant action confirmed by ' + actorId);
+    return { message: 'Deleted channel #' + validated.args.channelName, channelId: validated.args.channelId };
+  }
+  if (item.action === 'create_role') {
+    const role = await guild.roles.create({ name: validated.args.name, color: validated.args.color, reason: 'SK AI Assistant action confirmed by ' + actorId });
+    return { message: 'Created role @' + role.name, roleId: role.id };
+  }
+  if (item.action === 'delete_role') {
+    const role = await guild.roles.fetch(validated.args.roleId, { force: true });
+    await role.delete('SK AI Assistant action confirmed by ' + actorId);
+    return { message: 'Deleted role @' + validated.args.roleName, roleId: validated.args.roleId };
+  }
+  if (item.action === 'moderate_member') {
+    const member = await guild.members.fetch({ user: validated.args.memberId, force: true });
+    const reason = validated.args.reason;
+    if (validated.args.operation === 'kick') await member.kick(reason);
+    else if (validated.args.operation === 'ban') await member.ban({ reason, deleteMessageSeconds: 0 });
+    else await member.timeout(validated.args.durationSeconds * 1000, reason);
+    return { message: validated.args.operation + ' applied to ' + validated.args.memberLabel, memberId: validated.args.memberId };
+  }
+  if (item.action === 'fleet_room_action' || item.action === 'fleet_stop_room') {
+    const client = createFleetClient();
+    const identity = { guildId: guild.id, discordUserId: actorId };
+    const result = item.action === 'fleet_stop_room'
+      ? await client.stop(validated.args.roomId, identity)
+      : await client.control(validated.args.roomId, validated.args.fleetAction, Object.fromEntries(Object.entries(validated.args).filter(([key]) => !['roomId', 'fleetAction'].includes(key))), identity);
+    return { message: item.action === 'fleet_stop_room' ? 'Fleet room stopped.' : 'Fleet action completed.', result };
   }
   if (item.action === 'remember_server_fact') {
     const saved = db.saveGuildMemory(guild.id, validated.args.key, validated.args.content);
