@@ -274,6 +274,7 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
     'forget_server_fact',
     'create_text_channel',
     'send_channel_message',
+    'send_direct_message',
     'manage_member_role',
     'list_server_structure',
     'delete_text_channel',
@@ -607,6 +608,73 @@ test('verified server owner executes allowed Discord actions immediately without
     executor('create_channel', JSON.stringify({ name: 'Blocked', channel_type: 'text' }), context),
     /Manage Channels/u
   );
+});
+
+test('server owner can send one direct message to a mentioned member immediately; other admins retain confirmation', async () => {
+  const owner = { id: 'guild-owner-dm', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
+  const admin = { id: 'guild-admin-dm', permissions: { has: permission => permission === PermissionFlagsBits.Administrator }, roles: { highest: { position: 5 } } };
+  const bot = { id: 'bot-dm', permissions: { has: () => false }, roles: { highest: { position: 20 } } };
+  const targetId = '12345678901234567';
+  const sentMessages = [];
+  const target = {
+    id: targetId,
+    displayName: 'SK~ Abdelalim',
+    user: {
+      username: 'abdelalim',
+      send: async payload => {
+        sentMessages.push(payload);
+        return { id: 'dm-message-1' };
+      }
+    }
+  };
+  const guild = {
+    id: 'guild-dm',
+    ownerId: owner.id,
+    members: {
+      fetch: async ({ user }) => ({ [owner.id]: owner, [admin.id]: admin, [targetId]: target })[String(user)] || null,
+      fetchMe: async () => bot
+    },
+    channels: { cache: new Map() },
+    roles: { cache: new Map() }
+  };
+  const audits = [];
+  const getGuildConfig = () => ({});
+  const isAdmin = () => false;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: { audit: entry => audits.push(entry) } });
+  const context = {
+    guild,
+    actorId: owner.id,
+    getGuildConfig,
+    isAdmin,
+    discordMentions: {
+      people: [{ id: targetId, name: 'SK~ Abdelalim', displayName: 'SK~ Abdelalim', username: 'abdelalim', label: 'SK~ Abdelalim (@abdelalim)', aliases: ['SK~ Abdelalim', 'abdelalim'] }],
+      channels: [],
+      roles: []
+    }
+  };
+
+  const result = await executor('send_direct_message', JSON.stringify({
+    member_name: 'SK~ Abdelalim (@abdelalim)',
+    content: 'Hi bro'
+  }), context);
+
+  assert.equal(result.status, 'executed');
+  assert.equal(result.ownerDirectExecution, true);
+  assert.equal(result.result.message, 'Direct message sent to SK~ Abdelalim.');
+  assert.equal(result.result.messageId, 'dm-message-1');
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].content, 'Hi bro');
+  assert.deepEqual(sentMessages[0].allowedMentions, { parse: [], users: [], roles: [], repliedUser: false });
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].details.confirmationBypassed, true);
+
+  const adminProposal = await executor('send_direct_message', JSON.stringify({
+    member_name: 'SK~ Abdelalim (@abdelalim)',
+    content: 'A separate admin request'
+  }), { ...context, actorId: admin.id });
+  assert.equal(adminProposal.status, 'awaiting_confirmation');
+  assert.equal(sentMessages.length, 1);
+  assert.ok(AI_TOOL_ALLOWLIST.some(tool => tool.function.name === 'send_direct_message'));
 });
 
 test('Discord People, Channel and Role mentions bind to their exact server entities in AI actions', async () => {
@@ -1095,11 +1163,15 @@ test('assistant conversation regression completes “create an AI channel in com
   const previousEnv = {
     enabled: process.env.SK_AI_ENABLED,
     groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
-    groqKey: process.env.GROQ_API_KEY
+    groqKey: process.env.GROQ_API_KEY,
+    cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflareToken: process.env.CLOUDFLARE_API_TOKEN
   };
   process.env.SK_AI_ENABLED = 'true';
   process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
   process.env.GROQ_API_KEY = 'mock-only-key';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'mock-cloudflare-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'mock-cloudflare-token';
   const actor = { id: 'admin-dialogue', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 10 } } };
   const bot = { id: 'bot-dialogue', permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.Administrator].includes(permission) }, roles: { highest: { position: 20 } } };
   const category = { id: '12345678901234567', name: 'Community', type: ChannelType.GuildCategory, guildId: 'guild-dialogue', parentId: null, position: 1 };
@@ -1117,7 +1189,7 @@ test('assistant conversation regression completes “create an AI channel in com
     roles: { cache: new Map() }
   };
   const completions = [
-    { choices: [{ message: { tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'create_text_channel', arguments: JSON.stringify({ name: 'AI', category_name: 'community' }) } }] } }] },
+    { choices: [{ message: { role: 'assistant', tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'create_text_channel', arguments: JSON.stringify({ name: 'AI', category_name: 'community' }) } }] } }] },
     { choices: [{ message: { content: 'جهزت قناة الذكاء الاصطناعي داخل Community.' } }] }
   ];
   const requests = [];
@@ -1157,7 +1229,9 @@ test('assistant conversation regression completes “create an AI channel in com
     for (const [key, value] of Object.entries({
       SK_AI_ENABLED: previousEnv.enabled,
       SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
-      GROQ_API_KEY: previousEnv.groqKey
+      GROQ_API_KEY: previousEnv.groqKey,
+      CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
+      CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
     })) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

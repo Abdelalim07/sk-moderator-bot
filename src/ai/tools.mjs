@@ -188,6 +188,22 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
   {
     type: 'function',
     function: {
+      name: 'send_direct_message',
+      description: 'Send exactly ONE direct message to ONE explicitly named or mentioned current member of this server. This is for ordinary one-off messages, not repeated or bulk DM campaigns. The authenticated server owner can send it immediately; other server administrators get the normal confirmation step. Discord user/role mentions in the message never trigger notifications.',
+      parameters: {
+        type: 'object',
+        properties: {
+          member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable server member name or resolved Discord mention. Never provide a Discord ID.' },
+          content: { type: 'string', minLength: 1, maxLength: 1500 }
+        },
+        required: ['member_name', 'content'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'manage_member_role',
       description: 'Prepare adding or removing a role from a member. Requires administrator authorization, Manage Roles, role hierarchy checks, and one-time confirmation.',
       parameters: {
@@ -789,6 +805,19 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     return { args: { channelId: channel.id, channelName: channel.name, content }, actor, botMember, config };
   }
 
+  if (action === 'send_direct_message') {
+    const member = args.memberId
+      ? await guild.members.fetch({ user: String(args.memberId), force: true })
+      : await resolveMemberByName(guild, args.member_name || args.memberName);
+    if (!member?.id || typeof member.user?.send !== 'function') throw new Error('Choose one current server member whose account can receive direct messages.');
+    const content = String(args.content || '').replace(/\u0000/gu, '').trim();
+    if (!content || content.length > 1500) throw new Error('Direct message must contain 1–1500 characters.');
+    return {
+      args: { memberId: member.id, memberLabel: member.displayName || member.user.username || member.id, content },
+      actor, botMember, config
+    };
+  }
+
   if (action === 'manage_member_role') {
     if (!actorHasPermission(PermissionFlagsBits.ManageRoles)) throw new Error('Your Discord account needs Manage Roles.');
     if (!hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('SK Moderator needs Manage Roles.');
@@ -1021,6 +1050,21 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     const channel = await guild.channels.fetch(validated.args.channelId, { force: true });
     await channel.send({ content: validated.args.content, allowedMentions: { parse: [] } });
     return { message: 'Message sent to #' + channel.name, channelId: channel.id };
+  }
+  if (item.action === 'send_direct_message') {
+    const member = await guild.members.fetch({ user: validated.args.memberId, force: true });
+    if (!member?.user || typeof member.user.send !== 'function') {
+      throw new Error('The selected member cannot receive a direct message.');
+    }
+    const sent = await member.user.send({
+      content: validated.args.content,
+      allowedMentions: { parse: [], users: [], roles: [], repliedUser: false }
+    });
+    return {
+      message: 'Direct message sent to ' + validated.args.memberLabel + '.',
+      memberId: validated.args.memberId,
+      messageId: sent.id
+    };
   }
   if (item.action === 'delete_text_channel') {
     const channel = await guild.channels.fetch(validated.args.channelId, { force: true });
