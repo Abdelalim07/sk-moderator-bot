@@ -1352,7 +1352,7 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
     assert.equal(requests[1].temperature, 1.1);
     assert.equal(requests[1].top_p, 0.95);
-    assert.equal(requests[1].tools, undefined);
+    assert.deepEqual(requests[1].tools, []);
     const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
     assert.equal(replyCount, 1);
@@ -1484,7 +1484,7 @@ test('assistant conversation regression completes “create an AI channel in com
     assert.equal(requests[1].top_p, 1);
     assert.equal(requests[2].temperature, 1.1);
     assert.equal(requests[2].top_p, 0.95);
-    assert.equal(requests[2].tools, undefined);
+    assert.deepEqual(requests[2].tools, []);
     const createTool = requests[0].tools.find(tool => tool.function.name === 'create_text_channel');
     assert.ok(createTool.function.parameters.properties.category_name);
     assert.equal(createTool.function.parameters.properties.parent_category_id, undefined);
