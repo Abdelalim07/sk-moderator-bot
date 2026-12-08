@@ -8,7 +8,7 @@ Terms and limits can change. Verify provider dashboards before enabling the feat
 - Endpoint: Groq OpenAI-compatible chat completions.
 - Groq's published rate-limit table lists 1,000 requests/day and 8,000 tokens/minute for this model in the Developer-plan table. This is not a guarantee for the Free plan. The exact account limits are visible in the account console and are returned in rate-limit headers.
 - The application uses conservative local caps and reads provider rate-limit headers. It stops at 90% of the known limit where available.
-- Enable Zero Data Retention manually in Groq Console > Data Controls. ZDR is not activated by the API key. Verify that the account shows ZDR enabled before using real Discord content.
+- Enable Zero Data Retention manually in Groq Console > Data Controls. ZDR is not activated by the API key. Verify that the account shows ZDR enabled before using real Discord content. The application ignores GROQ_API_KEY unless SK_AI_GROQ_ZDR_CONFIRMED=true, so no prompt is sent to Groq before the owner explicitly confirms the setting.
 - Prompt Guard model: meta-llama/llama-prompt-guard-2-86m. It is a signal only, not a policy gate, and its Arabic performance is not assumed.
 
 Official references:

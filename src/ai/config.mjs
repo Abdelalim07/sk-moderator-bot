@@ -17,7 +17,7 @@ export function isAIEnabled(env = process.env) {
 export function getAIConfig(env = process.env) {
   return {
     enabled: isAIEnabled(env),
-    groqKey: String(env.GROQ_API_KEY || '').trim(),
+    groqKey: String(env.SK_AI_GROQ_ZDR_CONFIRMED || '').toLowerCase() === 'true' ? String(env.GROQ_API_KEY || '').trim() : '',
     groqModel: String(env.SK_AI_GROQ_MODEL || 'openai/gpt-oss-120b').trim(),
     cloudflareAccountId: String(env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
     cloudflareToken: String(env.CLOUDFLARE_API_TOKEN || '').trim(),

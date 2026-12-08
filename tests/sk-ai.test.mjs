@@ -44,6 +44,8 @@ test('AI feature is disabled by default and uses only the approved model default
   const config = getAIConfig({});
   assert.equal(config.groqModel, 'openai/gpt-oss-120b');
   assert.equal(config.cloudflareModel, '@cf/openai/gpt-oss-20b');
+  assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key' }).groqKey, '');
+  assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key', SK_AI_GROQ_ZDR_CONFIRMED: 'true' }).groqKey, 'placeholder-key');
 });
 
 test('SQLite stores server instructions, usage and audit without member-profile tables', async () => {

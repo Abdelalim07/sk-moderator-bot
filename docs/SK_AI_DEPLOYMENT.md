@@ -18,18 +18,18 @@ The existing Railway service uses BOT_DATA_DIR=/app/data and the already-mounted
 
 1. Create a Groq API key on the Free plan without upgrading or adding a payment method.
 2. In Groq Console, open Data Controls and enable Zero Data Retention. Confirm it is active.
-3. Create a Cloudflare Workers AI API token with Workers AI Read and Workers AI Edit permissions. Do not enable Workers Paid or prepaid credits.
-4. Create a Tavily Researcher API key. Keep Pay As You Go disabled.
-5. Optionally create an Exa API key using the free monthly credits. Do not add a payment method or buy credits.
-6. Add values directly in Railway Variables. Never paste secrets into Discord, GitHub, or ChatGPT.
+3. Set SK_AI_GROQ_ZDR_CONFIRMED=true in Railway Variables only after that confirmation.
+4. Create a Cloudflare Workers AI API token with Workers AI Read and Workers AI Edit permissions. Do not enable Workers Paid or prepaid credits.
+5. Create a Tavily Researcher API key. Keep Pay As You Go disabled.
+6. Optionally create an Exa API key using the free monthly credits. Do not add a payment method or buy credits.
+7. Add values directly in Railway Variables. Never paste secrets into Discord, GitHub, or ChatGPT.
 
-Required variables:
+Required variables depend on enabled providers:
 - SK_AI_ENABLED=true
-- GROQ_API_KEY
-- CLOUDFLARE_ACCOUNT_ID
-- CLOUDFLARE_API_TOKEN
-- TAVILY_API_KEY
-- EXA_API_KEY (optional fallback)
+- GROQ_API_KEY and SK_AI_GROQ_ZDR_CONFIRMED=true (only after verifying Groq ZDR)
+- CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (fallback)
+- TAVILY_API_KEY (search)
+- EXA_API_KEY (optional search fallback)
 
 Model defaults are in .env.example.
 
