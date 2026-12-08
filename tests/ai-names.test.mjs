@@ -27,6 +27,7 @@ test('ambiguous matches return one bounded choice set instead of guessing', () =
 test('channel naming inherits the dominant emoji separator used by sibling channels', () => {
   assert.equal(inferChannelName('AI', ['💬・general', '📢・announcements', '🎮・games']), '🤖・ai');
   assert.equal(inferChannelName('🤖・ai', ['💬・general']), '🤖・ai');
+  assert.equal(inferChannelName('💬・AI/Chat', []), '💬・ai-chat');
 });
 
 test('missing names are explicit and never converted into IDs', () => {
