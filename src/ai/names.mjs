@@ -68,20 +68,21 @@ const STYLE_PREFIX = /^\s*(?:\p{Extended_Pictographic}(?:\uFE0F|\uFE0E|\u200D\p{
 export function inferChannelName(requestedName, siblingNames = []) {
   const raw = String(requestedName ?? '').normalize('NFKC').trim();
   if (!raw) throw new Error('Channel name is required.');
-  if (STYLE_PREFIX.test(raw)) return raw.slice(0, 90);
-
+  const explicitStyle = STYLE_PREFIX.exec(raw);
   const separators = new Map();
   for (const sibling of siblingNames) {
     const match = STYLE_PREFIX.exec(String(sibling ?? ''));
     if (match) separators.set(match[1], (separators.get(match[1]) || 0) + 1);
   }
   const separator = [...separators.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-  const normalized = raw
+  const prefix = explicitStyle ? explicitStyle[0].trim() : separator ? '🤖' + separator : '';
+  const base = explicitStyle ? raw.slice(explicitStyle[0].length) : raw;
+  const normalized = base
     .toLocaleLowerCase('und')
     .replace(/\s+/gu, '-')
     .replace(/[^\p{L}\p{N}_-]/gu, '-')
     .replace(/-+/gu, '-')
     .replace(/^-|-$/gu, '');
   if (!normalized) throw new Error('Channel name must contain letters or numbers.');
-  return (separator ? '🤖' + separator : '') + normalized.slice(0, separator ? 86 : 90);
+  return prefix + normalized.slice(0, Math.max(1, 90 - prefix.length));
 }
