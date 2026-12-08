@@ -5,7 +5,6 @@ import { createFleetClient } from './fleet.mjs';
 import { hostFleetDuel } from '../../discord-bot/fleet-duel.mjs';
 import { resolveNamedEntity, inferChannelName } from './names.mjs';
 
-const SNOWFLAKE = /^\d{17,22}$/u;
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
 const safeName = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, '-').replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 90);
 function resolveNamed(items, requested, label, getName = item => item?.name) {
@@ -240,13 +239,6 @@ async function fetchActorContext(guild, actorId) {
   return { actor, botMember };
 }
 
-async function assertAdmin(context) {
-  const { guild, actor, getGuildConfig, isAdmin } = context;
-  const config = getGuildConfig(guild.id);
-  if (!isAdmin(actor, config, guild.ownerId)) throw new Error('Administrator access is required for this action.');
-  return { config, actor };
-}
-
 async function validateAction(context, action, args, db, getFleetClient = () => createFleetClient()) {
   const { guild, actorId } = context;
   const { actor, botMember } = await fetchActorContext(guild, actorId);
@@ -342,7 +334,12 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     for (const key of ['reason','text','public','shipType','value']) if (args[key] !== undefined) payload[key] = args[key];
     const playerActions = new Set(['kick','ban','force_spec','give_admin','remove_admin','ghost','give_ship','private_message','bf_ban']);
     if (playerActions.has(fleetAction)) {
-      const player = resolveNamed(room.players || [], args.player_name || args.playerName || args.name, 'player');
+      const requestedPlayer = args.player_name || args.playerName || args.name;
+      if (!requestedPlayer) {
+        const availablePlayers = (Array.isArray(room.players) ? room.players : []).map(player => String(player.name || '')).filter(Boolean).slice(0, 12);
+        throw new Error('Choose a player by name. Current roster: ' + (availablePlayers.join(' / ') || 'no players are currently in this room') + '.');
+      }
+      const player = resolveNamed(room.players || [], requestedPlayer, 'player');
       payload.id = Number(player.id);
       payload.uuid = String(player.uuid || '');
       payload.name = String(player.name || '');
