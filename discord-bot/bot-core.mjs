@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, Partials, EmbedBuilder, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ChannelType } from 'discord.js';
+import { Client, GatewayIntentBits, Partials, EmbedBuilder, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ChannelType, MessageFlags } from 'discord.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,6 +10,8 @@ import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parse
 import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
 import { isDuelAuthorized, grantDuelAccess, revokeDuelAccess, listDuelAccess } from './duel-access.mjs';
 import { hostFleetDuel, resolveDuelPreset, parseDuelHostArgs } from './fleet-duel.mjs';
+import { recordTiming, incrementCounter } from './performance.mjs';
+import { deferInteraction, replyToInteraction } from './interaction-response.mjs';
 import { parseRoleOperations, resolveRoleOperations, roleHierarchyError, applyRoleOperations, summarizeRoleResults, withRoleMutationLock } from './role-management.mjs';
 
 const aliases = {
@@ -296,7 +298,7 @@ async function punish(message, config, commandName, label, member, reason, opera
 async function interactionAsMessage(interaction, actorMember) {
   const options = interaction.options;
   const user = options.getUser('user');
-  const targetMember = user ? await interaction.guild.members.fetch(user.id).catch(() => null) : null;
+  const targetMember = user ? (interaction.guild.members.cache.get(user.id) || await interaction.guild.members.fetch(user.id).catch(() => null)) : null;
   const role = options.getRole('role');
   const selectedChannel = options.getChannel('channel');
   const destinationChannel = options.getChannel('destination_channel');
@@ -346,17 +348,14 @@ async function interactionAsMessage(interaction, actorMember) {
       channels: { first: () => selectedChannel || destinationChannel || null, find: predicate => [selectedChannel, destinationChannel].find(channel => channel && predicate(channel)) || null },
     },
     delete: async () => {},
-    reply: payload => {
-      const data = { ...payload, ephemeral: payload?.ephemeral ?? true };
-      return interaction.replied || interaction.deferred ? interaction.followUp(data) : interaction.reply(data);
-    },
+    reply: payload => replyToInteraction(interaction, payload, MessageFlags.Ephemeral),
   };
 }
 export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
   let trackerTimer;
   const applyPresence = () => client.user?.setPresence({ status: 'dnd', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
-  client.once('ready', async () => {
+  client.once('clientReady', async () => {
     applyPresence();
     for (const guild of client.guilds.cache.values()) {
       guildConfig(guild.id);
@@ -368,8 +367,9 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   });
   client.on('shardResume', () => applyPresence());
   let executeCommand;
+  let runCommand;
   client.on('messageCreate', message => {
-    void executeCommand(message).catch(error => {
+    void runCommand(message, 'prefix').catch(error => {
       console.error('[SK Command] Prefix handler failed:', error);
       void reply(message, 'Command failed', friendlyDiscordError(error), 0xef4444);
     });
@@ -379,6 +379,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     const config = guildConfig(message.guild.id);
     const cmd = message.commandName ? { name: message.commandName, args: message.commandArgs || [] } : parse(message, config);
     if (!cmd) return;
+    message.performanceCommandName = cmd.name;
     if (!aliases[cmd.name]) return reply(message, 'Unknown command', `Use **${config.prefix}help** to see available commands.`, 0xef4444);
     if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', 0xef4444);
     if (config.commands?.[cmd.name]?.autoDelete && typeof message.delete === 'function') await message.delete().catch(() => {});
@@ -456,6 +457,12 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       const attempt = replay ? previous : { preset, channelName: duelOptions.channelName || null, key: randomUUID(), at: rateNow };
       config.duelLaunchAttempts[message.author.id] = attempt;
       await persist();
+      const progressMessage = message.commandName ? null : await message.reply({
+        embeds: [embed('SK FLEET DUEL REQUEST RECEIVED', 'Fleet is preparing your private room. I will update this message when the result is confirmed.', 0x941b2b)],
+      }).catch(() => null);
+      const finishDuelReply = (title, description, color) => progressMessage
+        ? progressMessage.edit({ embeds: [embed(title, description, color)] }).catch(() => reply(message, title, description, color))
+        : reply(message, title, description, color);
       try {
         const room = await hostFleetDuel({ preset, channelName: duelOptions.channelName, guildId: message.guild.id, discordUserId: message.author.id, requestId: attempt.key });
         delete config.duelLaunchAttempts[message.author.id];
@@ -463,13 +470,13 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, roomId: room.id, status: room.status }, {
           title: 'Fleet Duel hosted', description: '**' + preset + '** · ' + room.id + ' · requested by <@' + message.author.id + '>', color: 0x23a55a,
         });
-        return reply(message, 'SK FLEET DUEL HOSTED', '**Preset:** ' + preset + '\n**Room:** ' + (room.name || preset) + '\n**Room ID:** ' + room.id + '\n**Status:** ' + room.status + '\n**Host:** <@' + message.author.id + '>\n**Join:** ' + room.invite + '\n\nThe Fleet backend confirmed the live room invitation.', 0x23a55a);
+        return finishDuelReply('SK FLEET DUEL HOSTED', '**Preset:** ' + preset + '\n**Room:** ' + (room.name || preset) + '\n**Room ID:** ' + room.id + '\n**Status:** ' + room.status + '\n**Host:** <@' + message.author.id + '>\n**Join:** ' + room.invite + '\n\nThe Fleet backend confirmed the live room invitation.', 0x23a55a);
       } catch (error) {
         if (!error.uncertain && error.status !== 504) { delete config.duelLaunchAttempts[message.author.id]; await persist(); }
         recordAudit(message.client, { type: 'duel-host', guildId: message.guild.id, executorId: message.author.id, preset, status: 'failed', code: error.code || 'HOST_FAILED' }, {
           title: 'Fleet Duel hosting failed', description: '**' + preset + '** · requested by <@' + message.author.id + '> · ' + (error.code || 'HOST_FAILED'), color: 0xef4444,
         });
-        return reply(message, 'DUEL HOSTING FAILED', (error.message || 'The Fleet hosting service is unavailable.') + '\n\n' + (error.uncertain || error.status === 504 ? 'The result may be uncertain. Re-run the same preset shortly to safely reuse the request ID; check Hosted Rooms before choosing another preset.' : 'No successful hosting confirmation was received.'), 0xef4444);
+        return finishDuelReply('DUEL HOSTING FAILED', (error.message || 'The Fleet hosting service is unavailable.') + '\n\n' + (error.uncertain || error.status === 504 ? 'The result may be uncertain. Re-run the same preset shortly to safely reuse the request ID; check Hosted Rooms before choosing another preset.' : 'No successful hosting confirmation was received.'), 0xef4444);
       }
     }
 
@@ -704,28 +711,49 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       }
     }
   };
+  runCommand = async (message, source) => {
+    const startedAt = performance.now();
+    try {
+      return await executeCommand(message);
+    } catch (error) {
+      incrementCounter('command.errors');
+      throw error;
+    } finally {
+      const durationMs = performance.now() - startedAt;
+      recordTiming(source === 'slash' ? 'command.slash' : 'command.prefix', durationMs);
+      const commandName = source === 'slash' ? message.commandName : message.performanceCommandName;
+      if (commandName) recordTiming('command.' + commandName, durationMs);
+    }
+  };
   client.on('interactionCreate', async interaction => {
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('sk-help:')) {
       const ownerId = interaction.customId.slice('sk-help:'.length);
       if (interaction.user.id !== ownerId) {
-        await interaction.reply({ content: 'This command menu belongs to another user.', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: 'This command menu belongs to another user.', flags: MessageFlags.Ephemeral }).catch(() => {});
         return;
       }
       await interaction.update(helpPayload(interaction.values[0], guildConfig(interaction.guildId), ownerId)).catch(async () => {
-        if (!interaction.replied && !interaction.deferred) await interaction.reply({ content: 'This menu has expired. Run /help again.', ephemeral: true }).catch(() => {});
+        if (!interaction.replied && !interaction.deferred) await interaction.reply({ content: 'This menu has expired. Run /help again.', flags: MessageFlags.Ephemeral }).catch(() => {});
       });
       return;
     }
     if (!interaction.isChatInputCommand() || !interaction.guild || interaction.user.bot) return;
+    const receivedAt = performance.now();
     try {
-      const actorMember = await interaction.guild.members.fetch(interaction.user.id);
+      const acknowledged = await deferInteraction(interaction, MessageFlags.Ephemeral);
+      if (acknowledged) recordTiming('interaction.ack', performance.now() - receivedAt);
+      const actorMember = interaction.guild.members.cache.get(interaction.user.id)
+        || await interaction.guild.members.fetch(interaction.user.id);
       const message = await interactionAsMessage(interaction, actorMember);
-      await executeCommand(message);
+      await runCommand(message, 'slash');
     } catch (error) {
+      incrementCounter('interaction.errors');
+      if (!interaction.deferred && !interaction.replied) incrementCounter('interaction.ack_errors');
       console.error('[SK Command] Slash handler failed:', error);
-      const payload = { embeds: [embed('Command failed', friendlyDiscordError(error), 0xef4444)], ephemeral: true };
-      if (interaction.replied || interaction.deferred) await interaction.followUp(payload).catch(() => {});
-      else await interaction.reply(payload).catch(() => {});
+      const payload = { embeds: [embed('Command failed', friendlyDiscordError(error), 0xef4444)] };
+      await replyToInteraction(interaction, payload, MessageFlags.Ephemeral).catch(() => {});
+    } finally {
+      recordTiming('interaction.total', performance.now() - receivedAt);
     }
   });
   client.on('guildMemberAdd', member => recordAudit(client, { type: 'member-join', guildId: member.guild.id, userId: member.id }, { kind: 'members', title: 'Member joined', description: `<@${member.id}> joined the server.`, color: 0x23a55a }));

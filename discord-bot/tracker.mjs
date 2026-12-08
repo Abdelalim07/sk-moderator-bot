@@ -2,6 +2,7 @@ import { EmbedBuilder } from 'discord.js';
 import { getState, persist, addLog } from './storage.mjs';
 import { sendSafeDM } from './policy.mjs';
 import { normalizeRooms, normalizePlayerName, gameDurationLabel, trackerDestinations, isDeliveryComplete, shouldRetryDelivery, trackerSessionExpired } from './tracker-core.mjs';
+import { recordTiming, incrementCounter } from './performance.mjs';
 
 const endpoint = process.env.SK_SERVERLIST_URL || 'https://sk-serverlist.pages.dev/';
 const pollMs = Math.max(5000, Number(process.env.SK_POLL_MS || 12000));
@@ -15,6 +16,7 @@ let runtime;
 let previousRoomIds = new Set();
 let initialized = false;
 let polling = false;
+let lastPollErrorLoggedAt = 0;
 
 function endpointUrl(path) {
   return new URL(path, endpoint).toString();
@@ -189,6 +191,7 @@ async function announceNewGame(room) {
 async function poll() {
   if (polling) return;
   polling = true;
+  const startedAt = performance.now();
   try {
     const rooms = await fetchRooms();
     const state = getState();
@@ -234,14 +237,25 @@ async function poll() {
     initialized = true;
     state.rooms = rooms;
     state.telemetry = { ...(state.telemetry || {}), skRooms: rooms.length, skLastSync: now.toISOString(), skLastError: null };
+    lastPollErrorLoggedAt = 0;
     await persist();
   } catch (error) {
     const state = getState();
+    const previousError = state.telemetry?.skLastError || null;
     state.telemetry = { ...(state.telemetry || {}), skLastError: error.message };
-    await persist();
-    console.error('[SK Tracker] Poll failed; the next cycle will retry:', error);
+    incrementCounter('tracker.poll_errors');
+    const now = Date.now();
+    if (previousError !== error.message) {
+      await persist();
+      lastPollErrorLoggedAt = now;
+      console.error('[SK Tracker] Poll failed; the next cycle will retry:', error);
+    } else if (now - lastPollErrorLoggedAt >= 300_000) {
+      lastPollErrorLoggedAt = now;
+      console.error('[SK Tracker] Poll is still failing; retaining the last successful snapshot:', error.message);
+    }
   } finally {
     polling = false;
+    recordTiming('tracker.poll', performance.now() - startedAt);
   }
 }
 export function startTracker(context) {

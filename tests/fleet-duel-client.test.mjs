@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hostFleetDuel, normalizeDuelChannelName, parseDuelHostArgs, resolveDuelPreset } from '../discord-bot/fleet-duel.mjs';
+import { performanceSnapshot } from '../discord-bot/performance.mjs';
 
 const guildId = '11111111111111111';
 const userId = '22222222222222222';
@@ -65,4 +66,25 @@ test('rejects an unknown preset before making a network request', async () => {
     fetchImpl: async () => { called = true; },
   }), /Unknown Duel preset/);
   assert.equal(called, false);
+});
+
+test('records Fleet timeout latency without retrying a non-confirmed host request', async () => {
+  let calls = 0;
+  const before = performanceSnapshot();
+  await assert.rejects(() => hostFleetDuel({
+    preset: 'EU-1', guildId, discordUserId: userId, requestId: key,
+    env: { SK_FLEET_BOT_SECRET: 'test-secret' },
+    fetchImpl: async (_url, options) => {
+      calls += 1;
+      assert.ok(options.signal instanceof AbortSignal);
+      assert.equal(options.signal.aborted, false);
+      const error = new Error('simulated timeout');
+      error.name = 'TimeoutError';
+      throw error;
+    },
+  }), error => error.code === 'NETWORK_UNCERTAIN' && error.uncertain === true);
+  const after = performanceSnapshot();
+  assert.equal(calls, 1);
+  assert.equal(after.counters['fleet.timeouts'], (before.counters['fleet.timeouts'] || 0) + 1);
+  assert.equal(after.timings['fleet.request'].count, (before.timings['fleet.request']?.count || 0) + 1);
 });
