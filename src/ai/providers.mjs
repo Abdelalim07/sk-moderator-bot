@@ -10,6 +10,33 @@ function estimateInputTokens(messages) {
   return Math.ceil(characters * 2) + 800;
 }
 
+function safeProviderError(body, status) {
+  const candidates = [];
+  if (Array.isArray(body?.errors)) {
+    for (const item of body.errors) {
+      if (item && typeof item.message === 'string') candidates.push({
+        code: item.code,
+        message: item.message
+      });
+    }
+  }
+  if (typeof body?.error === 'string') candidates.push({ message: body.error });
+  if (typeof body?.error?.message === 'string') candidates.push({
+    code: body.error.code,
+    message: body.error.message
+  });
+  if (typeof body?.message === 'string') candidates.push({ message: body.message });
+  const first = candidates[0];
+  if (!first) return 'AI provider request failed with HTTP ' + status;
+  const code = first.code === undefined || first.code === null ? '' : ' (' + String(first.code).slice(0, 32) + ')';
+  const message = String(first.message)
+    .replace(/Bearer\\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [redacted]')
+    .replace(/(?:sk|cf)_[A-Za-z0-9_-]{12,}/giu, '[redacted]')
+    .replace(/[\\r\\n\\t]+/gu, ' ')
+    .slice(0, 320);
+  return 'AI provider request failed with HTTP ' + status + code + ': ' + message;
+}
+
 async function postJson(fetchImpl, url, headers, body, timeoutMs) {
   const response = await fetchImpl(url, {
     method: 'POST',
@@ -31,14 +58,103 @@ async function postJson(fetchImpl, url, headers, body, timeoutMs) {
     remainingTokens: readHeaderNumber('x-ratelimit-remaining-tokens')
   };
   if (!response.ok) {
-    const error = new Error('AI provider request failed with HTTP ' + response.status);
+    const error = new Error(safeProviderError(data, response.status));
     error.status = response.status;
+    error.providerBody = data;
+    error.rateLimits = rateLimits;
+    throw error;
+  }
+  if (data?.success === false) {
+    const error = new Error(safeProviderError(data, response.status || 500));
+    error.status = response.status || 500;
     error.providerBody = data;
     error.rateLimits = rateLimits;
     throw error;
   }
   Object.defineProperty(data, '_rateLimits', { value: rateLimits, enumerable: false });
   return data;
+}
+
+const CLOUDFLARE_SCHEMA_KEYS = new Set([
+  'type', 'description', 'properties', 'required', 'enum', 'items', 'additionalProperties'
+]);
+
+function normalizeCloudflareSchema(schema) {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+  const normalized = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (!CLOUDFLARE_SCHEMA_KEYS.has(key)) continue;
+    if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+      normalized.properties = Object.fromEntries(
+        Object.entries(value).map(([name, property]) => [name, normalizeCloudflareSchema(property)])
+      );
+    } else if (key === 'items') {
+      normalized.items = normalizeCloudflareSchema(value);
+    } else if (key === 'additionalProperties' && value && typeof value === 'object') {
+      normalized.additionalProperties = normalizeCloudflareSchema(value);
+    } else {
+      normalized[key] = value;
+    }
+  }
+  return normalized;
+}
+
+function normalizeCloudflareTools(tools) {
+  if (!Array.isArray(tools)) return undefined;
+  return tools.map(tool => {
+    const definition = tool?.function;
+    if (tool?.type !== 'function' || !definition || typeof definition.name !== 'string') {
+      throw new Error('Cloudflare fallback received an invalid function tool definition.');
+    }
+    return {
+      type: 'function',
+      function: {
+        name: definition.name,
+        ...(typeof definition.description === 'string' ? { description: definition.description } : {}),
+        parameters: normalizeCloudflareSchema(definition.parameters || { type: 'object', properties: {} })
+      }
+    };
+  });
+}
+
+function normalizeCloudflareMessages(messages) {
+  if (!Array.isArray(messages)) throw new Error('Cloudflare fallback requires a message array.');
+  return messages.map(message => {
+    if (!message || typeof message !== 'object' || !['system', 'user', 'assistant', 'tool'].includes(message.role)) {
+      throw new Error('Cloudflare fallback received an unsupported conversation message.');
+    }
+    const content = message.content === null || message.content === undefined
+      ? ''
+      : typeof message.content === 'string'
+        ? message.content
+        : Array.isArray(message.content)
+          ? message.content.map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\\n')
+          : String(message.content);
+    const normalized = { role: message.role, content };
+    if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
+      normalized.tool_calls = message.tool_calls.map(call => {
+        if (!call?.id || call?.type !== 'function' || typeof call.function?.name !== 'string') {
+          throw new Error('Cloudflare fallback received an invalid assistant tool call.');
+        }
+        return {
+          id: String(call.id),
+          type: 'function',
+          function: {
+            name: call.function.name,
+            arguments: typeof call.function.arguments === 'string'
+              ? call.function.arguments
+              : JSON.stringify(call.function.arguments ?? {})
+          }
+        };
+      });
+    }
+    if (message.role === 'tool') {
+      if (!message.tool_call_id) throw new Error('Cloudflare fallback received a tool result without its call ID.');
+      normalized.tool_call_id = String(message.tool_call_id);
+    }
+    if (typeof message.name === 'string' && message.role === 'tool') normalized.name = message.name;
+    return normalized;
+  });
 }
 
 function saveGroqRateLimits(db, rateLimits = {}) {
@@ -84,8 +200,8 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
       { authorization: 'Bearer ' + config.cloudflareToken },
       {
         model: config.cloudflareModel,
-        messages,
-        tools,
+        messages: normalizeCloudflareMessages(messages),
+        tools: normalizeCloudflareTools(tools),
         tool_choice: tools?.length ? 'auto' : undefined,
         max_tokens: config.maxOutputTokens,
         temperature: 0.2
