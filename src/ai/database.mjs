@@ -20,6 +20,7 @@ export async function openAIDatabase(dataRoot) {
     'CREATE TABLE IF NOT EXISTS ai_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, actor_id TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL, details_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS ai_server_memory (guild_id TEXT NOT NULL, memory_key TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, memory_key));' +
     'CREATE TABLE IF NOT EXISTS ai_access_settings (guild_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +
+    'CREATE TABLE IF NOT EXISTS ai_channel_access_settings (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, channel_id));' +
     'CREATE TABLE IF NOT EXISTS ai_allowed_senders (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, added_by TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (guild_id, user_id));' +
     'CREATE TABLE IF NOT EXISTS ai_conversations (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, channel_id, user_id));' +
     'CREATE TABLE IF NOT EXISTS ai_dm_campaigns (campaign_key TEXT PRIMARY KEY, scope_key TEXT NOT NULL, guild_id TEXT NOT NULL, actor_id TEXT NOT NULL, role_names_json TEXT NOT NULL, activity_source TEXT NOT NULL, status TEXT NOT NULL, sent_count INTEGER NOT NULL DEFAULT 0, skipped_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, completed_at TEXT);' +
@@ -45,6 +46,8 @@ export async function openAIDatabase(dataRoot) {
   const deleteMemory = db.prepare('DELETE FROM ai_server_memory WHERE guild_id = ? AND memory_key = ?');
   const getAccessSettings = db.prepare('SELECT enabled FROM ai_access_settings WHERE guild_id = ?');
   const setAccessSettings = db.prepare('INSERT INTO ai_access_settings(guild_id, enabled, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at');
+  const getChannelAccessSettings = db.prepare('SELECT enabled FROM ai_channel_access_settings WHERE guild_id = ? AND channel_id = ?');
+  const setChannelAccessSettings = db.prepare('INSERT INTO ai_channel_access_settings(guild_id, channel_id, enabled, updated_by, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(guild_id, channel_id) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at');
   const listAllowedSenders = db.prepare('SELECT user_id, added_by, created_at FROM ai_allowed_senders WHERE guild_id = ? ORDER BY created_at ASC');
   const addAllowedSender = db.prepare('INSERT INTO ai_allowed_senders(guild_id, user_id, added_by, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id, user_id) DO NOTHING');
   const removeAllowedSender = db.prepare('DELETE FROM ai_allowed_senders WHERE guild_id = ? AND user_id = ?');
@@ -144,6 +147,16 @@ export async function openAIDatabase(dataRoot) {
       );
       if (!Number(result.changes || 0)) throw new Error('The campaign reservation is missing or was already finalized.');
       return true;
+    },
+    getAIChannelAccess(guildId, channelId, defaultEnabled = false) {
+      const row = getChannelAccessSettings.get(String(guildId), String(channelId));
+      return row ? Number(row.enabled) === 1 : defaultEnabled === true;
+    },
+    setAIChannelEnabled(guildId, channelId, enabled, actorId) {
+      const id = String(channelId || '').trim();
+      if (!/^\d{17,22}$/u.test(id)) throw new Error('A valid Discord channel ID is required.');
+      setChannelAccessSettings.run(String(guildId), id, enabled === true ? 1 : 0, String(actorId), new Date().toISOString());
+      return enabled === true;
     },
     getGuildAIAccess(guildId) {
       const id = String(guildId);

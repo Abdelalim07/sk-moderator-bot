@@ -12,6 +12,10 @@
 
 The application checks actual Discord membership and permissions. The model is never the authorization authority.
 
+- Every server member may chat without a bot mention in the configured #ai-chat channel. This grants access to conversation only; it does not grant Discord permissions or administrative tool access.
+- Only the actual guild owner may enable or disable the public-chat exception through the AI tool. The setting is stored in SQLite and does not modify Discord channel permission overwrites.
+- Private server structure, live Fleet room/player listings, and internal bot health details require the actual server owner or native Discord Administrator permission.
+
 - AI instruction changes require the existing isAdmin policy: server owner, native Administrator, or a configured Administrator role.
 - Channel creation requires administrator authorization plus Manage Channels for both requester and bot.
 - Channel posting requires administrator authorization, requester Manage Messages, and bot Send Messages in the destination.
@@ -43,7 +47,9 @@ Assistant replies and AI-generated channel posts disable mention parsing. Campai
 - Audit retention is 30 days.
 - Persistent memory is guild-scoped, limited to 100 facts of up to 1,000 characters each, and has no member-profile fields.
 - Memory writes/deletions require an administrator request. The verified owner executes immediately; other administrators use the same one-time confirmation workflow as other changes. Discord mentions/IDs, mass mentions, email addresses, and phone-like contact strings are rejected by the memory writer.
-- No persistent member profiles or per-member memory are stored.
+- No persistent member profiles or per-member long-term memory are stored. Conversation context is isolated by guild, channel, and user, capped at 16 messages, and expires after 30 minutes of inactivity.
+- Shared knowledge is limited to up to 100 non-sensitive, administrator-approved server facts. Public members cannot write shared memory; the assistant never automatically promotes raw member messages into the knowledge store.
+- Public web research is on-demand. The assistant does not update model weights, execute self-modifying code, or grant itself new Discord permissions.
 - API secrets are read only from environment variables and are never returned by the assistant.
 
 ## Limitations
