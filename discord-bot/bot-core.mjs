@@ -105,9 +105,9 @@ const helpCategories = {
   },
   tracking: {
     title: 'SK Tracking & Radar',
-    description: 'track\ntracklist\nuntrack\ntrack clean all\nnewgamedetect',
+    description: 'track\ntracklist\nuntrack\ntrackchannel\ntrack clean all\nnewgamedetect',
     fields: [
-      { name: 'Examples', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts\n!untrack "Player"' },
+      { name: 'Examples', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts\n!trackchannel #alerts\n!untrack "Player"' },
       { name: 'Access', value: 'Tracking commands are available to server members. You may remove your own trackers; Moderators and Administrators may remove any tracker in this server.' },
     ],
   },
@@ -163,6 +163,7 @@ const commandHelp = {
   track: { summary: 'Track a player and send join alerts to channel, DM or both.', usage: 'track "Player" [forever|count] [channel|dm|both] [#channel]', access: 'Everyone', example: '!track "Pilot" forever both #alerts' },
   tracklist: { summary: 'List active trackers for this server.', usage: 'tracklist', access: 'Everyone', example: '!tracklist' },
   untrack: { summary: 'Remove your trackers for a player; staff can remove all matching trackers.', usage: 'untrack "Player"', access: 'Tracker owner, Moderator or Administrator', example: '!untrack "Pilot"' },
+  trackchannel: { summary: 'Set the default player-alert destination after verifying text-channel access and bot permissions.', usage: 'trackchannel <#channel>', access: 'Administrator', example: '!trackchannel #alerts' },
   newgamedetect: { summary: 'Enable or disable new-game notifications.', usage: 'newgamedetect on|off', access: 'Moderator', example: '!newgamedetect on' },
   prefix: { summary: 'Change the server command prefix.', usage: 'prefix <1-3 characters>', access: 'Moderator or Manage Server', example: '!prefix ?' },
   alias: { summary: 'Register or remove a custom alias.', usage: 'alias <command> <alias> [add|remove]', access: 'Moderator or Manage Server', example: '!alias clear Cls add' },
@@ -724,7 +725,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         return reply(message, 'Trackers cleaned', 'Removed **' + removed + '** tracker(s).' + (privileged ? ' All trackers in this server were cleared.' : ' Your trackers were cleared.'), 0x23a55a);
       }
       const playerName = String(cmd.args[0] || '').trim();
-      if (!isValidTrackerName(playerName)) return reply(message, 'Player name required', 'Use ' + config.prefix + 'track "PlayerName" [forever|count] [channel|dm|both] [#channel].\\nTo remove every tracker you own: ' + config.prefix + 'track clean all', 0xef4444);
+      if (!isValidTrackerName(playerName)) return reply(message, 'Player name required', 'Use ' + config.prefix + 'track "PlayerName" [forever|count] [channel|dm|both] [#channel].\nTo remove every tracker you own: ' + config.prefix + 'track clean all', 0xef4444);
       const duration = String(cmd.args[1] || 'forever').toLowerCase();
       const forever = duration === 'forever';
       const count = Number(duration);
@@ -756,7 +757,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       });
       await persist();
       recordAudit(message.client, { type: 'tracker-start', guildId: message.guild.id, action: 'track', executorId: message.author.id, playerName, destination, count: forever ? null : count }, { title: 'Player tracking started', description: '**' + playerName + '** · ' + destination.toUpperCase() + ' notifications requested by <@' + message.author.id + '>.', color: 0x23a55a });
-      return reply(message, 'Tracking Activated', 'Monitoring **' + playerName + '**.\\n**Duration:** ' + (forever ? 'Unlimited' : count + ' join notification(s)') + '\\n**Delivery:** ' + destination.toUpperCase() + (deliveryChannel ? ' → <#' + deliveryChannel.id + '>' : '') + (channelWarning ? '\\n\\n⚠️ ' + channelWarning : ''), channelWarning ? 0xf59e0b : 0x23a55a);
+      return reply(message, 'Tracking Activated', 'Monitoring **' + playerName + '**.\n**Duration:** ' + (forever ? 'Unlimited' : count + ' join notification(s)') + '\n**Delivery:** ' + destination.toUpperCase() + (deliveryChannel ? ' → <#' + deliveryChannel.id + '>' : '') + (channelWarning ? '\n\n⚠️ ' + channelWarning : ''), channelWarning ? 0xf59e0b : 0x23a55a);
     }
     if (cmd.name === 'trackchannel') {
       const reference = String(cmd.args[0] || '').trim();
