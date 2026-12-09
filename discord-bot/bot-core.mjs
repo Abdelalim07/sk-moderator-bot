@@ -409,6 +409,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (isPrefixed || command) {
       void runCommand(message, 'prefix').catch(error => {
         console.error('[SK Command] Prefix handler failed:', error);
+        void aiAssistant?.recordRuntimeError(error, 'discord-prefix-command', message.guild.id);
         void reply(message, 'Command failed', friendlyDiscordError(error), 0xef4444);
       });
       return;
@@ -416,6 +417,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
 
     if (aiAssistant) void aiAssistant.handleMessage(message).catch(error => {
       console.error('[SK AI] Message handler failed:', error?.message || 'unknown error');
+      void aiAssistant?.recordRuntimeError(error, 'discord-ai-message', message.guild.id);
     });
   });
   executeCommand = async message => {
@@ -811,6 +813,20 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
   };
   client.on('interactionCreate', async interaction => {
+    if (interaction.isButton?.() && (interaction.customId.startsWith('sk-repair-fix:') || interaction.customId.startsWith('sk-repair-approve:') || interaction.customId.startsWith('sk-repair-reject:'))) {
+      if (aiAssistant) {
+        try { await aiAssistant.handleInteraction(interaction); }
+        catch (error) {
+          console.error('[SK Self-repair] Button handler failed:', error?.message || 'unknown error');
+          const payload = { content: 'Self-repair could not process this owner action.', ephemeral: true, allowedMentions: { parse: [] } };
+          if (interaction.deferred || interaction.replied) await interaction.editReply(payload).catch(() => {});
+          else await interaction.reply(payload).catch(() => {});
+        }
+      } else {
+        await interaction.reply({ content: 'Self-repair is unavailable. No code change was made.', ephemeral: true, allowedMentions: { parse: [] } }).catch(() => {});
+      }
+      return;
+    }
     if (interaction.isButton?.() && (interaction.customId.startsWith('sk-ai-confirm:') || interaction.customId.startsWith('sk-ai-cancel:'))) {
       if (aiAssistant) {
         try { await aiAssistant.handleInteraction(interaction); }
@@ -859,6 +875,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       incrementCounter('interaction.errors');
       if (!interaction.deferred && !interaction.replied) incrementCounter('interaction.ack_errors');
       console.error('[SK Command] Slash handler failed:', error);
+      void aiAssistant?.recordRuntimeError(error, 'discord-slash-command', interaction.guild.id);
       const payload = { embeds: [embed('Command failed', friendlyDiscordError(error), 0xef4444)] };
       await replyToInteraction(interaction, payload, MessageFlags.Ephemeral).catch(() => {});
     } finally {
@@ -878,5 +895,18 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     for (const [label, url] of [['old', oldUrl], ['new', newUrl]]) { const response = await fetch(url).catch(() => null); if (response?.ok) await writeFile(path.join(dir, `${after.id}-${Date.now()}-${label}.png`), Buffer.from(await response.arrayBuffer())); }
     for (const guild of client.guilds.cache.values()) if (guild.members.cache.has(after.id)) recordAudit(client, { type: 'avatar-change', guildId: guild.id, userId: after.id }, { kind: 'avatars', title: 'Avatar changed', description: `<@${after.id}> · ${after.id}\nOld and new avatar snapshots saved to the bot cache.`, color: 0x8b93ff });
   });
-  return { client, async login(token) { await client.login(token); }, async destroy() { if (trackerTimer) clearInterval(trackerTimer); trackerTimer = undefined; aiAssistant?.close(); aiAssistant = undefined; return client.destroy(); } };
+  return {
+    client,
+    recordRuntimeError(error, source = 'discord-runtime', guildId = null) {
+      return aiAssistant?.recordRuntimeError(error, source, guildId) || null;
+    },
+    async login(token) { await client.login(token); },
+    async destroy() {
+      if (trackerTimer) clearInterval(trackerTimer);
+      trackerTimer = undefined;
+      aiAssistant?.close();
+      aiAssistant = undefined;
+      return client.destroy();
+    }
+  };
 }
