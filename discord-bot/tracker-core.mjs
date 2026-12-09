@@ -173,6 +173,33 @@ export function gameDurationLabel(room, observedAt, now = Date.now()) {
   return 'Observed by SK for: ' + formatDuration(now - (Number.isFinite(observed) ? observed : now));
 }
 
+export function isVerifiedGameUrl(value) {
+  try {
+    const url = new URL(String(value || ""));
+    const host = url.hostname.toLowerCase();
+    const trustedHost = host === "starblast.io" || host.endsWith(".starblast.io") ||
+      host === "sk-serverlist.pages.dev";
+    return url.protocol === "https:" && trustedHost && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+export const DEFAULT_TRACKER_CHANNEL_ID = "1580179966505787404";
+
+export function trackerDestinationChannelId(tracker, guildConfig) {
+  const explicit = String(tracker?.channelId || tracker?.destinationChannelId || "").trim();
+  if (explicit) return explicit;
+  return String(guildConfig?.tracking?.defaultChannelId || DEFAULT_TRACKER_CHANNEL_ID).trim();
+}
+
+export function trackerSessionDurationMs(session) {
+  const observed = Date.parse(session?.observedAt || "");
+  const lastSeen = Date.parse(session?.lastSeenAt || "");
+  if (!Number.isFinite(observed) || !Number.isFinite(lastSeen) || lastSeen < observed) return 0;
+  return lastSeen - observed;
+}
+
 export function trackerDestinations(tracker) {
   const destination = String(tracker?.destination || 'both').toLowerCase();
   return destination === 'channel' ? ['channel'] : destination === 'dm' ? ['dm'] : ['channel', 'dm'];
