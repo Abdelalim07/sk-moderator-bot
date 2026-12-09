@@ -104,7 +104,7 @@ const helpCategories = {
   },
   tracking: {
     title: 'SK Tracking & Radar',
-    description: 'track\ntracklist\nuntrack\nnewgamedetect',
+    description: 'track\ntracklist\nuntrack\ntrack clean all\nnewgamedetect',
     fields: [
       { name: 'Examples', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts\n!untrack "Player"' },
       { name: 'Access', value: 'Tracking commands are available to server members. You may remove your own trackers; Moderators and Administrators may remove any tracker in this server.' },
@@ -687,8 +687,26 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
     if (cmd.name === 'move') { const voice = message.mentions.channels.find(channel => channel.isVoiceBased()); if (!member || !voice) return reply(message, 'Voice move syntax', `Use **${config.prefix}move @user #voice-channel**.`, 0xef4444); const safetyError = targetSafetyError({ actor: message.member, target: member, guildOwnerId: message.guild.ownerId, requireBotHierarchy: false }); if (safetyError) return reply(message, 'Voice move blocked', safetyError, 0xef4444); await member.voice.setChannel(voice); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'voice-move', executorId: message.author.id, targetId: member.id, channelId: voice.id }, { title: 'Member moved', description: `<@${member.id}> moved to <#${voice.id}>.`, color: 0x23a55a }); return reply(message, 'Member moved', `${member.user.tag || member.user.username} → ${voice.name}.`, 0x23a55a); }
     if (cmd.name === 'track') {
+      const trackAction = String(cmd.args[0] || '').trim().toLowerCase();
+      if (trackAction === 'clean' && String(cmd.args[1] || '').trim().toLowerCase() === 'all') {
+        const state = getState();
+        const privileged = administrator(message, config) || moderator(message, config);
+        const before = state.trackers.length;
+        const removedItems = state.trackers.filter(item => item.guildId === message.guild.id && (privileged || item.requesterId === message.author.id));
+        const removeIds = new Set(removedItems.map(item => item.id));
+        state.trackers = state.trackers.filter(item => !removeIds.has(item.id));
+        const removed = before - state.trackers.length;
+        if (!removed) return reply(message, 'Tracker list already clean', privileged ? 'No active trackers remain in this server.' : 'You have no trackers to remove.', 0x8b93ff);
+        state.trackerSessions ||= {};
+        for (const [key, session] of Object.entries(state.trackerSessions)) {
+          if (removeIds.has(session?.trackerId)) delete state.trackerSessions[key];
+        }
+        await persist();
+        recordAudit(message.client, { type: 'tracker-remove', guildId: message.guild.id, action: 'track-clean-all', executorId: message.author.id, count: removed, scope: privileged ? 'guild' : 'requester' }, { title: 'All player trackers cleaned', description: removed + ' tracker(s) removed by <@' + message.author.id + '>.', color: 0xf59e0b });
+        return reply(message, 'Trackers cleaned', 'Removed **' + removed + '** tracker(s).' + (privileged ? ' All trackers in this server were cleared.' : ' Your trackers were cleared.'), 0x23a55a);
+      }
       const playerName = String(cmd.args[0] || '').trim();
-      if (!playerName) return reply(message, 'Player name required', 'Use ' + config.prefix + 'track "PlayerName" [forever|count] [channel|dm|both] [#channel].', 0xef4444);
+      if (!playerName || !normalizePlayerName(playerName)) return reply(message, 'Player name required', 'Use ' + config.prefix + 'track "PlayerName" [forever|count] [channel|dm|both] [#channel].\nTo remove every tracker you own: ' + config.prefix + 'track clean all', 0xef4444);
       const duration = String(cmd.args[1] || 'forever').toLowerCase();
       const forever = duration === 'forever';
       const count = Number(duration);
