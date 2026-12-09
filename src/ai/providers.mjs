@@ -181,8 +181,8 @@ function validateCompletionShape(data) {
   const finish = String(choice.finish_reason || '').toLowerCase();
   // A policy refusal/filter is a valid terminal result. Never route around it.
   if (message.refusal || ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(finish)) return data;
-  if (finish === 'length' && !content && !toolCalls.length) {
-    throw new Error('Provider exhausted its output/reasoning budget before producing a user-visible answer.');
+  if (finish === 'length') {
+    throw new Error('Provider reached its completion/reasoning token budget before finishing the response.');
   }
   if (!content && !toolCalls.length) {
     throw new Error('Provider returned an empty assistant completion.');
@@ -191,7 +191,7 @@ function validateCompletionShape(data) {
 }
 
 export function createProviderRouter({ config, db, fetchImpl = fetch }) {
-  function normalizeSampling({ temperature = 1.1, topP = 0.95 } = {}) {
+  function normalizeSampling({ temperature = 0.7, topP = 1 } = {}) {
     const safeTemperature = Number(temperature);
     const safeTopP = Number(topP);
     return {
@@ -205,15 +205,22 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
     const reservation = reserveGroqRequest(db, estimateTokens(messages, config.maxOutputTokens), config);
     if (!reservation.allowed) throw new Error(reservation.reason);
     try {
+      const isGptOss = String(config.groqModel).startsWith('openai/gpt-oss-');
+      const tokenBudget = isGptOss
+        ? { max_completion_tokens: config.maxOutputTokens }
+        : { max_tokens: config.maxOutputTokens };
       const result = await postJson(fetchImpl, 'https://api.groq.com/openai/v1/chat/completions', {
         authorization: 'Bearer ' + config.groqKey
       }, {
         model: config.groqModel,
-        ...(String(config.groqModel).startsWith('openai/gpt-oss-') ? { reasoning_effort: 'medium' } : {}),
+        ...(isGptOss ? {
+          reasoning_effort: tools?.length ? 'medium' : 'low',
+          include_reasoning: false
+        } : {}),
         messages,
         tools,
         tool_choice: tools?.length ? 'auto' : undefined,
-        max_tokens: config.maxOutputTokens,
+        ...tokenBudget,
         ...sampling
       }, config.requestTimeoutMs);
       saveGroqRateLimits(db, result._rateLimits);
@@ -252,10 +259,11 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
   }
 
   return {
-    async complete(messages, tools, samplingOptions = {}) {
+    async complete(messages, tools, samplingOptions = {}, options = {}) {
       const sampling = normalizeSampling(samplingOptions);
+      const excludedProviders = new Set(Array.isArray(options?.excludeProviders) ? options.excludeProviders.map(String) : []);
       const failures = [];
-      if (config.groqKey) {
+      if (config.groqKey && !excludedProviders.has('groq')) {
         try {
           const result = validateCompletionShape(await groq(messages, tools, sampling));
           return { ...result, provider: 'groq' };
@@ -263,7 +271,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
           failures.push('Groq: ' + String(error.message || 'unavailable'));
         }
       }
-      if (config.cloudflareAccountId && config.cloudflareToken) {
+      if (config.cloudflareAccountId && config.cloudflareToken && !excludedProviders.has('cloudflare')) {
         try {
           const result = validateCompletionShape(await cloudflare(messages, tools, sampling));
           return { ...result, provider: 'cloudflare' };
@@ -271,7 +279,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
           failures.push('Cloudflare: ' + String(error.message || 'unavailable'));
         }
       }
-      throw new Error(failures.join(' | ') || 'No free AI provider is configured.');
+      throw new Error(failures.join(' | ') || (excludedProviders.size ? 'No alternate AI provider is available.' : 'No free AI provider is configured.'));
     },
     async classifyUntrusted(text) {
       if (!config.groqKey) return { signal: 'unavailable' };

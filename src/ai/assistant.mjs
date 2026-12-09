@@ -65,8 +65,16 @@ function responseContent(result) {
   return conciseLines(result.content, 900, 1) + '\n\n' + status;
 }
 
-function isAdminMember(member, guild) {
-  return Boolean(member && (member.id === guild.ownerId || member.permissions?.has?.(PermissionFlagsBits.Administrator)));
+function isAdminMember(member, guild, getGuildConfig, isAdmin) {
+  if (!member) return false;
+  if (member.id === guild.ownerId || member.permissions?.has?.(PermissionFlagsBits.Administrator)) return true;
+  let config = {};
+  try {
+    config = typeof getGuildConfig === 'function' ? (getGuildConfig(guild.id) || {}) : {};
+  } catch {
+    config = {};
+  }
+  return Boolean(typeof isAdmin === 'function' && isAdmin(member, config, guild.ownerId));
 }
 
 function campaignResponse(result, isArabic) {
@@ -352,7 +360,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         let conversationalAnswer = '';
         try {
           // Only natural-language generation uses the requested creative sampling.
-          const conversational = await router.complete(messages, [], { temperature: 1.1, topP: 0.95 });
+          const conversational = await router.complete(messages, [], { temperature: 0.7, topP: 1 });
           providerName = conversational.provider || providerName;
           const conversationalChoice = conversational.choices?.[0];
           const conversationalMessage = conversationalChoice?.message;
@@ -367,7 +375,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
               content: 'RESPONSE QUALITY RETRY: Your previous draft was a generic canned refusal, not an explanation. Re-read the original user request above and reassess it under the same safety and permission rules. If it is allowed, answer the actual request directly using the supplied context and tools. If it is disallowed, state the specific boundary and a safe alternative in your own words. Do not repeat a generic apology.'
             }];
             try {
-              const retry = await router.complete(retryMessages, [], { temperature: 0.7, topP: 0.9 });
+              const retry = await router.complete(retryMessages, [], { temperature: 0.7, topP: 1 }, {
+                excludeProviders: conversational.provider ? [conversational.provider] : []
+              });
               providerName = retry.provider || providerName;
               const retryMessage = retry.choices?.[0]?.message;
               const retryFinish = String(retry.choices?.[0]?.finish_reason || '').toLowerCase();
@@ -429,15 +439,16 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     let answer;
     if (last?.role === 'tool') {
       try {
-        const summary = await router.complete([...messages, { role: 'user', content: 'Summarize the tool results accurately. State only confirmed completed, pending, failed, or blocked actions and counts. Do not call any tools.' }], [], { temperature: 1.1, topP: 0.95 });
+        const summary = await router.complete([...messages, { role: 'user', content: 'Summarize the tool results accurately. State only confirmed completed, pending, failed, or blocked actions and counts. Do not call any tools.' }], [], { temperature: 0.7, topP: 1 });
         providerName = summary.provider || providerName;
         const summaryChoice = summary.choices?.[0];
         const summaryMessage = summaryChoice?.message;
         const summaryFinish = String(summaryChoice?.finish_reason || '').toLowerCase();
         const summaryBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(summaryFinish)
           || Boolean(summaryMessage?.refusal);
-        answer = !summaryBlocked && assistantText(summaryMessage)
-          ? cleanPrompt(assistantText(summaryMessage), 1900)
+        const summaryText = assistantText(summaryMessage);
+        answer = !summaryBlocked && summaryText && !isGenericRefusal(summaryText)
+          ? cleanPrompt(summaryText, 1900)
           : getLocalizedFallback(clean, 'summary');
       } catch {
         answer = getLocalizedFallback(clean, 'summary');

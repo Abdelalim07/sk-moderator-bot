@@ -266,8 +266,14 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
     assert.equal(result.choices[0].message.content, 'fallback answer');
     assert.equal(db.getUsage('cloudflare', 'neurons', new Date().toISOString().slice(0, 10)), estimateCloudflareNeurons(100, 50, config));
     assert.equal(calls, 2);
+    assert.equal(requestBodies[0].max_completion_tokens, 50);
+    assert.equal(requestBodies[0].max_tokens, undefined);
+    assert.equal(requestBodies[0].reasoning_effort, 'low');
+    assert.equal(requestBodies[0].include_reasoning, false);
     assert.equal(requestBodies[0].temperature, 1.1);
     assert.equal(requestBodies[0].top_p, 0.95);
+    assert.equal(requestBodies[1].max_tokens, 50);
+    assert.equal(requestBodies[1].max_completion_tokens, undefined);
     assert.equal(requestBodies[1].temperature, 1.1);
     assert.equal(requestBodies[1].top_p, 0.95);
   });
@@ -281,7 +287,87 @@ test('generic canned model refusals are identified for response-quality recovery
   assert.equal(isGenericRefusal("I checked the server and found two active rooms."), false);
 });
 
-test('provider router retries an empty reasoning-budget completion on the alternate provider', async () => {
+test('a generic Groq false refusal is retried on Cloudflare, not the same provider', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-provider-retry-test-'));
+  const previousEnv = {
+    enabled: process.env.SK_AI_ENABLED,
+    groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY,
+    cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflareToken: process.env.CLOUDFLARE_API_TOKEN
+  };
+  process.env.SK_AI_ENABLED = 'true';
+  process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'mock-groq-key';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'mock-cloudflare-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'mock-cloudflare-token';
+  let assistant;
+  try {
+    const requests = [];
+    let groqCall = 0;
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-provider-retry' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({}),
+      isAdmin: () => false,
+      fetchImpl: async (url, options) => {
+        const body = JSON.parse(options.body);
+        requests.push({ url: String(url), body });
+        if (String(url).includes('groq.com')) {
+          groqCall += 1;
+          const content = groqCall === 1
+            ? 'No tool is needed for this question.'
+            : 'I’m sorry, but I can’t help with that.';
+          return {
+            ok: true, status: 200, headers: { get: () => null },
+            json: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }], usage: { prompt_tokens: 30, completion_tokens: 12 } })
+          };
+        }
+        return {
+          ok: true, status: 200, headers: { get: () => null },
+          json: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'The server context is available, and here is the answer you asked for.' } }], usage: { prompt_tokens: 45, completion_tokens: 18 } })
+        };
+      }
+    });
+    let replyContent = '';
+    const guild = { id: 'guild-provider-retry', ownerId: 'owner-provider-retry', members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) } };
+    await assistant.handleMessage({
+      guild,
+      author: { id: 'member-provider-retry', bot: false },
+      channel: { id: '1579967386025468025' },
+      mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+      content: 'Can you explain how the server tracking works?',
+      reply: async payload => { replyContent = payload.content; }
+    });
+    assert.match(replyContent, /server context is available/u);
+    assert.doesNotMatch(replyContent, /sorry|can’t help/u);
+    assert.equal(requests.length, 3);
+    assert.match(requests[0].url, /groq\.com/u);
+    assert.match(requests[1].url, /groq\.com/u);
+    assert.match(requests[2].url, /cloudflare\.com/u);
+    assert.equal(requests[0].body.reasoning_effort, 'medium');
+    assert.equal(requests[1].body.reasoning_effort, 'low');
+    assert.equal(requests[1].body.include_reasoning, false);
+    assert.equal(requests[1].body.max_completion_tokens, 900);
+    assert.equal(requests[2].body.max_tokens, 900);
+    assert.equal(requests[2].body.tools, undefined);
+    assert.ok(requests[2].body.messages.at(-1).content.includes('RESPONSE QUALITY RETRY'));
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previousEnv.enabled,
+      SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
+      GROQ_API_KEY: previousEnv.groqKey,
+      CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
+      CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('provider router retries a truncated GPT-OSS completion on the alternate provider', async () => {
   await withDatabase(async db => {
     const config = {
       groqKey: 'test-groq-key',
@@ -298,15 +384,19 @@ test('provider router retries an empty reasoning-budget completion on the altern
       requestTimeoutMs: 1000
     };
     let calls = 0;
+    const groqRequests = [];
     const router = createProviderRouter({
       config,
       db,
-      fetchImpl: async url => {
+      fetchImpl: async (url, options) => {
         calls += 1;
-        if (String(url).includes('groq.com')) return Response.json({
-          choices: [{ finish_reason: 'length', message: { role: 'assistant', content: null } }],
+        if (String(url).includes('groq.com')) {
+          groqRequests.push(JSON.parse(options.body));
+          return Response.json({
+          choices: [{ finish_reason: 'length', message: { role: 'assistant', content: 'Partial answer that must not be shown.' } }],
           usage: { prompt_tokens: 100, completion_tokens: 900 }
-        });
+          });
+        }
         return Response.json({
           choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Recovered answer from fallback.' } }],
           usage: { prompt_tokens: 100, completion_tokens: 40 }
@@ -316,6 +406,9 @@ test('provider router retries an empty reasoning-budget completion on the altern
     const result = await router.complete([{ role: 'user', content: 'Answer a harmless question.' }], []);
     assert.equal(result.provider, 'cloudflare');
     assert.equal(result.choices[0].message.content, 'Recovered answer from fallback.');
+    assert.equal(groqRequests[0].max_completion_tokens, 900);
+    assert.equal(groqRequests[0].reasoning_effort, 'low');
+    assert.equal(groqRequests[0].include_reasoning, false);
     assert.equal(calls, 2);
   });
 });
@@ -1254,6 +1347,43 @@ test('AI access management is administrator-only and exposes add/remove/list/on/
   }
 });
 
+test('AI access also recognizes configured Administrator roles without elevating other members', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-configured-admin-test-'));
+  const previous = process.env.SK_AI_ENABLED;
+  process.env.SK_AI_ENABLED = 'true';
+  let assistant;
+  try {
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-configured-admin' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({ adminRoles: ['configured-ai-admin-role'] }),
+      isAdmin: (member, config, guildOwnerId) => member?.id === guildOwnerId || (config.adminRoles || []).some(roleId => member?.roles?.cache?.has?.(roleId))
+    });
+    const guild = {
+      id: 'guild-configured-admin',
+      ownerId: 'guild-configured-owner',
+      members: {
+        fetch: async ({ user }) => ({
+          id: String(user),
+          permissions: { has: () => false },
+          roles: { cache: new Map(String(user) === 'configured-role-admin' ? [['configured-ai-admin-role', {}]] : []) }
+        })
+      }
+    };
+    const result = await assistant.manageAccess({ guild, actorId: 'configured-role-admin', action: 'list' });
+    assert.match(result, /AI status/u);
+    await assert.rejects(
+      assistant.manageAccess({ guild, actorId: 'ordinary-non-admin', action: 'list' }),
+      /Only server administrators/u
+    );
+  } finally {
+    assistant?.close();
+    if (previous === undefined) delete process.env.SK_AI_ENABLED;
+    else process.env.SK_AI_ENABLED = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('blocked, empty, and unavailable provider responses use short localized fallbacks', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-fallback-test-'));
   const previousEnv = {
@@ -1397,8 +1527,8 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(requests[0].temperature, 0);
     assert.equal(requests[0].top_p, 1);
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
-    assert.equal(requests[1].temperature, 1.1);
-    assert.equal(requests[1].top_p, 0.95);
+    assert.equal(requests[1].temperature, 0.7);
+    assert.equal(requests[1].top_p, 1);
     assert.deepEqual(requests[1].tools, []);
     const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
