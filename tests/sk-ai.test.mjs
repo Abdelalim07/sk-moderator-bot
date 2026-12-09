@@ -343,7 +343,7 @@ test('SK Moderator system instruction and language detection match the community
   assert.equal(detectAssistantLanguage('يا اسطى بطل هبد'), 'ar');
   assert.equal(detectAssistantLanguage('salut frérot'), 'fr');
   assert.match(getLocalizedFallback('يا اسطى جرّب تاني', 'provider'), /مزوّدي الذكاء الاصطناعي|مفيش أي إجراء اتنفّذ/u);
-  assert.match(getLocalizedFallback('kanka dene'), /kanka/u);
+  assert.match(getLocalizedFallback('kanka dene', 'provider'), /AI sağlayıcıları|hiçbir işlem/u);
 });
 
 test('Groq TPM reservations are reconciled to actual successful usage', async () => {
