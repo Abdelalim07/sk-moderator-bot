@@ -158,7 +158,7 @@ export function detectAssistantLanguage(value) {
   if (ARABIC_SCRIPT.test(text)) return 'ar';
   if (RUSSIAN_HINTS.test(text)) return 'ru';
   if (FRENCH_HINTS.test(text)) return 'fr';
-  if (TURKISH_HINTS.test(text) || /[ığüşöİĞÜŞÖ]/u.test(text)) return 'tr';
+  if (TURKISH_HINTS.test(text) || /[ıİğĞşŞ]/u.test(text)) return 'tr';
   if (POLISH_HINTS.test(text) || /[ąćęłńóśźż]/iu.test(text)) return 'pl';
   if (PORTUGUESE_HINTS.test(text)) return 'pt';
   if (SPANISH_HINTS.test(text) || /[ñ¿¡]/iu.test(text) || text.toLowerCase().includes('qué')) return 'es';
