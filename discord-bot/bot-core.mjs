@@ -765,7 +765,9 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
     if (cmd.name === 'trackchannel') {
       const reference = String(cmd.args[0] || '').trim();
-      const selected = await validatedTrackerChannel(message.guild, reference || DEFAULT_TRACKING_CHANNEL_ID);
+      const targetChannel = !reference || reference.toLowerCase() === 'reset' || reference.toLowerCase() === 'default'
+        ? DEFAULT_TRACKING_CHANNEL_ID : reference;
+      const selected = await validatedTrackerChannel(message.guild, targetChannel);
       if (!selected) return reply(message, 'Tracking channel rejected', 'Choose a text channel in this server where the bot has View Channel, Send Messages and Embed Links permissions. The saved default was not changed.', 0xef4444);
       config.tracking = { ...(config.tracking || {}), defaultChannelId: selected.id };
       await persist();
