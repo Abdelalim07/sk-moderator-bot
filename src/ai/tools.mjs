@@ -191,7 +191,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     type: 'function',
     function: {
       name: 'create_self_repair_pr',
-      description: 'Prepare a minimal owner-requested bot development or bug-fix change as a fix/* pull request targeting master. ACTUAL GUILD OWNER ONLY. Uses current master source, an approved file allowlist, and a required regression test. It waits for fully green GitHub Actions CI, then shows owner-only Approve & Deploy / Reject buttons. It never merges before the owner clicks Approve.',
+      description: 'Prepare an evidence-backed owner-requested bot development or bug-fix change as a repair/* pull request targeting feat/ai-agent-v2. ACTUAL GUILD OWNER ONLY. Uses current feature-branch source, an approved file allowlist, and a required regression test. If provider quota/capacity is temporarily unavailable, the request is durably queued with an idempotency key and retried when capacity returns. The action waits for fully green GitHub Actions CI, then shows owner-only Mark Reviewed / Reject controls. The bot NEVER merges, deploys or restarts production. The owner reviews and merges manually in GitHub.',
       parameters: {
         type: 'object',
         properties: { request: { type: 'string', minLength: 12, maxLength: 3000 } },

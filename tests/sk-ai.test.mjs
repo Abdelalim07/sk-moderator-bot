@@ -121,7 +121,8 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     assert.deepEqual(applicationTables.sort(), [
       'ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_channel_access_settings',
       'ai_confirmation_settings', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings',
-      'ai_search_documents', 'ai_search_documents_fts', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'
+      'ai_jobs', 'ai_provider_health', 'ai_quota_reservations', 'ai_search_documents',
+      'ai_search_documents_fts', 'ai_server_memory', 'ai_usage', 'app_data_migrations', 'sqlite_sequence'
     ].sort());
   });
 });
@@ -358,28 +359,22 @@ test('Groq TPM reservations are reconciled to actual successful usage', async ()
   });
 });
 
-test('Groq rolling TPM reservations are isolated per database instance', () => {
-  const makeDatabase = () => {
-    const usage = new Map();
-    return {
-      getUsage(provider, metric, period) {
-        return Number(usage.get([provider, metric, period].join(':')) || 0);
-      },
-      incrementUsage(provider, metric, period, amount = 1) {
-        const key = [provider, metric, period].join(':');
-        usage.set(key, this.getUsage(provider, metric, period) + Number(amount));
-      }
-    };
-  };
-  const config = quotaConfig({ groqDailyLimit: 10, groqTpmLimit: 100 });
-  const now = Date.now();
-  const firstDatabase = makeDatabase();
-  const secondDatabase = makeDatabase();
-
-  assert.equal(reserveGroqRequest(firstDatabase, 75, config, now).allowed, true);
-  assert.equal(reserveGroqRequest(secondDatabase, 75, config, now).allowed, true);
-  assert.equal(reserveGroqRequest(firstDatabase, 30, config, now).allowed, false);
-  assert.equal(reserveGroqRequest(secondDatabase, 20, config, now).allowed, true);
+test('Groq rolling TPM reservations are shared across database connections and reconciled to actual usage', async () => {
+  await withDatabase(async firstDatabase => {
+    const secondDatabase = await openAIDatabase(path.dirname(firstDatabase.path));
+    try {
+      const config = quotaConfig({ groqDailyLimit: 10, groqTpmLimit: 100 });
+      const now = Date.now();
+      const first = reserveGroqRequest(firstDatabase, 75, config, now);
+      assert.equal(first.allowed, true);
+      assert.equal(reserveGroqRequest(secondDatabase, 75, config, now).allowed, false);
+      assert.equal(reconcileGroqRequest(first, { total_tokens: 20 }, firstDatabase), true);
+      assert.equal(reserveGroqRequest(secondDatabase, 75, config, now).allowed, true);
+      assert.equal(reserveGroqRequest(firstDatabase, 30, config, now).allowed, false);
+    } finally {
+      secondDatabase.close();
+    }
+  });
 });
 
 test('Anthropic spend reservations reconcile actual cache usage and enforce a monthly cap', async () => {
@@ -2709,7 +2704,18 @@ test('Cloudflare fallback normalizes Groq tool-call messages and strips unsuppor
       return 0;
     },
     incrementUsage() {},
-    setUsage() {}
+    setUsage() {},
+    reserveUsageLimit(provider, metric, period, amount, limit) {
+      const used = this.getUsage(provider, metric, period);
+      if (used + amount > limit) return { allowed: false, used, limit };
+      this.setUsage(provider, metric, period, used + amount);
+      return { allowed: true, used: used + amount, limit };
+    },
+    reconcileUsageReservation(provider, metric, period, reserved, actual) {
+      const next = Math.max(0, this.getUsage(provider, metric, period) - reserved + actual);
+      this.setUsage(provider, metric, period, next);
+      return next;
+    }
   };
   const config = {
     groqKey: 'test-groq-key',
@@ -2790,7 +2796,23 @@ test('Cloudflare fallback normalizes Groq tool-call messages and strips unsuppor
 });
 
 test('Cloudflare 400 errors preserve safe provider error codes and messages', async () => {
-  const db = { getUsage: () => 0, incrementUsage() {}, setUsage() {} };
+  const usage = new Map();
+  const db = {
+    getUsage(provider, metric, period) { return Number(usage.get([provider, metric, period].join(':')) || 0); },
+    incrementUsage(provider, metric, period, amount = 1) { this.setUsage(provider, metric, period, this.getUsage(provider, metric, period) + amount); },
+    setUsage(provider, metric, period, value) { usage.set([provider, metric, period].join(':'), value); },
+    reserveUsageLimit(provider, metric, period, amount, limit) {
+      const used = this.getUsage(provider, metric, period);
+      if (used + amount > limit) return { allowed: false, used, limit };
+      this.setUsage(provider, metric, period, used + amount);
+      return { allowed: true, used: used + amount, limit };
+    },
+    reconcileUsageReservation(provider, metric, period, reserved, actual) {
+      const next = Math.max(0, this.getUsage(provider, metric, period) - reserved + actual);
+      this.setUsage(provider, metric, period, next);
+      return next;
+    }
+  };
   const config = {
     groqKey: '',
     cloudflareAccountId: 'account-id',

@@ -2,7 +2,7 @@ import { Client, GatewayIntentBits, Partials, EmbedBuilder, AttachmentBuilder, S
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { getState, guildConfig, persist, addLog, dataRoot } from './storage.mjs';
+import { getState, guildConfig, persist, addLog, dataRoot, closeStateStore } from './storage.mjs';
 import { startTracker } from './tracker.mjs';
 import { normalizePlayerName, isValidTrackerName } from './tracker-core.mjs';
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
@@ -952,6 +952,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       trackerTimer = undefined;
       aiAssistant?.close();
       aiAssistant = undefined;
+      await closeStateStore();
       return client.destroy();
     }
   };

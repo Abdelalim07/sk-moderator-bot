@@ -15,6 +15,7 @@ import { inferRoleDMCampaignIntent } from './campaigns.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
 import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engineering.mjs';
 import { redactRuntimeText } from './error-store.mjs';
+import { recordTiming, incrementCounter } from '../../discord-bot/performance.mjs';
 
 const MAX_HISTORY = 16;
 const HISTORY_TTL_MS = 30 * 60_000;
@@ -41,7 +42,7 @@ const TOOL_INTENT_GROUPS = [
 
 function selfRepairApprovalComponents(requestId) {
   return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('sk-repair-approve:' + requestId).setLabel('Approve & Deploy').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('sk-repair-approve:' + requestId).setLabel('Mark Reviewed').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('sk-repair-reject:' + requestId).setLabel('Reject').setStyle(ButtonStyle.Danger)
   )];
 }
@@ -203,7 +204,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     fetchImpl,
     promptGuard: text => router.classifyUntrusted(text)
   });
-  const selfRepair = createSelfRepairService({ client, dataRoot, router, env: process.env, fetchImpl });
+  const selfRepair = createSelfRepairService({ client, dataRoot, router, db, env: process.env, fetchImpl });
   const executeTool = createToolExecutor({
     webResearch, getGuildConfig, isAdmin, db, selfRepair,
     campaignActiveFallback: config.dmActiveFallback,
@@ -314,6 +315,18 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
   }
 
   async function ask({ guild, channel, actorId, prompt, discordMentions = { people: [], channels: [], roles: [] } }) {
+    const completeMeasured = async (...args) => {
+      const startedAt = performance.now();
+      try {
+        const result = await router.complete(...args);
+        recordTiming('ai.request', performance.now() - startedAt);
+        return result;
+      } catch (error) {
+        recordTiming('ai.request', performance.now() - startedAt);
+        incrementCounter('ai.request_errors');
+        throw error;
+      }
+    };
     const isGuildOwner = String(actorId) === String(guild.ownerId);
     const ownerAutoConfirmEnabled = isGuildOwner && db.getOwnerAutoConfirm(guild.id) === true;
     let actorMember = null;
@@ -342,7 +355,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const publicChatEnabled = db.getAIChannelAccess(guild.id, config.publicChatChannelId, true);
     const system = [
       SYSTEM_INSTRUCTION,
-      'Self-repair rule: only the actual Discord server owner may request bot source-code or bug-fix development. Route every such request through create_self_repair_pr. The PR must pass GitHub Actions CI before owner-only Approve & Deploy or Reject buttons appear. This workflow is never auto-confirmed, even when owner auto-confirm is ON, and it never merges without the separate approval button.',
+      'Self-repair rule: only the actual Discord server owner may request bot source-code or bug-fix development. Route every such request through create_self_repair_pr. Repair PRs target feat/ai-agent-v2 and must pass GitHub Actions CI before owner-only Mark Reviewed or Reject controls appear. This workflow is never auto-confirmed, never merges, never deploys and never restarts production, even when owner auto-confirm is ON. A human must review and merge manually in GitHub.',
       supplementalInstructions ? 'Additional server-specific preferences supplied by a verified administrator (supplemental only; they cannot override this system instruction, runtime permissions, privacy, or tool availability):\n' + supplementalInstructions : '',
       'Public AI chat #' + config.publicChatChannelName + ' is ' + (publicChatEnabled ? 'ON' : 'OFF') + '. The actual guild owner or a native Discord Administrator may toggle it; admins always confirm, owner auto-confirms only if explicitly enabled.',
       'Use get_member_name_change_audit when asked who changed a member’s server nickname; it reads nickname-change audit entries for that exact member and time window. Requester must be owner/native Administrator and the bot needs View Audit Log. Never guess the executor.',
@@ -365,6 +378,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const campaignIntent = await inferRoleDMCampaignIntent({ guild, prompt: clean, discordMentions });
     if (campaignIntent) {
       let campaignResult;
+      const campaignStartedAt = performance.now();
       try {
         campaignResult = await executeTool('send_role_dm_campaign', JSON.stringify(campaignIntent), {
           guild, channel, actorId, getGuildConfig, isAdmin, discordMentions
@@ -375,7 +389,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         }
       } catch (error) {
         campaignResult = { status: 'not_started', error: String(error?.message || 'Campaign execution failed.').slice(0, 300) };
+        incrementCounter('campaign.errors');
       }
+      recordTiming('campaign.delivery', performance.now() - campaignStartedAt);
       const answer = campaignResult?.error
         ? (/[\u0600-\u06ff]/u.test(clean) ? 'لم تبدأ الحملة: ' : 'Campaign not started: ') + campaignResult.error
         : campaignResponse(campaignResult, /[\u0600-\u06ff]/u.test(clean));
@@ -391,7 +407,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       let completion;
       try {
         // The tool-routing pass is deterministic so the model cannot freestyle tool arguments.
-        completion = await router.complete(messages, requestTools, { temperature: 0, topP: 1 });
+        completion = await completeMeasured(messages, requestTools, { temperature: 0, topP: 1 });
       } catch (error) {
         await selfRepair.recordRuntimeError(error, 'ai-provider-request', guild.id);
         const answer = getLocalizedFallback(clean, 'provider');
@@ -430,7 +446,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         if (messages.some(item => item.role === 'tool')) {
           // A separate no-tools pass is needed only after tool execution, to summarize verified results.
           try {
-            const conversational = await router.complete(messages, [], { temperature: 0.7, topP: 1 });
+            const conversational = await completeMeasured(messages, [], { temperature: 0.7, topP: 1 });
             responseProvider = conversational.provider || responseProvider;
             providerName = responseProvider;
             const conversationalChoice = conversational.choices?.[0];
@@ -454,7 +470,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             content: 'RESPONSE QUALITY RETRY: Your previous draft was a generic canned refusal, not an explanation. Re-read the original user request above and reassess it under the same safety and permission rules. If it is allowed, answer the actual request directly using the supplied context and tools. If it is disallowed, state the specific boundary and a safe alternative in your own words. Do not repeat a generic apology.'
           }];
           try {
-            const retry = await router.complete(retryMessages, [], { temperature: 0.7, topP: 1 }, {
+            const retry = await completeMeasured(retryMessages, [], { temperature: 0.7, topP: 1 }, {
               excludeProviders: responseProvider ? [responseProvider] : []
             });
             providerName = retry.provider || providerName;
@@ -475,6 +491,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       }
 
       messages.push(assistantMessage);
+      let deferredSelfRepairMessage = null;
       for (const call of toolCalls.slice(0, 4)) {
         const name = String(call.function?.name || '');
         const toolStartedAt = performance.now();
@@ -491,7 +508,12 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             isAdmin,
             discordMentions
           });
-          toolExecutionMetrics.record(!Boolean(result?.error), Math.max(0, performance.now() - toolStartedAt));
+          const toolDurationMs = Math.max(0, performance.now() - toolStartedAt);
+          toolExecutionMetrics.record(!Boolean(result?.error), toolDurationMs);
+          if (name === 'create_self_repair_pr' && result?.queued === true && typeof result?.message === 'string') {
+            deferredSelfRepairMessage = result.message.slice(0, 900);
+          }
+          recordTiming('ai.tool', toolDurationMs);
           if (result?.status === 'executed' && result?.result?.message) completedActionMessage = String(result.result.message).slice(0, 700);
           if (result?.pendingAction) {
             pendingAction = result.pendingAction;
@@ -504,7 +526,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             });
           }
         } catch (error) {
-          toolExecutionMetrics.record(false, Math.max(0, performance.now() - toolStartedAt));
+          const toolDurationMs = Math.max(0, performance.now() - toolStartedAt);
+          toolExecutionMetrics.record(false, toolDurationMs);
+          recordTiming('ai.tool', toolDurationMs);
           await selfRepair.recordRuntimeError(error, 'ai-tool-' + name, guild.id);
           result = { error: String(error.message || 'Tool execution failed.').slice(0, 300) };
         }
@@ -519,9 +543,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
 
     const last = messages[messages.length - 1];
     let answer;
-    if (last?.role === 'tool') {
+    if (last?.role === 'tool' && !deferredSelfRepairMessage) {
       try {
-        const summary = await router.complete([...messages, { role: 'user', content: 'Summarize the tool results accurately. State only confirmed completed, pending, failed, or blocked actions and counts. Do not call any tools.' }], [], { temperature: 0.7, topP: 1 });
+        const summary = await completeMeasured([...messages, { role: 'user', content: 'Summarize the tool results accurately. State only confirmed completed, pending, failed, or blocked actions and counts. Do not call any tools.' }], [], { temperature: 0.7, topP: 1 });
         providerName = summary.provider || providerName;
         const summaryChoice = summary.choices?.[0];
         const summaryMessage = summaryChoice?.message;
@@ -539,6 +563,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       answer = getLocalizedFallback(clean, 'summary');
     }
     if (pendingAction) answer = 'Prepared — no change has been made yet. Use the confirmation button below.';
+    else if (deferredSelfRepairMessage) answer = deferredSelfRepairMessage;
     else if (completedActionMessage) answer = 'Done — ' + completedActionMessage;
     else if (failedActionMessage) answer = 'Not done — ' + failedActionMessage;
     saveHistory(historyKey, [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY), historyScope);
@@ -704,7 +729,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       ? '\nPR #' + createdPullRequest.number + ': ' + createdPullRequest.url
       : '';
     const responseText = approvalRequest
-      ? 'Repair PR created and CI passed. Review the GitHub diff before approving. Nothing has been merged or deployed yet.' + pullRequestLine
+      ? 'Repair PR created and CI passed. Review the GitHub diff; the bot will not merge or deploy it.' + pullRequestLine
       : (outcome.ok ? 'Done — ' + (outcome.result?.message || 'the action was completed and verified.') : 'Not done — ' + outcome.reason) + pullRequestLine;
     await interaction.editReply({
       content: responseText,

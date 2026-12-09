@@ -297,7 +297,8 @@ export function createProviderHealth({
   cooldownMs = 15_000,
   maxCooldownMs = 120_000,
   latencySampleCapacity = 512,
-  now = Date.now
+  now = Date.now,
+  onChange = null
 } = {}) {
   const scoreWeights = validateWeights(weights);
   const providers = new Map();
@@ -305,6 +306,11 @@ export function createProviderHealth({
   let incidentSequence = 0;
   let recoveryDurationTotalMs = 0;
   let recoveryCount = 0;
+
+  function notifyChanged() {
+    if (typeof onChange !== 'function') return;
+    try { onChange(snapshot()); } catch {}
+  }
 
   function stateFor(provider) {
     const key = String(provider);
@@ -440,6 +446,7 @@ export function createProviderHealth({
         state.probeInFlight = false;
       }
     }
+    notifyChanged();
     return anomaly;
   }
 
@@ -454,6 +461,7 @@ export function createProviderHealth({
     if (state.circuit === 'HALF_OPEN') {
       if (state.probeInFlight) return { allowed: false, state: 'HALF_OPEN', reason: 'probe_in_flight' };
       state.probeInFlight = true;
+      notifyChanged();
     }
     return { allowed: true, state: state.circuit };
   }
@@ -496,7 +504,12 @@ export function createProviderHealth({
           p95Ms: percentile(values, 0.95),
           p99Ms: percentile(values, 0.99),
           statusDistribution: { ...state.statuses },
+          latencySamples: [...state.latencies],
+          consecutiveFailures: state.consecutiveFailures,
           circuit: state.circuit,
+          openedAt: state.openedAt === null ? null : new Date(state.openedAt).toISOString(),
+          openUntilAt: Number.isFinite(state.openUntil) && state.openUntil > 0 ? new Date(state.openUntil).toISOString() : null,
+          openCount: state.openCount,
           hardBlockedReason: state.hardBlockedReason
         }];
       })),
@@ -508,14 +521,80 @@ export function createProviderHealth({
     };
   }
 
+  function restore(saved) {
+    if (!saved || typeof saved !== 'object' || !saved.providers || typeof saved.providers !== 'object') return false;
+    providers.clear();
+    for (const [name, raw] of Object.entries(saved.providers).slice(0, 8)) {
+      if (!/^[a-z][a-z0-9_-]{0,31}$/iu.test(name) || !raw || typeof raw !== 'object') continue;
+      const state = stateFor(name);
+      const count = value => Math.max(0, Math.min(1_000_000_000, Math.trunc(Number(value) || 0)));
+      state.requests = count(raw.requests);
+      state.successes = Math.min(state.requests, count(raw.successes));
+      state.failures = Math.min(state.requests, count(raw.failures));
+      state.consecutiveFailures = Math.min(1_000_000, count(raw.consecutiveFailures));
+      state.successEwma = raw.recentSuccessEwma !== null && raw.recentSuccessEwma !== undefined && Number.isFinite(Number(raw.recentSuccessEwma))
+        ? clamp(Number(raw.recentSuccessEwma), 0, 1) : null;
+      state.latencyEwmaMs = raw.latencyEwmaMs !== null && raw.latencyEwmaMs !== undefined && Number.isFinite(Number(raw.latencyEwmaMs))
+        ? Math.max(0, Number(raw.latencyEwmaMs)) : null;
+      state.latencies = (Array.isArray(raw.latencySamples) ? raw.latencySamples : []).slice(-latencySampleCapacity)
+        .map(Number).filter(value => Number.isFinite(value) && value >= 0);
+      state.latencyIndex = state.latencies.length >= latencySampleCapacity ? 0 : state.latencies.length;
+      state.statuses = Object.create(null);
+      for (const [key, value] of Object.entries(raw.statusDistribution || {}).slice(0, 24)) {
+        if (/^[a-z0-9_-]{1,40}$/iu.test(key)) state.statuses[key] = count(value);
+      }
+      state.circuit = ['CLOSED', 'OPEN', 'HALF_OPEN'].includes(raw.circuit) ? raw.circuit : 'CLOSED';
+      state.openedAt = Number.isFinite(Date.parse(raw.openedAt)) ? Date.parse(raw.openedAt) : null;
+      const openUntil = Date.parse(raw.openUntilAt);
+      state.openUntil = Number.isFinite(openUntil) ? openUntil : (state.circuit === 'OPEN' ? Number(now()) + cooldownMs : 0);
+      state.openCount = Math.min(1000, count(raw.openCount));
+      state.hardBlockedReason = ['authentication', 'invalid_request_or_model', 'unsupported_model'].includes(raw.hardBlockedReason)
+        ? raw.hardBlockedReason : null;
+      if (state.hardBlockedReason) {
+        state.circuit = 'OPEN';
+        state.openUntil = Number.POSITIVE_INFINITY;
+      } else if (state.circuit === 'OPEN' && state.openUntil <= Number(now())) {
+        state.circuit = 'HALF_OPEN';
+      }
+      // A probe lease is process-local. A restart expires the old lease and permits one new probe.
+      state.probeInFlight = false;
+    }
+    incidents.clear();
+    for (const item of (Array.isArray(saved.incidents) ? saved.incidents : []).slice(-100)) {
+      if (!item || typeof item !== 'object' || typeof item.fingerprint !== 'string') continue;
+      const fingerprint = item.fingerprint.slice(0, 180);
+      incidents.set(fingerprint, {
+        id: Number(item.id) || ++incidentSequence,
+        fingerprint,
+        subsystem: String(item.subsystem || 'ai-provider').slice(0, 40),
+        correlatedProvider: String(item.correlatedProvider || '').slice(0, 32),
+        firstObservedAt: String(item.firstObservedAt || ''),
+        lastObservedAt: String(item.lastObservedAt || ''),
+        occurrenceCount: Math.max(1, Math.trunc(Number(item.occurrenceCount) || 1)),
+        severity: ['low', 'medium', 'high', 'critical'].includes(item.severity) ? item.severity : 'low',
+        recoveryStatus: item.recoveryStatus === 'recovered' ? 'recovered' : 'open',
+        recoveredAt: item.recoveredAt ? String(item.recoveredAt) : null
+      });
+      incidentSequence = Math.max(incidentSequence, Number(item.id) || 0);
+    }
+    recoveryCount = Math.max(0, Math.trunc(Number(saved.recovery?.count) || 0));
+    recoveryDurationTotalMs = recoveryCount && Number.isFinite(Number(saved.recovery?.mttrMs))
+      ? Math.max(0, Number(saved.recovery.mttrMs)) * recoveryCount : 0;
+    return true;
+  }
+
   function cancelAttempt(provider) {
     const state = stateFor(provider);
-    if (state.circuit === 'HALF_OPEN') state.probeInFlight = false;
+    if (state.circuit === 'HALF_OPEN' && state.probeInFlight) {
+      state.probeInFlight = false;
+      notifyChanged();
+    }
     return true;
   }
 
   return {
     canAttempt,
+    restore,
     cancelAttempt,
     score,
     rank,

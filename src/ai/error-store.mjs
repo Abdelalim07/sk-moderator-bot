@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -41,9 +41,11 @@ function errorParts(error, source) {
 
 export function createSelfRepairStore(dataRoot) {
   mkdirSync(dataRoot, { recursive: true });
-  const dbPath = path.join(dataRoot, 'sk-ai-repair.sqlite');
+  const dbPath = path.join(dataRoot, 'sk-moderator.sqlite');
+  const legacyPath = path.join(dataRoot, 'sk-ai-repair.sqlite');
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 10000;');
+  db.exec('CREATE TABLE IF NOT EXISTS app_data_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL, rows_copied INTEGER NOT NULL DEFAULT 0);');
   db.exec(
     'CREATE TABLE IF NOT EXISTS ai_runtime_errors (' +
       'fingerprint TEXT PRIMARY KEY, occurrence_count INTEGER NOT NULL, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, ' +
@@ -61,6 +63,29 @@ export function createSelfRepairStore(dataRoot) {
       'approved_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT \'{}\');' +
     'CREATE INDEX IF NOT EXISTS ai_repair_requests_guild_created ON ai_repair_requests(guild_id, created_at DESC);'
   );
+  if (existsSync(legacyPath) && !db.prepare('SELECT 1 FROM app_data_migrations WHERE name = ?').get('legacy-sk-ai-repair-sqlite-v1')) {
+    db.prepare('ATTACH DATABASE ? AS legacy_repair').run(legacyPath);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        let rowsCopied = 0;
+        for (const table of ['ai_runtime_errors', 'ai_runtime_error_events', 'ai_runtime_error_notifications', 'ai_repair_requests']) {
+          if (db.prepare("SELECT 1 FROM legacy_repair.sqlite_master WHERE type = 'table' AND name = ?").get(table)) {
+            const result = db.prepare('INSERT OR IGNORE INTO main.' + table + ' SELECT * FROM legacy_repair.' + table).run();
+            rowsCopied += Number(result.changes || 0);
+          }
+        }
+        db.prepare('INSERT INTO app_data_migrations(name, applied_at, rows_copied) VALUES (?, ?, ?)')
+          .run('legacy-sk-ai-repair-sqlite-v1', new Date().toISOString(), rowsCopied);
+        db.exec('COMMIT');
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch {}
+        throw error;
+      }
+    } finally {
+      db.exec('DETACH DATABASE legacy_repair');
+    }
+  }
 
   const getErrorStatement = db.prepare('SELECT * FROM ai_runtime_errors WHERE fingerprint = ?');
   const upsertErrorStatement = db.prepare(

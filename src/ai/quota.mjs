@@ -3,27 +3,41 @@ const utcMonth = (date = new Date()) => date.toISOString().slice(0, 7);
 const groqWindowsByDatabase = new WeakMap();
 
 export function reserveGroqRequest(db, estimatedTokens, config, now = Date.now()) {
-  if (!db || (typeof db !== 'object' && typeof db !== 'function')) throw new TypeError('A database instance is required for Groq quota accounting.');
-  const groqWindow = groqWindowsByDatabase.get(db) || [];
-  while (groqWindow.length && now - groqWindow[0].at >= 60_000) groqWindow.shift();
-  const rolling = groqWindow.reduce((sum, item) => sum + item.tokens, 0);
+  if (!db || typeof db.reserveQuotaWindow !== 'function' || typeof db.reserveUsageLimit !== 'function') {
+    throw new TypeError('The durable quota store is required for Groq request admission.');
+  }
   const nextTokens = Math.max(1, Math.ceil(estimatedTokens));
   const minutePeriod = String(Math.floor(now / 60_000));
   const observedTokenLimit = db.getUsage('groq', 'limit_tokens', minutePeriod);
   const observedTokenRemaining = db.getUsage('groq', 'remaining_tokens', minutePeriod);
   const tokenLimit = observedTokenLimit > 0 ? Math.min(config.groqTpmLimit, Math.floor(observedTokenLimit * 0.9)) : config.groqTpmLimit;
-  if ((observedTokenLimit > 0 && observedTokenRemaining / observedTokenLimit <= 0.1) || rolling + nextTokens > tokenLimit) return { allowed: false, reason: 'Groq 90% TPM safety threshold reached.' };
+  const nextMinute = Math.floor(now / 60_000) * 60_000 + 60_000;
+  if (observedTokenLimit > 0 && observedTokenRemaining / observedTokenLimit <= 0.1) {
+    return { allowed: false, category: 'quota_exhausted', retryAt: nextMinute, reason: 'Groq token capacity is temporarily exhausted.' };
+  }
+  const tokenReservation = db.reserveQuotaWindow({
+    provider: 'groq', metric: 'tokens', amount: nextTokens, limit: tokenLimit, windowMs: 60_000, now
+  });
+  if (!tokenReservation.allowed) {
+    return { allowed: false, category: 'quota_exhausted', retryAt: tokenReservation.retryAt || nextMinute, reason: 'Groq token capacity is temporarily exhausted.' };
+  }
+
   const period = utcDay(new Date(now));
-  const used = db.getUsage('groq', 'requests', period);
   const observedRequestLimit = db.getUsage('groq', 'limit_requests', period);
   const observedRequestRemaining = db.getUsage('groq', 'remaining_requests', period);
   const dailyLimit = observedRequestLimit > 0 ? Math.min(config.groqDailyLimit, Math.floor(observedRequestLimit * 0.9)) : config.groqDailyLimit;
-  if ((observedRequestLimit > 0 && observedRequestRemaining / observedRequestLimit <= 0.1) || used >= dailyLimit) return { allowed: false, reason: 'Groq 90% daily request safety threshold reached.' };
-  db.incrementUsage('groq', 'requests', period, 1);
-  const windowEntry = { at: now, tokens: nextTokens };
-  groqWindow.push(windowEntry);
-  groqWindowsByDatabase.set(db, groqWindow);
-  return { allowed: true, used: used + 1, limit: config.groqDailyLimit, windowEntry };
+  const nextDay = Date.parse(period + 'T00:00:00.000Z') + 86_400_000;
+  if (observedRequestLimit > 0 && observedRequestRemaining / observedRequestLimit <= 0.1) {
+    db.releaseQuotaWindow(tokenReservation.id);
+    return { allowed: false, category: 'quota_exhausted', retryAt: nextDay, reason: 'Groq daily request capacity is temporarily exhausted.' };
+  }
+  const daily = db.reserveUsageLimit('groq', 'requests', period, 1, dailyLimit, now);
+  if (!daily.allowed) {
+    db.releaseQuotaWindow(tokenReservation.id);
+    return { allowed: false, category: 'quota_exhausted', retryAt: nextDay, reason: 'Groq daily request capacity is temporarily exhausted.' };
+  }
+  const windowEntry = { id: tokenReservation.id, at: now, tokens: nextTokens, expiresAt: tokenReservation.expiresAt };
+  return { allowed: true, used: daily.used, limit: config.groqDailyLimit, windowEntry, period };
 }
 
 export function estimateAnthropicCostMicros({ inputTokens = 0, outputTokens = 0, cacheCreationInputTokens = 0, cacheReadInputTokens = 0 } = {}) {
@@ -42,17 +56,16 @@ export function reserveAnthropicRequest(db, estimatedInputTokens, maxOutputToken
   const cap = Math.max(0, Number(config.anthropicMonthlyCapMicros) || 0);
   if (cap <= 0) return { allowed: false, reason: 'Anthropic is disabled because its monthly spend cap is zero.' };
   const period = utcMonth(now);
-  const used = db.getUsage('anthropic', 'micro_usd', period);
   // Reserve at the higher cache-write rate and full configured output budget.
   const reservedMicros = estimateAnthropicCostMicros({
     cacheCreationInputTokens: Math.max(1, Number(estimatedInputTokens) || 0),
     outputTokens: Math.max(1, Number(maxOutputTokens) || 0)
   });
-  if (used + reservedMicros > cap) {
-    return { allowed: false, reason: 'Anthropic monthly spend cap reached; using configured free providers.' };
+  const reservation = db.reserveUsageLimit('anthropic', 'micro_usd', period, reservedMicros, cap, now.getTime());
+  if (!reservation.allowed) {
+    return { allowed: false, category: 'quota_exhausted', reason: 'Anthropic monthly spend capacity is exhausted; using configured alternate providers.' };
   }
-  db.incrementUsage('anthropic', 'micro_usd', period, reservedMicros);
-  return { allowed: true, period, reservedMicros, used: used + reservedMicros, cap };
+  return { allowed: true, period, reservedMicros, used: reservation.used, cap };
 }
 
 export function reconcileAnthropicRequest(db, reservation, usage) {
@@ -67,26 +80,17 @@ export function reconcileAnthropicRequest(db, reservation, usage) {
   const actualMicros = estimateAnthropicCostMicros({
     inputTokens, outputTokens, cacheCreationInputTokens, cacheReadInputTokens
   });
-  const current = db.getUsage('anthropic', 'micro_usd', reservation.period);
-  db.setUsage('anthropic', 'micro_usd', reservation.period, Math.max(0, current - reservation.reservedMicros + actualMicros));
+  db.reconcileUsageReservation('anthropic', 'micro_usd', reservation.period, reservation.reservedMicros, actualMicros);
   return true;
 }
 
 export function releaseGroqRequest(db, reservation) {
-  const entry = reservation?.windowEntry;
-  if (!entry || !db || (typeof db !== 'object' && typeof db !== 'function')) return false;
-  const window = groqWindowsByDatabase.get(db);
-  if (!Array.isArray(window)) return false;
-  const index = window.indexOf(entry);
-  if (index < 0) return false;
-  // A request attempt that failed without usage data must not consume the local
-  // rolling TPM reservation for the next retry. The daily request counter remains,
-  // because the request was already sent to the provider.
-  window.splice(index, 1);
-  return true;
+  const id = reservation?.windowEntry?.id;
+  if (!id || typeof db?.releaseQuotaWindow !== 'function') return false;
+  return db.releaseQuotaWindow(id);
 }
 
-export function reconcileGroqRequest(reservation, usage) {
+export function reconcileGroqRequest(reservation, usage, db = null) {
   const entry = reservation?.windowEntry;
   if (!entry || !usage || typeof usage !== 'object') return false;
   const total = Number(usage.total_tokens);
@@ -100,6 +104,7 @@ export function reconcileGroqRequest(reservation, usage) {
   if (!Number.isFinite(measured) || measured <= 0) return false;
   // Replace the conservative preflight reservation with the usage the API actually reported.
   entry.tokens = Math.max(1, Math.ceil(measured));
+  if (typeof db?.reconcileQuotaWindow === 'function') db.reconcileQuotaWindow(entry.id, entry.tokens);
   return true;
 }
 
@@ -135,10 +140,14 @@ export function estimateCloudflareNeurons(inputTokens, outputTokens, config) {
 }
 
 export function reserveCloudflareRequest(db, estimatedInputTokens, maxOutputTokens, config, now = new Date()) {
-  const period = utcDay(now);
-  const used = db.getUsage('cloudflare', 'neurons', period);
+  const instant = now instanceof Date ? now.getTime() : Number(now);
+  const period = utcDay(new Date(instant));
   const estimate = estimateCloudflareNeurons(estimatedInputTokens, maxOutputTokens, config);
-  if (used + estimate > config.cfDailyNeuronLimit) return { allowed: false, reason: 'Cloudflare 90% daily neuron safety threshold reached.' };
-  db.incrementUsage('cloudflare', 'neurons', period, estimate);
-  return { allowed: true, period, reservedNeurons: estimate, used: used + estimate, limit: config.cfDailyNeuronLimit };
+  const limit = Math.max(0, Number(config.cfDailyNeuronLimit) || 0);
+  const reservation = db.reserveUsageLimit('cloudflare', 'neurons', period, estimate, limit, instant);
+  if (!reservation.allowed) {
+    const nextDay = Date.parse(period + 'T00:00:00.000Z') + 86_400_000;
+    return { allowed: false, category: 'quota_exhausted', retryAt: nextDay, reason: 'Cloudflare daily inference capacity is temporarily exhausted.' };
+  }
+  return { allowed: true, period, reservedNeurons: estimate, used: reservation.used, limit };
 }
