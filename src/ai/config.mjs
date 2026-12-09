@@ -147,6 +147,7 @@ export function getAIConfig(env = process.env) {
   const publicChatChannelName = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_NAME || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT).trim();
   return {
     enabled: isAIEnabled(env),
+    ownerDmEnabled: String(env.SK_AI_OWNER_DM_ENABLED || 'true').toLowerCase() === 'true',
     publicChatChannelId: /^\d{17,22}$/u.test(publicChatChannelId) ? publicChatChannelId : AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT,
     publicChatChannelName: publicChatChannelName.slice(0, 100) || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT,
     dmActiveFallback,
