@@ -503,14 +503,27 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
   }
 
   async function handleMessage(message) {
-    if (!message.guild || message.author?.bot || !client.user?.id) return false;
+    if (message.author?.bot || !client.user?.id || !message.channel) return false;
+    const isDirectMessage = !message.guild && (message.channel.isDMBased?.() ?? !message.channel.guildId);
+    let guild = message.guild || null;
+    if (isDirectMessage) {
+      // Route only if sender matches the actual ownerId of a guild in the bot's cache.
+      if (!config.ownerDmEnabled) return false;
+      const ownerId = String(message.author?.id || '');
+      const cachedGuilds = client.guilds?.cache;
+      const candidates = cachedGuilds?.values ? [...cachedGuilds.values()] : Array.isArray(cachedGuilds) ? cachedGuilds : [];
+      guild = candidates.find(candidate => candidate?.ownerId && String(candidate.ownerId) === ownerId) || null;
+      if (!guild) return false;
+    }
+    if (!guild) return false;
     const channelId = String(message.channel?.id || '');
-    const isConfiguredPublicChannel = channelId === String(config.publicChatChannelId);
-    const isGuildOwner = String(message.author.id) === String(message.guild.ownerId);
-    const publicChatEnabled = isConfiguredPublicChannel && db.getAIChannelAccess(message.guild.id, config.publicChatChannelId, true);
-    const isAutoChatAllowed = isConfiguredPublicChannel && (publicChatEnabled || isGuildOwner);
+    const isConfiguredPublicChannel = !isDirectMessage && channelId === String(config.publicChatChannelId);
+    const isGuildOwner = String(message.author.id) === String(guild.ownerId);
+    const publicChatEnabled = isConfiguredPublicChannel && db.getAIChannelAccess(guild.id, config.publicChatChannelId, true);
+    const isAutoChatAllowed = (isDirectMessage && isGuildOwner) || (isConfiguredPublicChannel && (publicChatEnabled || isGuildOwner));
     const mentioned = Boolean(message.mentions?.users?.has?.(client.user.id));
-    const guildConfig = getGuildConfig(message.guild.id) || {};
+    if (isDirectMessage && !isGuildOwner) return false;
+    const guildConfig = getGuildConfig(guild.id) || {};
     const prefix = String(guildConfig.prefix || '');
     const messageContent = String(message.content || '').trim();
     if (prefix && messageContent.startsWith(prefix)) return false;
@@ -521,12 +534,12 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     );
     if (isPrefixFreeAlias) return false;
     if (!mentioned && !isAutoChatAllowed) return false;
-    if (!(await canAccess(message.guild, message.author.id, channelId))) return true;
-    const discordMentions = await collectDiscordMentions(message, client.user.id);
+    if (!(await canAccess(guild, message.author.id, channelId))) return true;
+    const discordMentions = isDirectMessage ? { people: [], channels: [], roles: [] } : await collectDiscordMentions(message, client.user.id);
     const prompt = resolveDiscordMentionText(message.content, discordMentions, client.user.id);
     try {
       const result = await ask({
-        guild: message.guild,
+        guild,
         channel: message.channel,
         actorId: message.author.id,
         prompt,

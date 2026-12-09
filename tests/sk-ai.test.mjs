@@ -52,6 +52,15 @@ test('AI feature is disabled by default and uses only the approved model default
   assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key', SK_AI_GROQ_ZDR_CONFIRMED: 'true' }).groqKey, 'placeholder-key');
 });
 
+test('SK AI personality permits community-wide reciprocal roasts and profanity while preserving safety boundaries', () => {
+  assert.match(SYSTEM_INSTRUCTION, /applies across the whole server.*NOT owner-only/iu);
+  assert.match(SYSTEM_INSTRUCTION, /When a user insults, mocks, or mouths off.*sharp, proportionate comeback/iu);
+  assert.match(SYSTEM_INSTRUCTION, /ordinary profanity and curse words.*are permitted/iu);
+  assert.match(SYSTEM_INSTRUCTION, /do not randomly attack or humiliate/iu);
+  assert.match(SYSTEM_INSTRUCTION, /attacks on protected traits or personal vulnerabilities/iu);
+  assert.match(SYSTEM_INSTRUCTION, /switch immediately to respectful, supportive language/iu);
+});
+
 test('SQLite stores server instructions, usage and audit without member-profile tables', async () => {
   await withDatabase(async (db, directory) => {
     assert.equal(db.getGuildSettings('guild-1'), null);
@@ -1488,6 +1497,75 @@ test('blocked, empty, and unavailable provider responses use short localized fal
     })) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('only the actual SK guild owner can use private bot chat in DMs', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-owner-dm-test-'));
+  const previous = {
+    enabled: process.env.SK_AI_ENABLED, groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY, account: process.env.CLOUDFLARE_ACCOUNT_ID,
+    token: process.env.CLOUDFLARE_API_TOKEN, dmEnabled: process.env.SK_AI_OWNER_DM_ENABLED
+  };
+  process.env.SK_AI_ENABLED = 'true'; process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'test-key'; process.env.CLOUDFLARE_ACCOUNT_ID = 'test-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'test-token'; delete process.env.SK_AI_OWNER_DM_ENABLED;
+  let assistant;
+  try {
+    const requests = [];
+    const ownerId = 'verified-sk-guild-owner';
+    const guild = {
+      id: 'sk-owner-dm-guild', ownerId,
+      members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) }
+    };
+    const client = { user: { id: 'bot-owner-dm' }, guilds: { cache: new Map([[guild.id, guild]]) } };
+    assistant = await createAIAssistant({
+      client, dataRoot: directory, getGuildConfig: () => ({ prefix: '!' }), isAdmin: () => false,
+      fetchImpl: async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({
+          choices: [{ message: { role: 'assistant', content: 'private owner reply' } }],
+          usage: { prompt_tokens: 15, completion_tokens: 5 }
+        }) };
+      }
+    });
+    let ownerReply = '';
+    const dm = {
+      guild: null, channel: { id: 'owner-private-dm', guildId: null, isDMBased: () => true },
+      author: { id: ownerId, bot: false }, content: 'hello SK bot',
+      mentions: { users: { has: () => false } }, reply: async payload => { ownerReply = payload.content; }
+    };
+    assert.equal(await assistant.handleMessage(dm), true);
+    assert.equal(ownerReply, 'private owner reply');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].messages.at(-1).content, 'hello SK bot');
+    let outsiderReplies = 0;
+    const outsider = { ...dm, author: { id: 'not-the-server-owner', bot: false }, reply: async () => { outsiderReplies++; } };
+    assert.equal(await assistant.handleMessage(outsider), false);
+    assert.equal(outsiderReplies, 0);
+    assert.equal(requests.length, 1);
+    process.env.SK_AI_OWNER_DM_ENABLED = 'false';
+    assistant.close();
+    assistant = await createAIAssistant({
+      client, dataRoot: directory, getGuildConfig: () => ({ prefix: '!' }), isAdmin: () => false,
+      fetchImpl: async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({
+          choices: [{ message: { role: 'assistant', content: 'unexpected disabled-DM reply' } }],
+          usage: { prompt_tokens: 15, completion_tokens: 5 }
+        }) };
+      }
+    });
+    assert.equal(await assistant.handleMessage(dm), false);
+    assert.equal(requests.length, 1);
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previous.enabled, SK_AI_GROQ_ZDR_CONFIRMED: previous.groqConfirmed,
+      GROQ_API_KEY: previous.groqKey, CLOUDFLARE_ACCOUNT_ID: previous.account,
+      CLOUDFLARE_API_TOKEN: previous.token, SK_AI_OWNER_DM_ENABLED: previous.dmEnabled
+    })) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     await rm(directory, { recursive: true, force: true });
   }
 });
