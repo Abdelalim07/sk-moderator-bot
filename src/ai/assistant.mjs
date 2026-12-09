@@ -53,7 +53,7 @@ function assistantText(message) {
 
 export function isGenericRefusal(text) {
   const value = String(text || '').trim();
-  return /^(?:i(?:['’]m| am) sorry[, ]{0,4}(?:but )?(?:i )?(?:can(?:not|['’]t)|won['’]t) (?:help|assist)(?: you)? with (?:that|this)(?: request)?\.?|i (?:can(?:not|['’]t)|won['’]t) (?:help|assist) with that(?: request)?\.?)(?:\s|$)/iu.test(value);
+  return /^(?:i(?:['’]m| am) sorry[, ]{0,4}(?:but )?(?:i )?(?:can(?:not|['’]t)|won['’]t) (?:help|assist)(?: you)? with (?:that|this)(?: request)?\.?|i (?:can(?:not|['’]t)|won['’]t) (?:help|assist) with (?:that|this)(?: request)?\.?)(?:\s|$)/iu.test(value);
 }
 
 function responseContent(result) {
