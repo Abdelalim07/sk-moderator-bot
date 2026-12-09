@@ -133,7 +133,7 @@ const FRENCH_HINTS = /\b(?:bonjour|salut|merci|pourquoi|comment|joueur|équipe|�
 const TURKISH_HINTS = /\b(?:kanka|moruk|nasılsın|nasıl|neden|oyuncu|sunucu|boş|yapma|harbi|eyvallah|değil|çok|şimdi|ne|galiba)\b/iu;
 const SPANISH_HINTS = /\b(?:hola|gracias|qué|como|cómo|juego|jugador|partida|malísima|hablas|oye|vale|tío)\b/iu;
 const PORTUGUESE_HINTS = /\b(?:olá|obrigado|obrigada|você|vocês|jogador|jogada|partida|beleza|mano|cara|não|né|joga)\b/iu;
-const GERMAN_HINTS = /\b(?:hallo|danke|spieler|spiel|warum|nicht|dein|deine|quatsch|doch|bitte|bruder)\b/iu;
+const GERMAN_HINTS = /\b(?:hallo|danke|hallo|danke|spieler|spiel|warum|nicht|dein|deine|für|quatsch|doch|bitte|bruder)\b/iu;
 const INDONESIAN_HINTS = /\b(?:halo|kamu|aku|saya|nggak|enggak|gimana|kenapa|main|pemain|waduh|banget|dulu|yang)\b/iu;
 const ITALIAN_HINTS = /\b(?:ciao|grazie|perché|come|giocatore|partita|cavolata|dai|sono|sei|questo|quella)\b/iu;
 const POLISH_HINTS = /\b(?:cześć|dzięki|gracz|gra|dlaczego|jesteś|najpierw|celować|ale|właśnie|nie)\b/iu;
@@ -157,7 +157,7 @@ export function detectAssistantLanguage(value) {
   if (CJK_HAN.test(text)) return 'zh';
   if (ARABIC_SCRIPT.test(text)) return 'ar';
   if (RUSSIAN_HINTS.test(text)) return 'ru';
-  if (FRENCH_HINTS.test(text) || /[àâéèêëîïôùûüÿœæ]/iu.test(text)) return 'fr';
+  if (FRENCH_HINTS.test(text)) return 'fr';
   if (TURKISH_HINTS.test(text) || /[ığüşöİĞÜŞÖ]/u.test(text)) return 'tr';
   if (POLISH_HINTS.test(text) || /[ąćęłńóśźż]/iu.test(text)) return 'pl';
   if (PORTUGUESE_HINTS.test(text)) return 'pt';
@@ -165,6 +165,7 @@ export function detectAssistantLanguage(value) {
   if (GERMAN_HINTS.test(text) || /[äöüß]/iu.test(text)) return 'de';
   if (INDONESIAN_HINTS.test(text)) return 'id';
   if (ITALIAN_HINTS.test(text)) return 'it';
+  if (/[àâçéèêëîïôùûüÿœæ]/iu.test(text)) return 'fr';
   return 'en';
 }
 
