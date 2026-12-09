@@ -107,10 +107,10 @@ function classifyProviderError(error) {
   if (/quota|safety threshold|monthly spend cap|not configured|disabled because|limit reached/iu.test(message)) {
     return { category: 'local_quota_or_configuration', retryable: false };
   }
-  if (name === 'TimeoutError' || name === 'AbortError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
+  if (name === 'TimeoutError' || name === 'AbortError' || ['ETIMEDOUT', 'ECONNABORTED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code)) {
     return { category: 'timeout', retryable: true };
   }
-  if (['ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_SOCKET'].includes(code) ||
+  if (['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'EAI_AGAIN', 'ENOTFOUND', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE', 'UND_ERR_SOCKET'].includes(code) ||
       /fetch failed|network error|socket hang up|connection reset|temporarily unavailable/iu.test(message)) {
     return { category: 'network', retryable: true };
   }
