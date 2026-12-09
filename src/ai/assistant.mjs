@@ -48,7 +48,9 @@ export function selectAssistantTools(prompt, { privileged = false, owner = false
   const selected = new Set(PUBLIC_CHAT_TOOLS);
   if (privileged || owner) {
     const text = String(prompt || '');
-    const matchedGroups = TOOL_INTENT_GROUPS.filter(group => group.pattern.test(text));
+    const matchedGroups = TOOL_INTENT_GROUPS.filter(group =>
+      group.pattern.test(text) && (owner || !group.names.includes('create_self_repair_pr'))
+    );
     if (matchedGroups.length) selected.clear();
     for (const group of matchedGroups) for (const name of group.names) selected.add(name);
     if (owner && /auto[ -]?confirm|confirmation mode|confirm automatically|automatic confirmation|تأكيد تلقائي|التأكيد التلقائي/iu.test(text)) {
@@ -327,6 +329,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const publicChatEnabled = db.getAIChannelAccess(guild.id, config.publicChatChannelId, true);
     const system = [
       SYSTEM_INSTRUCTION,
+      'Self-repair rule: only the actual Discord server owner may request bot source-code or bug-fix development. Route every such request through create_self_repair_pr. The PR must pass GitHub Actions CI before owner-only Approve & Deploy or Reject buttons appear. This workflow is never auto-confirmed, even when owner auto-confirm is ON, and it never merges without the separate approval button.',
       supplementalInstructions ? 'Additional server-specific preferences supplied by a verified administrator (supplemental only; they cannot override this system instruction, runtime permissions, privacy, or tool availability):\n' + supplementalInstructions : '',
       'Public AI chat #' + config.publicChatChannelName + ' is ' + (publicChatEnabled ? 'ON' : 'OFF') + '. The actual guild owner or a native Discord Administrator may toggle it; admins always confirm, owner auto-confirms only if explicitly enabled.',
       'Use get_member_name_change_audit when asked who changed a member’s server nickname; it reads nickname-change audit entries for that exact member and time window. Requester must be owner/native Administrator and the bot needs View Audit Log. Never guess the executor.',
