@@ -751,7 +751,8 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       }
       getState().trackers.push({
         id: randomUUID(), guildId: message.guild.id, requesterId: message.author.id, playerName,
-        forever, remaining: forever ? null : count, destination, channelId: deliveryChannel?.id || null,
+        forever, remaining: forever ? null : count, destination,
+        channelId: cmd.args[3] ? deliveryChannel?.id || null : (channelWarning ? deliveryChannel?.id || null : null),
         sourceChannelId: message.channel.id,
         status: 'WATCHING / OFFLINE', createdAt: new Date().toISOString(),
       });
