@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { loadState, refreshState, getState, guildConfig, persist } from "./discord-bot/storage.mjs";
 import { createDiscordBot } from "./discord-bot/bot-core.mjs";
+import { createSelfRepair, redactSelfRepairContent } from "./src/ai/self-repair.mjs";
 import { performanceSnapshot, stopPerformanceMonitoring } from "./discord-bot/performance.mjs";
 import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } from "./discord-bot/dashboard-auth.mjs";
 
@@ -17,6 +18,12 @@ const state = {
 };
 
 await loadState();
+let selfRepair;
+try {
+  selfRepair = await createSelfRepair({ dataRoot: process.env.DATA_DIR || path.join(process.cwd(), "data") });
+} catch (error) {
+  console.error("[SK Self-repair] Initialization failed:", redactSelfRepairContent(error?.message || "database unavailable").slice(0, 180));
+}
 let bot;
 
 function updateBotStatus(status) {
@@ -32,12 +39,14 @@ async function startDiscordClient() {
   if (!token) throw new Error("DISCORD_TOKEN is not configured.");
   state.bot = { ready: false, status: "connecting", username: null, guilds: 0 };
   const instance = createDiscordBot({ onStatus: updateBotStatus });
+  selfRepair?.attachClient(instance);
   bot = instance;
   try {
     await instance.login(token);
   } catch (error) {
     try { await instance.destroy(); } catch {}
     if (bot === instance) bot = undefined;
+    void selfRepair?.recordError(error, { source: "discord-login" });
     throw error;
   }
 }
@@ -54,7 +63,7 @@ async function stopDiscordClient(reason = "standby") {
 if (!token) {
   state.bot = { ready: false, status: "preview-mode", username: null, guilds: 0 };
 } else {
-  void startDiscordClient().catch(error => updateBotStatus({ status: "error", lastError: error?.message || "Discord login failed." }));
+  void startDiscordClient().catch(error => updateBotStatus({ status: "error", lastError: redactSelfRepairContent(error?.message || "Discord login failed.").slice(0, 180) }));
 }
 
 function send(response, status, body, type = "application/json", extra = {}) {
@@ -201,6 +210,7 @@ const server = createServer(async (request, response) => {
         ready: true,
         bot: state.bot,
         uptimeS: Math.round((Date.now() - state.startedAt) / 1000),
+        RAILWAY_GIT_COMMIT_SHA: process.env.RAILWAY_GIT_COMMIT_SHA || null,
       });
     }
 
@@ -295,7 +305,8 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/manus-routes.json") return await staticFile("manus-routes.json", "application/json", response);
     return send(response, 404, "Not found", "text/plain");
   } catch (error) {
-    console.error("[SK Server] Request failed:", error);
+    console.error("[SK Server] Request failed:", redactSelfRepairContent(error?.stack || error?.message || error).slice(0, 1000));
+    void selfRepair?.recordError(error, { source: "http-request" });
     return send(response, error?.statusCode || 503, {
       error: error?.statusCode === 413 ? "request_too_large" : error?.statusCode === 400 ? "invalid_request" : "service_unavailable",
     });
@@ -312,6 +323,7 @@ async function shutdown() {
   server.closeIdleConnections?.();
   await stopDiscordClient("shutdown");
   await closed;
+  try { selfRepair?.close(); } catch {}
   stopPerformanceMonitoring();
 }
 process.once("SIGTERM", () => { void shutdown(); });
