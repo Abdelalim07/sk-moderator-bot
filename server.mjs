@@ -178,7 +178,7 @@ function sanitizeConfigPatch(patch) {
     const next = {};
     if (patch.tracking.defaultChannelId !== undefined) {
       next.defaultChannelId = cleanString(patch.tracking.defaultChannelId, "tracking.defaultChannelId", 22);
-      if (next.defaultChannelId && !/^\\d{17,22}$/u.test(next.defaultChannelId)) {
+      if (next.defaultChannelId && !/^\d{17,22}$/u.test(next.defaultChannelId)) {
         throw Object.assign(new Error("tracking.defaultChannelId must be a Discord channel ID"), { statusCode: 400 });
       }
     }
