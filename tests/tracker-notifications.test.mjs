@@ -11,6 +11,11 @@ test('tracker destination keeps explicit per-tracker channel and otherwise uses 
   const config = { tracking: { defaultChannelId: '1580179966505787404' } };
   assert.equal(trackerDestinationChannelId({ channelId: '123456789012345678' }, config), '123456789012345678');
   assert.equal(trackerDestinationChannelId({}, config), '1580179966505787404');
+  const legacyDefaultTracker = { destination: 'channel', sourceChannelId: '987654321098765432' };
+  assert.equal(trackerDestinationChannelId(legacyDefaultTracker, config), '1580179966505787404');
+  config.tracking.defaultChannelId = '1580179966505787405';
+  assert.equal(trackerDestinationChannelId(legacyDefaultTracker, config), '1580179966505787405');
+  assert.equal(trackerDestinationChannelId({ channelId: '123456789012345678' }, config), '123456789012345678');
   assert.equal(trackerDestinationChannelId({}, {}), '');
 });
 
