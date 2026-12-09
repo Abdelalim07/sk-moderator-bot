@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { ChannelType, PermissionFlagsBits } from "discord.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { loadState, refreshState, getState, guildConfig, persist } from "./discord-bot/storage.mjs";
@@ -8,6 +9,7 @@ import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuil
 
 const port = Number(process.env.PORT || 3000);
 const root = path.join(process.cwd(), "public");
+const DEFAULT_TRACKING_CHANNEL_ID = "1580179966505787404";
 const token = String(process.env.DISCORD_TOKEN || "").trim();
 const state = {
   bot: { ready: false, status: token ? "starting" : "token-required", username: null, guilds: 0 },
@@ -171,6 +173,17 @@ function sanitizeConfigPatch(patch) {
     }
     clean.newGameDetect = next;
   }
+  if (patch.tracking !== undefined) {
+    if (!asObject(patch.tracking)) throw Object.assign(new Error("tracking must be an object"), { statusCode: 400 });
+    const next = {};
+    if (patch.tracking.defaultChannelId !== undefined) {
+      next.defaultChannelId = cleanString(patch.tracking.defaultChannelId, "tracking.defaultChannelId", 22);
+      if (next.defaultChannelId && !/^\\d{17,22}$/u.test(next.defaultChannelId)) {
+        throw Object.assign(new Error("tracking.defaultChannelId must be a Discord channel ID"), { statusCode: 400 });
+      }
+    }
+    clean.tracking = next;
+  }
   return clean;
 }
 
@@ -242,6 +255,25 @@ const server = createServer(async (request, response) => {
         if (!body) return send(response, 400, { error: "invalid_json" });
         const patch = sanitizeConfigPatch(body);
         const config = guildConfig(match[1]);
+        if (patch.tracking?.defaultChannelId !== undefined) {
+          const guild = bot?.client?.guilds?.cache?.get(match[1]);
+          if (!guild) return send(response, 503, { error: "bot_not_ready_to_validate_tracking_channel" });
+          const candidate = patch.tracking.defaultChannelId || DEFAULT_TRACKING_CHANNEL_ID;
+          const channel = await guild.channels.fetch(candidate).catch(() => null);
+          const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
+          const permissions = channel && botMember ? channel.permissionsFor(botMember) : null;
+          const validType = channel && channel.guildId === guild.id &&
+            [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type);
+          const hasPermissions = permissions?.has([
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+          ]);
+          if (!validType || !hasPermissions) {
+            return send(response, 400, { error: "tracking_channel_invalid_or_missing_view_send_embed_permissions" });
+          }
+          patch.tracking.defaultChannelId = candidate;
+        }
         for (const key of ["prefix", "modRoles", "adminRoles", "protectedRoleIds", "dmPunishments"]) if (patch[key] !== undefined) config[key] = patch[key];
         if (patch.logChannels) config.logChannels = { ...(config.logChannels || {}), ...patch.logChannels };
         if (patch.aliases) config.aliases = { ...(config.aliases || {}), ...patch.aliases };
@@ -250,6 +282,7 @@ const server = createServer(async (request, response) => {
           for (const [name, rule] of Object.entries(patch.commands)) config.commands[name] = { ...(config.commands[name] || {}), ...rule };
         }
         if (patch.newGameDetect) config.newGameDetect = { ...(config.newGameDetect || {}), ...patch.newGameDetect };
+        if (patch.tracking) config.tracking = { ...(config.tracking || {}), ...patch.tracking };
         await persist();
         return send(response, 200, config);
       }
