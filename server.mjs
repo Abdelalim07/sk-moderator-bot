@@ -252,14 +252,6 @@ const server = createServer(async (request, response) => {
         if (!body) return send(response, 400, { error: "invalid_json" });
         const patch = sanitizeConfigPatch(body);
         const config = guildConfig(match[1]);
-        for (const key of ["prefix", "modRoles", "adminRoles", "protectedRoleIds", "dmPunishments"]) if (patch[key] !== undefined) config[key] = patch[key];
-        if (patch.logChannels) config.logChannels = { ...(config.logChannels || {}), ...patch.logChannels };
-        if (patch.aliases) config.aliases = { ...(config.aliases || {}), ...patch.aliases };
-        if (patch.commands) {
-          config.commands ||= {};
-          for (const [name, rule] of Object.entries(patch.commands)) config.commands[name] = { ...(config.commands[name] || {}), ...rule };
-        }
-        if (patch.newGameDetect) config.newGameDetect = { ...(config.newGameDetect || {}), ...patch.newGameDetect };
         if (patch.tracking?.defaultChannelId) {
           const guild = bot?.client?.guilds?.cache?.get(match[1]);
           if (!guild) return send(response, 503, { error: "bot_not_ready_to_validate_tracking_channel" });
@@ -277,6 +269,14 @@ const server = createServer(async (request, response) => {
             return send(response, 400, { error: "tracking_channel_invalid_or_missing_view_send_embed_permissions" });
           }
         }
+        for (const key of ["prefix", "modRoles", "adminRoles", "protectedRoleIds", "dmPunishments"]) if (patch[key] !== undefined) config[key] = patch[key];
+        if (patch.logChannels) config.logChannels = { ...(config.logChannels || {}), ...patch.logChannels };
+        if (patch.aliases) config.aliases = { ...(config.aliases || {}), ...patch.aliases };
+        if (patch.commands) {
+          config.commands ||= {};
+          for (const [name, rule] of Object.entries(patch.commands)) config.commands[name] = { ...(config.commands[name] || {}), ...rule };
+        }
+        if (patch.newGameDetect) config.newGameDetect = { ...(config.newGameDetect || {}), ...patch.newGameDetect };
         if (patch.tracking) config.tracking = { ...(config.tracking || {}), ...patch.tracking };
         await persist();
         return send(response, 200, config);
