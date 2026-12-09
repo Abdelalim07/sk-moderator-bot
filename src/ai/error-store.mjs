@@ -113,6 +113,12 @@ export function createSelfRepairStore(dataRoot) {
         shouldNotify,
       };
     },
+    shouldNotify(fingerprint, guildId, occurrenceCount, now = Date.now()) {
+      if (Number(occurrenceCount) < REPEAT_THRESHOLD) return false;
+      const notification = getNotification.get(String(fingerprint), String(guildId));
+      const notifiedAt = notification ? Date.parse(notification.notified_at) : NaN;
+      return !Number.isFinite(notifiedAt) || now - notifiedAt >= NOTIFY_COOLDOWN_MS;
+    },
     markNotified(fingerprint, guildId, occurrenceCount, now = Date.now()) {
       upsertNotification.run(String(fingerprint), String(guildId), new Date(now).toISOString(), Number(occurrenceCount) || 0);
       return true;
