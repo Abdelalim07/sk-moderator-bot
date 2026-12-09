@@ -206,23 +206,31 @@ async function processTrackerPresence(state, tracker, room, playerName, now) {
 }
 
 async function finalizeTrackerSession(session, now) {
-  if (session.finalizedAt) return;
-  session.finalizedAt = now.toISOString();
+  if (session.finalizedAt) return true;
   const room = session.roomSnapshot || { id: session.roomId, name: session.roomId, mode: 'Unknown', region: 'Unknown', count: 'Unknown' };
   const update = trackerNotice(null, room, session.playerName, session.observedAt, {
     left: true,
     sessionDurationMs: trackerSessionDurationMs(session),
   });
+  let complete = true;
   for (const delivery of Object.values(session.deliveries || {})) {
-    if (!delivery?.messageId || !delivery.channelId) continue;
+    if (!delivery?.messageId || !delivery.channelId || delivery.exitUpdatedAt) continue;
     try {
       const channel = await runtime.client.channels.fetch(String(delivery.channelId));
       const message = await channel?.messages?.fetch(String(delivery.messageId));
-      if (message?.edit) await message.edit(update);
+      if (message?.edit) {
+        await message.edit(update);
+        delivery.exitUpdatedAt = now.toISOString();
+      } else {
+        complete = false;
+      }
     } catch (error) {
+      complete = false;
       console.warn('[SK Tracker] Could not update a completed player notice:', String(error?.message || 'Discord message unavailable').slice(0, 160));
     }
   }
+  if (complete) session.finalizedAt = now.toISOString();
+  return complete;
 }
 
 async function announceNewGame(room) {
@@ -298,8 +306,7 @@ async function poll() {
     const leaveGraceMs = Math.max(24_000, pollMs * 2);
     for (const [key, session] of Object.entries(state.trackerSessions)) {
       if (!presentSessions.has(key) && trackerSessionExpired(session, now.getTime(), leaveGraceMs)) {
-        await finalizeTrackerSession(session, now);
-        delete state.trackerSessions[key];
+        if (await finalizeTrackerSession(session, now)) delete state.trackerSessions[key];
       }
     }
     state.pendingNewGames = state.pendingNewGames.slice(-100);
