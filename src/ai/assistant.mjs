@@ -382,8 +382,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       } catch (error) {
         await selfRepair.recordRuntimeError(error, 'ai-provider-request', guild.id);
         const answer = getLocalizedFallback(clean, 'provider');
-        saveHistory(historyKey, [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY), historyScope);
-        console.warn('[SK AI] Provider request failed; localized fallback returned.');
+        // A failed provider turn is not conversation content. Keep the last verified
+        // history intact so a later retry does not teach the model that an outage reply
+        // was part of the actual conversation.
         return { content: answer, pendingAction, provider: providerName, degraded: true };
       }
       providerName = completion.provider || providerName;
@@ -563,25 +564,33 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     if (!(await canAccess(guild, message.author.id, channelId))) return true;
     const discordMentions = isDirectMessage ? { people: [], channels: [], roles: [] } : await collectDiscordMentions(message, client.user.id);
     const prompt = resolveDiscordMentionText(message.content, discordMentions, client.user.id);
+    let result;
     try {
-      const result = await ask({
+      result = await ask({
         guild,
         channel: message.channel,
         actorId: message.author.id,
         prompt,
         discordMentions
       });
+    } catch (error) {
+      await selfRepair.recordRuntimeError(error, 'ai-message-handler', guild.id);
+      result = {
+        content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
+        pendingAction: null
+      };
+    }
+    // Send exactly once. A failed Discord acknowledgement/delivery must never trigger
+    // a second reply attempt, because the first request may already have reached Discord.
+    try {
       await message.reply({
         content: responseContent(result),
         components: result.pendingAction ? confirmationComponents(result.pendingAction) : [],
         allowedMentions: { parse: [] }
       });
     } catch (error) {
-      await selfRepair.recordRuntimeError(error, 'ai-message-handler', guild.id);
-      await message.reply({
-        content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
-        allowedMentions: { parse: [] }
-      }).catch(() => {});
+      await selfRepair.recordRuntimeError(error, 'ai-message-delivery', guild.id);
+      console.warn('[SK AI] Discord message delivery failed; no duplicate reply was attempted:', redactRuntimeText(error?.message || 'Discord message delivery failed', 180));
     }
     return true;
   }
@@ -716,6 +725,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     if (interaction.commandName !== 'ai') return false;
 
     await interaction.deferReply({ ephemeral: true });
+    let payload;
     try {
       const prompt = interaction.options.getString('prompt');
       const result = await ask({
@@ -724,16 +734,24 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         actorId: interaction.user.id,
         prompt
       });
-      await interaction.editReply({
+      payload = {
         content: responseContent(result),
         components: result.pendingAction ? confirmationComponents(result.pendingAction) : [],
         allowedMentions: { parse: [] }
-      });
+      };
     } catch (error) {
-      await interaction.editReply({
+      await selfRepair.recordRuntimeError(error, 'ai-slash-handler', interaction.guild.id);
+      payload = {
         content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
         allowedMentions: { parse: [] }
-      });
+      };
+    }
+    try {
+      await interaction.editReply(payload);
+    } catch (error) {
+      // Do not attempt a second editReply: the original edit can have succeeded remotely.
+      await selfRepair.recordRuntimeError(error, 'ai-slash-delivery', interaction.guild.id);
+      console.warn('[SK AI] Slash response delivery failed; no duplicate edit was attempted:', redactRuntimeText(error?.message || 'Discord slash response delivery failed', 180));
     }
     return true;
   }
