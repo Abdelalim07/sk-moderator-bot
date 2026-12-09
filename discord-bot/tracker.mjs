@@ -80,7 +80,7 @@ function channelFor(guild, reference) {
 }
 
 function trackerNotice(tracker, room, playerName, observedAt, { left = false, sessionDurationMs = 0 } = {}) {
-  const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\\b\\p{L}/gu, value => value.toUpperCase());
+  const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\b\p{L}/gu, value => value.toUpperCase());
   const joinUrl = isVerifiedGameUrl(room.link) ? room.link : '';
   const fields = [
     { name: 'PLAYER', value: '**' + String(playerName || 'Unknown').slice(0, 256) + '**', inline: true },
@@ -109,7 +109,7 @@ function trackerNotice(tracker, room, playerName, observedAt, { left = false, se
 
 async function resolveNotificationChannel(guild, channelId) {
   const id = String(channelId || '').trim();
-  if (!guild || !/^\\d{17,22}$/u.test(id)) return null;
+  if (!guild || !/^\d{17,22}$/u.test(id)) return null;
   const channel = await guild.channels.fetch(id).catch(() => null);
   if (!channel || channel.guildId !== guild.id ||
       ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) return null;
