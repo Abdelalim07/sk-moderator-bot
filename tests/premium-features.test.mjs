@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addCustomAlias, parseCommand, removeCustomAlias } from '../discord-bot/command-parser.mjs';
 import { buildAllowedMentions, mentionIdsFromText, parseAnnouncementArgs, mentionableToken } from '../discord-bot/announcement.mjs';
-import { formatDuration, gameDurationLabel, isDeliveryComplete, normalizePlayerName, normalizeRooms, trackerDestinations, trackerSessionExpired } from '../discord-bot/tracker-core.mjs';
+import { formatDuration, gameDurationLabel, isDeliveryComplete, normalizePlayerName, isValidTrackerName, normalizeRooms, trackerDestinations, trackerSessionExpired } from '../discord-bot/tracker-core.mjs';
 import { isAdmin, isModerator } from '../discord-bot/policy.mjs';
 
 const commands = { clear: ['clear', 'مسح'], track: ['track'], announce: ['announce', 'broadcast'] };
@@ -70,6 +70,14 @@ test('tracking consumes the SK Serverlist grouped simstatus and Pixelmelt roster
   assert.equal(rooms[0].durationSeconds, 865);
   assert.equal(rooms[0].link, 'https://starblast.io/#741@' + address);
   assert.equal(gameDurationLabel(rooms[0], '2026-12-07T12:00:00.000Z'), 'Game duration: 00:14:25');
+});
+
+test('tracker names reject empty and legacy undefined placeholders', () => {
+  assert.equal(isValidTrackerName('PilotOne'), true);
+  assert.equal(isValidTrackerName('[SK] PilotOne'), true);
+  for (const invalid of [undefined, null, '', '   ', 'undefined', 'NULL', 'NaN', '[object Object]']) {
+    assert.equal(isValidTrackerName(invalid), false, String(invalid));
+  }
 });
 
 test('tracking normalizes clan-tagged names and reliable room fields', () => {

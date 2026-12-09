@@ -3,16 +3,29 @@ import { recordTiming, incrementCounter } from './performance.mjs';
 
 const PRESETS = Object.freeze({
   'EU-1': { region: 'Europe', name: 'EU' },
-  'NA-1': { region: 'America', name: 'NA' },
-  'AS-1': { region: 'Asia', name: 'AS' },
-  EUROPE: { region: 'Europe', name: 'EU' },
-  AMERICA: { region: 'America', name: 'NA' },
-  ASIA: { region: 'Asia', name: 'AS' },
+  'NA-1': { region: 'America', name: 'US' },
+  'AS-1': { region: 'Asia', name: 'Asia' },
 });
 
-export function resolveDuelPreset(value) {
+const PRESET_ALIASES = Object.freeze({
+  EU: 'EU-1', EUROPE: 'EU-1',
+  US: 'NA-1', NA: 'NA-1', AMERICA: 'NA-1',
+  ASIA: 'AS-1', AS: 'AS-1',
+  'EU-1': 'EU-1', 'NA-1': 'NA-1', 'AS-1': 'AS-1'
+});
+
+export function canonicalDuelPreset(value) {
   const key = String(value || '').trim().toUpperCase();
-  return PRESETS[key] ? { ...PRESETS[key] } : null;
+  return PRESET_ALIASES[key] || null;
+}
+
+export function resolveDuelPreset(value) {
+  const canonical = canonicalDuelPreset(value);
+  return canonical ? { ...PRESETS[canonical] } : null;
+}
+
+export function publicDuelPresetName(value) {
+  return resolveDuelPreset(value)?.name || null;
 }
 
 export function normalizeDuelChannelName(value, fallback) {
@@ -39,8 +52,9 @@ export function parseDuelHostArgs(args = []) {
 }
 
 export async function hostFleetDuel({ preset, channelName, guildId, discordUserId, requestId, fetchImpl = fetch, env = process.env }) {
-  const selected = resolveDuelPreset(preset);
-  if (!selected) throw Object.assign(new Error('Unknown Duel preset. Choose EU-1, NA-1, or AS-1.'), { code: 'INVALID_PRESET' });
+  const canonicalPreset = canonicalDuelPreset(preset);
+  const selected = resolveDuelPreset(canonicalPreset);
+  if (!selected) throw Object.assign(new Error('Unknown Duel region. Choose EU, US, or Asia.'), { code: 'INVALID_PRESET' });
   const roomName = normalizeDuelChannelName(channelName, selected.name);
   if (!/^\d{17,22}$/u.test(String(guildId)) || !/^\d{17,22}$/u.test(String(discordUserId)))
     throw Object.assign(new Error('Invalid Discord hosting identity.'), { code: 'INVALID_IDENTITY' });
@@ -60,7 +74,7 @@ export async function hostFleetDuel({ preset, channelName, guildId, discordUserI
         'Idempotency-Key': idempotencyKey,
       },
       body: JSON.stringify({
-        guildId, discordUserId, preset: String(preset).trim().toUpperCase(),
+        guildId, discordUserId, preset: canonicalPreset,
         channel_name: roomName, requestId: idempotencyKey,
       }),
       signal: AbortSignal.timeout(82000),

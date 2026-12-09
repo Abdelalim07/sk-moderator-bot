@@ -1,8 +1,10 @@
-import { reserveGroqRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from './quota.mjs';
+import { reserveGroqRequest, reconcileGroqRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from './quota.mjs';
 
-function estimateTokens(messages, maxTokens = 450) {
-  const characters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
-  return Math.ceil(characters / 2) + maxTokens + 800;
+function estimateTokens(messages, tools = [], maxTokens = 450) {
+  const messageCharacters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
+  const toolCharacters = Array.isArray(tools) && tools.length ? JSON.stringify(tools).length : 0;
+  // Conservative multilingual estimate; tool schemas are part of the provider prompt too.
+  return Math.ceil((messageCharacters + toolCharacters) / 2.75) + maxTokens + 400;
 }
 
 function estimateInputTokens(messages) {
@@ -166,22 +168,64 @@ function saveGroqRateLimits(db, rateLimits = {}) {
   if (Number.isFinite(rateLimits.remainingTokens) && rateLimits.remainingTokens >= 0) db.setUsage('groq', 'remaining_tokens', minute, rateLimits.remainingTokens);
 }
 
+function validateCompletionShape(data) {
+  const choice = data?.choices?.[0];
+  const message = choice?.message;
+  if (!choice || !message || typeof message !== 'object') {
+    throw new Error('Provider returned a malformed chat completion (missing choice/message).');
+  }
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  const content = typeof message.content === 'string'
+    ? message.content.trim()
+    : Array.isArray(message.content)
+      ? message.content.map(part => typeof part?.text === 'string' ? part.text : '').join('').trim()
+      : '';
+  const finish = String(choice.finish_reason || '').toLowerCase();
+  // A policy refusal/filter is a valid terminal result. Never route around it.
+  if (message.refusal || ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(finish)) return data;
+  if (finish === 'length') {
+    throw new Error('Provider reached its completion/reasoning token budget before finishing the response.');
+  }
+  if (!content && !toolCalls.length) {
+    throw new Error('Provider returned an empty assistant completion.');
+  }
+  return data;
+}
+
 export function createProviderRouter({ config, db, fetchImpl = fetch }) {
-  async function groq(messages, tools) {
+  function normalizeSampling({ temperature = 0.7, topP = 1 } = {}) {
+    const safeTemperature = Number(temperature);
+    const safeTopP = Number(topP);
+    return {
+      temperature: Number.isFinite(safeTemperature) ? Math.min(2, Math.max(0, safeTemperature)) : 1.1,
+      top_p: Number.isFinite(safeTopP) ? Math.min(1, Math.max(0, safeTopP)) : 0.95
+    };
+  }
+
+  async function groq(messages, tools, sampling) {
     if (!config.groqKey) throw new Error('Groq API key is not configured.');
-    const reservation = reserveGroqRequest(db, estimateTokens(messages, config.maxOutputTokens), config);
+    const reservation = reserveGroqRequest(db, estimateTokens(messages, tools, config.maxOutputTokens), config);
     if (!reservation.allowed) throw new Error(reservation.reason);
     try {
+      const isGptOss = String(config.groqModel).startsWith('openai/gpt-oss-');
+      const tokenBudget = isGptOss
+        ? { max_completion_tokens: config.maxOutputTokens }
+        : { max_tokens: config.maxOutputTokens };
       const result = await postJson(fetchImpl, 'https://api.groq.com/openai/v1/chat/completions', {
         authorization: 'Bearer ' + config.groqKey
       }, {
         model: config.groqModel,
+        ...(isGptOss ? {
+          reasoning_effort: tools?.length ? 'medium' : 'low',
+          include_reasoning: false
+        } : {}),
         messages,
         tools,
         tool_choice: tools?.length ? 'auto' : undefined,
-        max_tokens: config.maxOutputTokens,
-        temperature: 0.2
+        ...tokenBudget,
+        ...sampling
       }, config.requestTimeoutMs);
+      reconcileGroqRequest(reservation, result.usage);
       saveGroqRateLimits(db, result._rateLimits);
       return result;
     } catch (error) {
@@ -190,7 +234,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
     }
   }
 
-  async function cloudflare(messages, tools) {
+  async function cloudflare(messages, tools, sampling) {
     if (!config.cloudflareAccountId || !config.cloudflareToken) throw new Error('Cloudflare Workers AI fallback is not configured.');
     const estimatedInputTokens = estimateInputTokens(messages);
     const reservation = reserveCloudflareRequest(db, estimatedInputTokens, config.maxOutputTokens, config);
@@ -204,7 +248,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
         tools: normalizeCloudflareTools(tools),
         tool_choice: tools?.length ? 'auto' : undefined,
         max_tokens: config.maxOutputTokens,
-        temperature: 0.2
+        ...sampling
       }, config.requestTimeoutMs);
     const usage = data.usage || {};
     const inputTokens = Number(usage.prompt_tokens ?? usage.input_tokens);
@@ -218,25 +262,27 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
   }
 
   return {
-    async complete(messages, tools) {
+    async complete(messages, tools, samplingOptions = {}, options = {}) {
+      const sampling = normalizeSampling(samplingOptions);
+      const excludedProviders = new Set(Array.isArray(options?.excludeProviders) ? options.excludeProviders.map(String) : []);
       const failures = [];
-      if (config.groqKey) {
+      if (config.groqKey && !excludedProviders.has('groq')) {
         try {
-          const result = await groq(messages, tools);
+          const result = validateCompletionShape(await groq(messages, tools, sampling));
           return { ...result, provider: 'groq' };
         } catch (error) {
           failures.push('Groq: ' + String(error.message || 'unavailable'));
         }
       }
-      if (config.cloudflareAccountId && config.cloudflareToken) {
+      if (config.cloudflareAccountId && config.cloudflareToken && !excludedProviders.has('cloudflare')) {
         try {
-          const result = await cloudflare(messages, tools);
+          const result = validateCompletionShape(await cloudflare(messages, tools, sampling));
           return { ...result, provider: 'cloudflare' };
         } catch (error) {
           failures.push('Cloudflare: ' + String(error.message || 'unavailable'));
         }
       }
-      throw new Error(failures.join(' | ') || 'No free AI provider is configured.');
+      throw new Error(failures.join(' | ') || (excludedProviders.size ? 'No alternate AI provider is available.' : 'No free AI provider is configured.'));
     },
     async classifyUntrusted(text) {
       if (!config.groqKey) return { signal: 'unavailable' };

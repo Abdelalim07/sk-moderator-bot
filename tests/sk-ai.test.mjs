@@ -5,15 +5,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
-import { isAIEnabled, getAIConfig } from '../src/ai/config.mjs';
+import { isAIEnabled, getAIConfig, SYSTEM_INSTRUCTION, detectAssistantLanguage, getLocalizedFallback } from '../src/ai/config.mjs';
 import { openAIDatabase } from '../src/ai/database.mjs';
-import { reserveGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from '../src/ai/quota.mjs';
+import { reserveGroqRequest, reconcileGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from '../src/ai/quota.mjs';
 import { createPendingAction, confirmPendingAction, cancelPendingAction } from '../src/ai/actions.mjs';
 import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter } from '../src/ai/providers.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
-import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText } from '../src/ai/assistant.mjs';
+import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools } from '../src/ai/assistant.mjs';
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
@@ -222,6 +222,32 @@ test('web reader rejects non-HTTPS, IP literals, local and credentialed URLs', (
   }
 });
 
+test('SK Moderator system instruction and language detection match the community persona', () => {
+  assert.match(SYSTEM_INSTRUCTION, /You are SK Moderator/u);
+  assert.match(SYSTEM_INSTRUCTION, /Starblast gamer/u);
+  assert.match(SYSTEM_INSTRUCTION, /few-shot style calibration/iu);
+  assert.match(SYSTEM_INSTRUCTION, /Never claim to be human/u);
+  assert.equal(detectAssistantLanguage('gg 1v1 bro'), 'en');
+  assert.equal(detectAssistantLanguage('ты не вывез'), 'ru');
+  assert.equal(detectAssistantLanguage('kanka boş yapma'), 'tr');
+  assert.equal(detectAssistantLanguage('يا اسطى بطل هبد'), 'ar');
+  assert.equal(detectAssistantLanguage('salut frérot'), 'fr');
+  assert.match(getLocalizedFallback('يا اسطى جرّب تاني'), /يا اسطى/u);
+  assert.match(getLocalizedFallback('kanka dene'), /kanka/u);
+});
+
+test('Groq TPM reservations are reconciled to actual successful usage', async () => {
+  await withDatabase(async db => {
+    const config = { groqDailyLimit: 900, groqTpmLimit: 7200 };
+    const reservation = reserveGroqRequest(db, 6500, config);
+    assert.equal(reservation.allowed, true);
+    assert.equal(reservation.windowEntry.tokens, 6500);
+    assert.equal(reconcileGroqRequest(reservation, { prompt_tokens: 112, completion_tokens: 38, total_tokens: 150 }), true);
+    assert.equal(reservation.windowEntry.tokens, 150);
+    assert.equal(reconcileGroqRequest(reservation, null), false);
+  });
+});
+
 test('provider router uses Groq first and Cloudflare only as fallback', async () => {
   await withDatabase(async db => {
     const config = {
@@ -239,16 +265,171 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
       requestTimeoutMs: 1000
     };
     let calls = 0;
-    const fetchImpl = async url => {
+    const requestBodies = [];
+    const fetchImpl = async (url, options) => {
       calls += 1;
+      requestBodies.push(JSON.parse(options.body));
       if (String(url).includes('groq.com')) return new Response(JSON.stringify({ error: { message: 'limited' } }), { status: 429 });
       return new Response(JSON.stringify({ choices: [{ message: { content: 'fallback answer' } }], usage: { prompt_tokens: 100, completion_tokens: 50 } }), { status: 200 });
     };
     const router = createProviderRouter({ config, db, fetchImpl });
-    const result = await router.complete([{ role: 'user', content: 'hello' }], []);
+    const result = await router.complete([{ role: 'user', content: 'hello' }], [], { temperature: 1.1, topP: 0.95 });
     assert.equal(result.provider, 'cloudflare');
     assert.equal(result.choices[0].message.content, 'fallback answer');
     assert.equal(db.getUsage('cloudflare', 'neurons', new Date().toISOString().slice(0, 10)), estimateCloudflareNeurons(100, 50, config));
+    assert.equal(calls, 2);
+    assert.equal(requestBodies[0].max_completion_tokens, 50);
+    assert.equal(requestBodies[0].max_tokens, undefined);
+    assert.equal(requestBodies[0].reasoning_effort, 'low');
+    assert.equal(requestBodies[0].include_reasoning, false);
+    assert.equal(requestBodies[0].temperature, 1.1);
+    assert.equal(requestBodies[0].top_p, 0.95);
+    assert.equal(requestBodies[1].max_tokens, 50);
+    assert.equal(requestBodies[1].max_completion_tokens, undefined);
+    assert.equal(requestBodies[1].temperature, 1.1);
+    assert.equal(requestBodies[1].top_p, 0.95);
+  });
+});
+
+test('assistant tool schemas are scoped to public capabilities and privileged request intent', () => {
+  const publicTools = selectAssistantTools('Show me Fleet rooms, server health, and role permissions.', { privileged: false });
+  const publicNames = publicTools.map(tool => tool.function.name);
+  assert.deepEqual(publicNames, ['get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory']);
+  const adminFleet = selectAssistantTools('Show the active Fleet rooms and host a duel.', { privileged: true }).map(tool => tool.function.name);
+  assert.ok(adminFleet.includes('get_fleet_rooms'));
+  assert.ok(adminFleet.includes('fleet_host_duel'));
+  assert.ok(!adminFleet.includes('moderate_member'));
+  const adminRoles = selectAssistantTools('Assign a role and update channel permissions.', { privileged: true }).map(tool => tool.function.name);
+  assert.ok(adminRoles.includes('manage_member_role'));
+  assert.ok(adminRoles.includes('set_channel_access'));
+  assert.ok(!adminRoles.includes('fleet_stop_room'));
+});
+
+test('generic canned model refusals are identified for response-quality recovery', () => {
+  assert.equal(isGenericRefusal("I’m sorry, but I can’t help with that."), true);
+  assert.equal(isGenericRefusal("I cannot help with that request."), true);
+  assert.equal(isGenericRefusal("I can't assist with this."), true);
+  assert.equal(isGenericRefusal("The request is disallowed because it asks for private credentials."), false);
+  assert.equal(isGenericRefusal("I checked the server and found two active rooms."), false);
+});
+
+test('a generic Groq false refusal is retried on Cloudflare, not the same provider', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-provider-retry-test-'));
+  const previousEnv = {
+    enabled: process.env.SK_AI_ENABLED,
+    groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY,
+    cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflareToken: process.env.CLOUDFLARE_API_TOKEN
+  };
+  process.env.SK_AI_ENABLED = 'true';
+  process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'mock-groq-key';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'mock-cloudflare-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'mock-cloudflare-token';
+  let assistant;
+  try {
+    const requests = [];
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-provider-retry' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({}),
+      isAdmin: () => false,
+      fetchImpl: async (url, options) => {
+        const body = JSON.parse(options.body);
+        requests.push({ url: String(url), body });
+        if (String(url).includes('groq.com')) {
+          const content = 'I’m sorry, but I can’t help with that.';
+          return {
+            ok: true, status: 200, headers: { get: () => null },
+            json: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }], usage: { prompt_tokens: 30, completion_tokens: 12 } })
+          };
+        }
+        return {
+          ok: true, status: 200, headers: { get: () => null },
+          json: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'The server context is available, and here is the answer you asked for.' } }], usage: { prompt_tokens: 45, completion_tokens: 18 } })
+        };
+      }
+    });
+    let replyContent = '';
+    const guild = { id: 'guild-provider-retry', ownerId: 'owner-provider-retry', members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) } };
+    await assistant.handleMessage({
+      guild,
+      author: { id: 'member-provider-retry', bot: false },
+      channel: { id: '1579967386025468025' },
+      mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+      content: 'Can you explain how the server tracking works?',
+      reply: async payload => { replyContent = payload.content; }
+    });
+    assert.match(replyContent, /server context is available/u);
+    assert.doesNotMatch(replyContent, /sorry|can’t help/u);
+    assert.equal(requests.length, 2);
+    assert.match(requests[0].url, /groq\.com/u);
+    assert.match(requests[1].url, /cloudflare\.com/u);
+    assert.equal(requests[0].body.reasoning_effort, 'medium');
+    assert.equal(requests[0].body.include_reasoning, false);
+    assert.equal(requests[0].body.max_completion_tokens, 900);
+    assert.equal(requests[1].body.max_tokens, 900);
+    assert.deepEqual(requests[1].body.tools, []);
+    assert.equal(requests[1].body.tool_choice, undefined);
+    assert.ok(requests[1].body.messages.at(-1).content.includes('RESPONSE QUALITY RETRY'));
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previousEnv.enabled,
+      SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
+      GROQ_API_KEY: previousEnv.groqKey,
+      CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
+      CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('provider router retries a truncated GPT-OSS completion on the alternate provider', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'test-groq-key',
+      groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: 'account-id',
+      cloudflareToken: 'test-cloudflare-token',
+      cloudflareModel: '@cf/openai/gpt-oss-20b',
+      maxOutputTokens: 900,
+      groqDailyLimit: 900,
+      groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000,
+      cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273,
+      requestTimeoutMs: 1000
+    };
+    let calls = 0;
+    const groqRequests = [];
+    const router = createProviderRouter({
+      config,
+      db,
+      fetchImpl: async (url, options) => {
+        calls += 1;
+        if (String(url).includes('groq.com')) {
+          groqRequests.push(JSON.parse(options.body));
+          return Response.json({
+          choices: [{ finish_reason: 'length', message: { role: 'assistant', content: 'Partial answer that must not be shown.' } }],
+          usage: { prompt_tokens: 100, completion_tokens: 900 }
+          });
+        }
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Recovered answer from fallback.' } }],
+          usage: { prompt_tokens: 100, completion_tokens: 40 }
+        });
+      }
+    });
+    const result = await router.complete([{ role: 'user', content: 'Answer a harmless question.' }], []);
+    assert.equal(result.provider, 'cloudflare');
+    assert.equal(result.choices[0].message.content, 'Recovered answer from fallback.');
+    assert.equal(groqRequests[0].max_completion_tokens, 900);
+    assert.equal(groqRequests[0].reasoning_effort, 'low');
+    assert.equal(groqRequests[0].include_reasoning, false);
     assert.equal(calls, 2);
   });
 });
@@ -1063,8 +1244,9 @@ test('AI Fleet Duel hosting is administrator-only and confirmation-gated', async
   const getGuildConfig = () => ({});
   const isAdmin = member => member?.id === actor.id;
   const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
-  const proposal = await executor('fleet_host_duel', JSON.stringify({ preset: 'EU-1', channel_name: 'SK Scrim' }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
+  const proposal = await executor('fleet_host_duel', JSON.stringify({ preset: 'EU', channel_name: 'SK Scrim' }), { guild, actorId: actor.id, getGuildConfig, isAdmin });
   assert.equal(proposal.status, 'awaiting_confirmation');
+  assert.match(proposal.pendingAction.description, /in EU/u);
   let hosted;
   const confirmed = await confirmPendingAction({
     id: proposal.pendingAction.id, guildId: guild.id, requesterId: actor.id,
@@ -1186,6 +1368,130 @@ test('AI access management is administrator-only and exposes add/remove/list/on/
   }
 });
 
+test('AI access also recognizes configured Administrator roles without elevating other members', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-configured-admin-test-'));
+  const previous = process.env.SK_AI_ENABLED;
+  process.env.SK_AI_ENABLED = 'true';
+  let assistant;
+  try {
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-configured-admin' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({ adminRoles: ['configured-ai-admin-role'] }),
+      isAdmin: (member, config, guildOwnerId) => member?.id === guildOwnerId || (config.adminRoles || []).some(roleId => member?.roles?.cache?.has?.(roleId))
+    });
+    const guild = {
+      id: 'guild-configured-admin',
+      ownerId: 'guild-configured-owner',
+      members: {
+        fetch: async ({ user }) => ({
+          id: String(user),
+          permissions: { has: () => false },
+          roles: { cache: new Map(String(user) === 'configured-role-admin' ? [['configured-ai-admin-role', {}]] : []) }
+        })
+      }
+    };
+    const result = await assistant.manageAccess({ guild, actorId: 'configured-role-admin', action: 'list' });
+    assert.match(result, /AI status/u);
+    await assert.rejects(
+      assistant.manageAccess({ guild, actorId: 'ordinary-non-admin', action: 'list' }),
+      /Only server administrators/u
+    );
+  } finally {
+    assistant?.close();
+    if (previous === undefined) delete process.env.SK_AI_ENABLED;
+    else process.env.SK_AI_ENABLED = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('blocked, empty, and unavailable provider responses use short localized fallbacks', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-fallback-test-'));
+  const previousEnv = {
+    enabled: process.env.SK_AI_ENABLED,
+    groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY,
+    cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflareToken: process.env.CLOUDFLARE_API_TOKEN
+  };
+  process.env.SK_AI_ENABLED = 'true';
+  process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'mock-only-key';
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'mock-cloudflare-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'mock-cloudflare-token';
+  let assistant;
+  try {
+    let mode = 'network';
+    const replies = [];
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-fallback-test' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({ prefix: '!' }),
+      isAdmin: () => false,
+      fetchImpl: async () => {
+        if (mode === 'network') {
+          return new Response(JSON.stringify({ error: { message: 'private upstream detail must not leak' } }), { status: 503 });
+        }
+        if (mode === 'blocked') {
+          return Response.json({
+            choices: [{ finish_reason: 'content_filter', message: { role: 'assistant', content: null } }],
+            usage: { prompt_tokens: 12, completion_tokens: 0 }
+          });
+        }
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '' } }],
+          usage: { prompt_tokens: 12, completion_tokens: 0 }
+        });
+      }
+    });
+
+    const guild = {
+      id: 'guild-fallback-isolation',
+      ownerId: 'guild-fallback-owner',
+      members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) }
+    };
+    const send = async (userId, content) => {
+      let replyContent = '';
+      const message = {
+        guild,
+        author: { id: userId, bot: false },
+        channel: { id: '1579967386025468025' },
+        mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+        content,
+        reply: async payload => { replyContent = payload.content; replies.push(replyContent); }
+      };
+      assert.equal(await assistant.handleMessage(message), true);
+      return replyContent;
+    };
+
+    mode = 'network';
+    const networkFallback = await send('member-fallback-ar', 'يا اسطى الاتصال فصل');
+    assert.match(networkFallback, /يا اسطى|السيرفرات/u);
+    assert.doesNotMatch(networkFallback, /private upstream detail|503/u);
+
+    mode = 'blocked';
+    const blockedFallback = await send('member-fallback-ru', 'ты вообще не вывез');
+    assert.match(blockedFallback, /не|этот/u);
+
+    mode = 'empty';
+    const emptyFallback = await send('member-fallback-fr', 'salut frérot');
+    assert.match(emptyFallback, /les serveurs|retente|réessaie/u);
+    assert.equal(replies.length, 3);
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previousEnv.enabled,
+      SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
+      GROQ_API_KEY: previousEnv.groqKey,
+      CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
+      CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('every member can chat in the configured ai-chat channel without mentioning the bot', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-public-chat-test-'));
   const previousEnv = {
@@ -1237,7 +1543,16 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(replyCount, 1);
     assert.equal(replyContent, 'Hello from SK AI.');
     assert.equal(requests.length, 1);
+    assert.equal(requests[0].messages[0].role, 'system');
+    assert.match(requests[0].messages[0].content, /You are SK Moderator/u);
+    assert.equal(requests[0].temperature, 0);
+    assert.equal(requests[0].top_p, 1);
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
+    assert.ok(Array.isArray(requests[0].tools) && requests[0].tools.length > 0);
+    const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
+    assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
+    assert.equal(replyCount, 1);
+    assert.equal(requests.length, 1);
     const outsideChannel = { ...message, channel: { id: 'another-channel' }, reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(outsideChannel), false);
     assert.equal(replyCount, 1);
@@ -1333,6 +1648,7 @@ test('assistant conversation regression completes “create an AI channel in com
   };
   const completions = [
     { choices: [{ message: { role: 'assistant', tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'create_text_channel', arguments: JSON.stringify({ name: 'AI', category_name: 'community' }) } }] } }] },
+    { choices: [{ message: { content: 'the tool proposal is ready' } }] },
     { choices: [{ message: { content: 'جهزت قناة الذكاء الاصطناعي داخل Community.' } }] }
   ];
   const requests = [];
@@ -1359,7 +1675,12 @@ test('assistant conversation regression completes “create an AI channel in com
       content: '<@bot-dialogue> create an AI channel in community',
       reply: async payload => { replyPayload = payload; }
     });
-    assert.equal(requests.length, 2, replyPayload?.content || 'No assistant reply was captured.');
+    assert.equal(requests.length, 3, replyPayload?.content || 'No assistant reply was captured.');
+    assert.equal(requests[1].temperature, 0);
+    assert.equal(requests[1].top_p, 1);
+    assert.equal(requests[2].temperature, 0.7);
+    assert.equal(requests[2].top_p, 1);
+    assert.deepEqual(requests[2].tools, []);
     const createTool = requests[0].tools.find(tool => tool.function.name === 'create_text_channel');
     assert.ok(createTool.function.parameters.properties.category_name);
     assert.equal(createTool.function.parameters.properties.parent_category_id, undefined);

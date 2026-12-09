@@ -18,8 +18,26 @@ export function reserveGroqRequest(db, estimatedTokens, config, now = Date.now()
   const dailyLimit = observedRequestLimit > 0 ? Math.min(config.groqDailyLimit, Math.floor(observedRequestLimit * 0.9)) : config.groqDailyLimit;
   if ((observedRequestLimit > 0 && observedRequestRemaining / observedRequestLimit <= 0.1) || used >= dailyLimit) return { allowed: false, reason: 'Groq 90% daily request safety threshold reached.' };
   db.incrementUsage('groq', 'requests', period, 1);
-  groqWindow.push({ at: now, tokens: nextTokens });
-  return { allowed: true, used: used + 1, limit: config.groqDailyLimit };
+  const windowEntry = { at: now, tokens: nextTokens };
+  groqWindow.push(windowEntry);
+  return { allowed: true, used: used + 1, limit: config.groqDailyLimit, windowEntry };
+}
+
+export function reconcileGroqRequest(reservation, usage) {
+  const entry = reservation?.windowEntry;
+  if (!entry || !usage || typeof usage !== 'object') return false;
+  const total = Number(usage.total_tokens);
+  const prompt = Number(usage.prompt_tokens);
+  const completion = Number(usage.completion_tokens);
+  const measured = Number.isFinite(total) && total > 0
+    ? total
+    : Number.isFinite(prompt) && prompt >= 0 && Number.isFinite(completion) && completion >= 0
+      ? prompt + completion
+      : NaN;
+  if (!Number.isFinite(measured) || measured <= 0) return false;
+  // Replace the conservative preflight reservation with the usage the API actually reported.
+  entry.tokens = Math.max(1, Math.ceil(measured));
+  return true;
 }
 
 export function reserveTavilyCredit(db, config, now = new Date()) {

@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { recordTiming, incrementCounter } from "./performance.mjs";
+import { isValidTrackerName } from "./tracker-core.mjs";
 
 const dataRoot = process.env.BOT_DATA_DIR || path.join(process.cwd(), "data");
 const stateFile = path.join(dataRoot, "state.json");
@@ -63,7 +64,7 @@ function mergeState(saved) {
     ...structuredClone(defaults),
     ...saved,
     guilds: Object.fromEntries(Object.entries(sourceGuilds).map(([id, guild]) => [id, normalizeGuild(id, guild)])),
-    trackers: Array.isArray(saved.trackers) ? saved.trackers : structuredClone(defaults.trackers),
+    trackers: Array.isArray(saved.trackers) ? saved.trackers.filter(item => item && typeof item === "object" && isValidTrackerName(item.playerName)) : structuredClone(defaults.trackers),
     logs: Array.isArray(saved.logs) ? saved.logs : [],
     rooms: Array.isArray(saved.rooms) ? saved.rooms : structuredClone(defaults.rooms),
     telemetry,
@@ -75,7 +76,18 @@ export async function loadState() {
   await mkdir(dataRoot, { recursive: true });
   try {
     const saved = JSON.parse(await readFile(stateFile, "utf8"));
-    if (saved && typeof saved === "object" && !Array.isArray(saved)) state = mergeState(saved);
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      const merged = mergeState(saved);
+      const removedMalformedTrackers = Array.isArray(saved.trackers) && merged.trackers.length !== saved.trackers.length;
+      state = merged;
+      if (removedMalformedTrackers) {
+        const validTrackerIds = new Set(state.trackers.map(item => item.id).filter(Boolean));
+        if (state.trackerSessions && typeof state.trackerSessions === "object") {
+          state.trackerSessions = Object.fromEntries(Object.entries(state.trackerSessions).filter(([, session]) => validTrackerIds.has(session?.trackerId)));
+        }
+        await persist();
+      }
+    }
   } catch (error) {
     if (error?.code !== "ENOENT") incrementCounter("storage.load_errors");
     await persist();
