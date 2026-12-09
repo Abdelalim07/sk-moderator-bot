@@ -16,6 +16,19 @@ Official references:
 - https://console.groq.com/docs/your-data
 - https://console.groq.com/docs/tool-use/overview
 
+## Optional Anthropic hard-turn provider
+
+- Model: `claude-sonnet-5-5`, selected only when `ANTHROPIC_API_KEY` is set and the request is classified as a hard turn (long/code-heavy requests or technical terms such as debug, architecture, implementation, regression, security review, and troubleshooting). Simple chat continues on the configured free providers.
+- Uses the Anthropic Messages API (`POST /v1/messages`) and converts the existing tool schema and tool-result protocol; application-side authorization still runs before any Discord or Fleet mutation.
+- Prompt caching is requested for the stable system instructions/tool schema. Cache use depends on Anthropic's API cache eligibility and usage response; actual cached-token counts reconcile the local spend counter.
+- The monthly soft spend ceiling defaults to USD 5 (`SK_AI_ANTHROPIC_MONTHLY_CAP_USD`, maximum USD 100). Set it to `0` to disable Anthropic without deleting the key. A conservative estimated reservation is recorded before each request, then reconciled against actual input/output/cache usage. When the cap is reached or Anthropic fails, the router falls back to Groq and then Cloudflare.
+- This is an optional paid provider: usage can incur charges with the linked Anthropic account. The bot does not enable billing or add a payment method. Never add the API key to source control.
+
+Official references:
+- https://docs.anthropic.com/en/api/messages
+- https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching
+- https://docs.anthropic.com/en/about-claude/pricing
+
 ## Cloudflare Workers AI fallback
 
 - Model: @cf/openai/gpt-oss-20b.

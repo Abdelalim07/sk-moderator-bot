@@ -1,4 +1,4 @@
-import { reserveGroqRequest, reconcileGroqRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from './quota.mjs';
+import { reserveGroqRequest, reconcileGroqRequest, reserveCloudflareRequest, estimateCloudflareNeurons, reserveAnthropicRequest, reconcileAnthropicRequest } from './quota.mjs';
 
 function estimateTokens(messages, tools = [], maxTokens = 450) {
   const messageCharacters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
@@ -10,6 +10,34 @@ function estimateTokens(messages, tools = [], maxTokens = 450) {
 function estimateInputTokens(messages) {
   const characters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
   return Math.ceil(characters * 2) + 800;
+}
+
+function compactSystemMessages(messages) {
+  if (!Array.isArray(messages)) return [];
+  const localizedGuide = 'Use native, respectful local slang where fluent: Egyptian Arabic, Turkish, French, Spanish, Brazilian Portuguese, German, Russian, Hindi, Urdu, Bengali, Indonesian, Italian, Polish, Japanese, Korean, and Simplified Chinese. Match the user\'s own register; never translate insults literally or invent dialect.';
+  return messages.map(message => {
+    if (message?.role !== 'system' || typeof message.content !== 'string') return message;
+    const lines = message.content.split(String.fromCharCode(10));
+    const compacted = [];
+    let skippingFewShot = false;
+    for (const line of lines) {
+      if (line === 'FEW-SHOT STYLE CALIBRATION') {
+        skippingFewShot = true;
+        continue;
+      }
+      if (line === 'RESPONSE QUALITY') skippingFewShot = false;
+      if (skippingFewShot) continue;
+      if (line.startsWith('Examples of playful, non-hateful clapbacks by language')) {
+        compacted.push(localizedGuide);
+      } else if (line.startsWith('Examples of acceptable reciprocal tone:')) {
+        // The policy above already defines the tone; repeating sample insults wastes the free TPM budget.
+        continue;
+      } else {
+        compacted.push(line);
+      }
+    }
+    return { ...message, content: compacted.join(String.fromCharCode(10)) };
+  });
 }
 
 function safeProviderError(body, status) {
@@ -192,6 +220,134 @@ function validateCompletionShape(data) {
   return data;
 }
 
+function messageText(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\n');
+  return value === null || value === undefined ? '' : String(value);
+}
+
+export function isHardTurnForAnthropic(messages, tools = []) {
+  const prompt = [...(Array.isArray(messages) ? messages : [])].reverse()
+    .find(message => message?.role === 'user');
+  const text = messageText(prompt?.content).trim();
+  if (!text) return false;
+  return text.length >= 320 || text.includes('```') ||
+    /\b(debug|diagnos(?:e|is)|root cause|architecture|implement|refactor|review|audit|optimi[sz]e|compare|investigate|analy[sz]e|deep research|step by step|design|migration|regression|security review|troubleshoot)\b/iu.test(text) ||
+    (Array.isArray(tools) && tools.length > 8 && text.length >= 100);
+}
+
+function withActiveModel(messages, modelName) {
+  const copy = (Array.isArray(messages) ? messages : []).map(message => ({ ...message }));
+  const identity = 'Active inference model for this response: ' + String(modelName || 'unknown') +
+    '. Never claim a different model or provider.';
+  const systemIndex = copy.findIndex(message => message?.role === 'system');
+  if (systemIndex >= 0) copy[systemIndex].content = messageText(copy[systemIndex].content) + '\n\n' + identity;
+  else copy.unshift({ role: 'system', content: identity });
+  return copy;
+}
+
+function normalizeAnthropicMessages(messages) {
+  if (!Array.isArray(messages)) throw new Error('Anthropic requires a message array.');
+  const system = messages.filter(message => message?.role === 'system')
+    .map(message => messageText(message.content)).filter(Boolean).join('\n\n');
+  const conversation = [];
+  let pendingToolResults = [];
+
+  const flushToolResults = () => {
+    if (!pendingToolResults.length) return;
+    conversation.push({ role: 'user', content: pendingToolResults });
+    pendingToolResults = [];
+  };
+
+  for (const message of messages) {
+    if (!message || !['system', 'user', 'assistant', 'tool'].includes(message.role)) {
+      throw new Error('Anthropic received an unsupported conversation message.');
+    }
+    if (message.role === 'system') continue;
+    if (message.role === 'tool') {
+      if (!message.tool_call_id) throw new Error('Anthropic tool result is missing its call ID.');
+      pendingToolResults.push({
+        type: 'tool_result',
+        tool_use_id: String(message.tool_call_id),
+        content: messageText(message.content)
+      });
+      continue;
+    }
+    flushToolResults();
+    if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
+      const blocks = [];
+      const text = messageText(message.content).trim();
+      if (text) blocks.push({ type: 'text', text });
+      for (const call of message.tool_calls) {
+        if (!call?.id || call?.type !== 'function' || typeof call.function?.name !== 'string') {
+          throw new Error('Anthropic received an invalid assistant tool call.');
+        }
+        let input = {};
+        try {
+          input = typeof call.function.arguments === 'string'
+            ? JSON.parse(call.function.arguments || '{}')
+            : (call.function.arguments || {});
+        } catch {
+          throw new Error('Anthropic received malformed tool-call JSON.');
+        }
+        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Anthropic tool input must be a JSON object.');
+        blocks.push({ type: 'tool_use', id: String(call.id), name: call.function.name, input });
+      }
+      if (blocks.length) conversation.push({ role: 'assistant', content: blocks });
+      continue;
+    }
+    conversation.push({ role: message.role, content: messageText(message.content) });
+  }
+  flushToolResults();
+  if (!conversation.length) throw new Error('Anthropic conversation is empty.');
+  return { system, messages: conversation };
+}
+
+function normalizeAnthropicTools(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return undefined;
+  return tools.map(tool => {
+    const definition = tool?.function;
+    if (tool?.type !== 'function' || !definition || typeof definition.name !== 'string') {
+      throw new Error('Anthropic received an invalid function tool definition.');
+    }
+    return {
+      name: definition.name,
+      ...(typeof definition.description === 'string' ? { description: definition.description } : {}),
+      input_schema: definition.parameters || { type: 'object', properties: {} }
+    };
+  });
+}
+
+function normalizeAnthropicCompletion(data) {
+  const blocks = Array.isArray(data?.content) ? data.content : [];
+  const text = blocks.filter(block => block?.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text).join('\n').trim();
+  const toolCalls = blocks.filter(block => block?.type === 'tool_use').map(block => ({
+    id: String(block.id),
+    type: 'function',
+    function: { name: String(block.name), arguments: JSON.stringify(block.input || {}) }
+  }));
+  const refusal = blocks.some(block => block?.type === 'refusal') || data?.stop_reason === 'refusal';
+  const stopReason = String(data?.stop_reason || '');
+  const finishReason = refusal ? 'content_filter' : stopReason === 'tool_use' ? 'tool_calls'
+    : stopReason === 'max_tokens' ? 'length' : 'stop';
+  return {
+    id: data.id,
+    model: data.model,
+    provider: 'anthropic',
+    usage: data.usage || {},
+    choices: [{
+      finish_reason: finishReason,
+      message: {
+        role: 'assistant',
+        content: text,
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+        ...(refusal ? { refusal: true } : {})
+      }
+    }]
+  };
+}
+
 export function createProviderRouter({ config, db, fetchImpl = fetch }) {
   function normalizeSampling({ temperature = 0.7, topP = 1 } = {}) {
     const safeTemperature = Number(temperature);
@@ -200,6 +356,32 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
       temperature: Number.isFinite(safeTemperature) ? Math.min(2, Math.max(0, safeTemperature)) : 1.1,
       top_p: Number.isFinite(safeTopP) ? Math.min(1, Math.max(0, safeTopP)) : 0.95
     };
+  }
+
+  async function anthropic(messages, tools, sampling) {
+    if (!config.anthropicKey) throw new Error('Anthropic API key is not configured.');
+    const normalized = normalizeAnthropicMessages(messages);
+    const anthropicTools = normalizeAnthropicTools(tools);
+    const estimatedInputTokens = Math.max(1, estimateTokens(messages, tools, 0));
+    const reservation = reserveAnthropicRequest(db, estimatedInputTokens, config.maxOutputTokens, config);
+    if (!reservation.allowed) throw new Error(reservation.reason);
+
+    const body = {
+      model: config.anthropicModel,
+      max_tokens: config.maxOutputTokens,
+      messages: normalized.messages,
+      ...(normalized.system ? { system: normalized.system } : {}),
+      ...(anthropicTools ? { tools: anthropicTools, tool_choice: { type: 'auto' } } : {}),
+      // Automatic prefix caching reuses the stable system instructions and tool schemas.
+      cache_control: { type: 'ephemeral' },
+      // API version 2026-10-21 removed temperature/top_p; use the model's current defaults.
+    };
+    const data = await postJson(fetchImpl, 'https://api.anthropic.com/v1/messages', {
+      'x-api-key': config.anthropicKey,
+      'anthropic-version': '2026-10-21'
+    }, body, config.requestTimeoutMs);
+    reconcileAnthropicRequest(db, reservation, data.usage);
+    return normalizeAnthropicCompletion(data);
   }
 
   async function groq(messages, tools, sampling) {
@@ -264,19 +446,32 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
   return {
     async complete(messages, tools, samplingOptions = {}, options = {}) {
       const sampling = normalizeSampling(samplingOptions);
+      const providerMessages = compactSystemMessages(messages);
       const excludedProviders = new Set(Array.isArray(options?.excludeProviders) ? options.excludeProviders.map(String) : []);
       const failures = [];
+      if (config.anthropicKey && !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools)) {
+        try {
+          const activeMessages = withActiveModel(providerMessages, 'Claude Sonnet 5.5 (' + config.anthropicModel + ')');
+          const result = validateCompletionShape(await anthropic(activeMessages, tools, sampling));
+          return { ...result, provider: 'anthropic' };
+        } catch (error) {
+          failures.push('Anthropic: ' + String(error.message || 'unavailable'));
+        }
+      }
       if (config.groqKey && !excludedProviders.has('groq')) {
         try {
-          const result = validateCompletionShape(await groq(messages, tools, sampling));
+          const activeMessages = withActiveModel(providerMessages, config.groqModel);
+          const result = validateCompletionShape(await groq(activeMessages, tools, sampling));
           return { ...result, provider: 'groq' };
         } catch (error) {
+          console.warn('[SK AI] Groq provider unavailable; switching to the next configured provider.');
           failures.push('Groq: ' + String(error.message || 'unavailable'));
         }
       }
       if (config.cloudflareAccountId && config.cloudflareToken && !excludedProviders.has('cloudflare')) {
         try {
-          const result = validateCompletionShape(await cloudflare(messages, tools, sampling));
+          const activeMessages = withActiveModel(providerMessages, config.cloudflareModel);
+          const result = validateCompletionShape(await cloudflare(activeMessages, tools, sampling));
           return { ...result, provider: 'cloudflare' };
         } catch (error) {
           failures.push('Cloudflare: ' + String(error.message || 'unavailable'));

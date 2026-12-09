@@ -7,10 +7,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { isAIEnabled, getAIConfig, SYSTEM_INSTRUCTION, detectAssistantLanguage, getLocalizedFallback } from '../src/ai/config.mjs';
 import { openAIDatabase } from '../src/ai/database.mjs';
-import { reserveGroqRequest, reconcileGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from '../src/ai/quota.mjs';
+import { reserveGroqRequest, reconcileGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons, estimateAnthropicCostMicros, reserveAnthropicRequest, reconcileAnthropicRequest } from '../src/ai/quota.mjs';
 import { createPendingAction, confirmPendingAction, cancelPendingAction } from '../src/ai/actions.mjs';
 import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
-import { createProviderRouter } from '../src/ai/providers.mjs';
+import { createProviderRouter, isHardTurnForAnthropic } from '../src/ai/providers.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
 import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools } from '../src/ai/assistant.mjs';
@@ -46,6 +46,17 @@ test('AI feature is disabled by default and uses only the approved model default
   const config = getAIConfig({});
   assert.equal(config.groqModel, 'openai/gpt-oss-120b');
   assert.equal(config.cloudflareModel, '@cf/openai/gpt-oss-20b');
+  assert.equal(config.anthropicKey, '');
+  assert.equal(config.anthropicModel, 'claude-sonnet-5-5');
+  assert.equal(config.anthropicMonthlyCapMicros, 5_000_000);
+  const anthropicConfig = getAIConfig({
+    ANTHROPIC_API_KEY: 'test-anthropic-key',
+    SK_AI_ANTHROPIC_MODEL: 'claude-sonnet-5-5',
+    SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '2.5'
+  });
+  assert.equal(anthropicConfig.anthropicKey, 'test-anthropic-key');
+  assert.equal(anthropicConfig.anthropicMonthlyCapMicros, 2_500_000);
+  assert.equal(getAIConfig({ SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '0' }).anthropicMonthlyCapMicros, 0);
   assert.equal(config.publicChatChannelId, '1579967386025468025');
   assert.equal(getAIConfig({ SK_AI_PUBLIC_CHAT_CHANNEL_ID: '1579967386025468030' }).publicChatChannelId, '1579967386025468030');
   assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key' }).groqKey, '');
@@ -56,6 +67,10 @@ test('SK AI personality permits community-wide reciprocal roasts and profanity w
   assert.match(SYSTEM_INSTRUCTION, /applies across the whole server.*NOT owner-only/iu);
   assert.match(SYSTEM_INSTRUCTION, /When a user insults, mocks, or mouths off.*sharp, proportionate comeback/iu);
   assert.match(SYSTEM_INSTRUCTION, /ordinary profanity and curse words.*are permitted/iu);
+  assert.match(SYSTEM_INSTRUCTION, /MULTILINGUAL SLANG AND LOCALIZED ROASTS/iu);
+  assert.match(SYSTEM_INSTRUCTION, /Detect the language and likely dialect.*same language and register/iu);
+  assert.match(SYSTEM_INSTRUCTION, /Egyptian Arabic.*Turkish.*French.*Spanish.*Brazilian Portuguese/iu);
+  assert.match(SYSTEM_INSTRUCTION, /Japanese.*Korean.*Simplified Chinese/iu);
   assert.match(SYSTEM_INSTRUCTION, /do not randomly attack or humiliate/iu);
   assert.match(SYSTEM_INSTRUCTION, /attacks on protected traits or personal vulnerabilities/iu);
   assert.match(SYSTEM_INSTRUCTION, /switch immediately to respectful, supportive language/iu);
@@ -72,7 +87,63 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     const inspect = new DatabaseSync(db.path);
     const tables = inspect.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
     inspect.close();
-    assert.deepEqual(tables.sort(), ['ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_channel_access_settings', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'].sort());
+    const applicationTables = tables.filter(name => !name.startsWith('ai_search_documents_fts_'));
+    assert.deepEqual(applicationTables.sort(), [
+      'ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_channel_access_settings',
+      'ai_confirmation_settings', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings',
+      'ai_search_documents', 'ai_search_documents_fts', 'ai_server_memory', 'ai_usage', 'sqlite_sequence'
+    ].sort());
+  });
+});
+
+test('SQLite FTS5 indexes guild memory, rules, Fleet snapshots and only visible channel documents', async () => {
+  await withDatabase(async db => {
+    assert.deepEqual(db.searchGuildKnowledge('guild-fts', 'fleet secret', {
+      sourceTypes: ['memory', 'rules', 'fleet', 'channel'],
+      visibleChannelIds: ['12345678901234567']
+    }), []);
+    db.saveGuildMemory('guild-fts', 'fleet_rules', 'Fleet rooms require administrator or room administrator access.');
+    db.setGuildInstructions('guild-fts', 'Never expose private Fleet rosters to ordinary members.', 'owner-1');
+    const channelId = '12345678901234567';
+    const hiddenChannelId = '22345678901234567';
+    assert.equal(db.upsertSearchDocuments({
+      guildId: 'guild-fts',
+      sourceType: 'channel',
+      documents: [
+        { key: channelId, title: '#fleet-guide', content: 'The Fleet guide explains room access and duel rules.' },
+        { key: hiddenChannelId, title: '#private-staff', content: 'The hidden staff channel contains internal roster notes.' }
+      ]
+    }), 2);
+    assert.equal(db.upsertSearchDocuments({
+      guildId: 'guild-fts',
+      sourceType: 'fleet',
+      replace: true,
+      documents: [{ key: 'room-cache', title: 'Active Fleet room', content: 'EU room uses administrator controls and a current player roster.' }]
+    }), 1);
+
+    const publicResults = db.searchGuildKnowledge('guild-fts', 'Fleet room access', {
+      sourceTypes: ['memory', 'channel'], visibleChannelIds: [channelId]
+    });
+    assert.ok(publicResults.some(item => item.sourceType === 'memory'));
+    assert.ok(publicResults.some(item => item.title === '#fleet-guide'));
+    assert.ok(!publicResults.some(item => item.title === '#private-staff'));
+
+    const adminResults = db.searchGuildKnowledge('guild-fts', 'Fleet administrator', {
+      sourceTypes: ['memory', 'rules', 'fleet'], visibleChannelIds: []
+    });
+    assert.ok(adminResults.some(item => item.sourceType === 'rules'));
+    assert.ok(adminResults.some(item => item.sourceType === 'fleet'));
+    assert.ok(adminResults.some(item => item.sourceType === 'memory'));
+
+    assert.deepEqual(db.searchGuildKnowledge('other-guild', 'Fleet room access', {
+      sourceTypes: ['memory', 'rules', 'fleet', 'channel'], visibleChannelIds: [channelId]
+    }), []);
+    assert.equal(db.deleteGuildMemory('guild-fts', 'fleet_rules'), true);
+    assert.ok(!db.searchGuildKnowledge('guild-fts', 'Fleet rooms administrator', { sourceTypes: ['memory'] })
+      .some(item => item.sourceType === 'memory'));
+    assert.throws(() => db.upsertSearchDocuments({
+      guildId: 'guild-fts', sourceType: 'rules', documents: []
+    }), /Only channel and Fleet snapshots/u);
   });
 });
 
@@ -257,6 +328,50 @@ test('Groq TPM reservations are reconciled to actual successful usage', async ()
   });
 });
 
+test('Groq rolling TPM reservations are isolated per database instance', () => {
+  const makeDatabase = () => {
+    const usage = new Map();
+    return {
+      getUsage(provider, metric, period) {
+        return Number(usage.get([provider, metric, period].join(':')) || 0);
+      },
+      incrementUsage(provider, metric, period, amount = 1) {
+        const key = [provider, metric, period].join(':');
+        usage.set(key, this.getUsage(provider, metric, period) + Number(amount));
+      }
+    };
+  };
+  const config = quotaConfig({ groqDailyLimit: 10, groqTpmLimit: 100 });
+  const now = Date.now();
+  const firstDatabase = makeDatabase();
+  const secondDatabase = makeDatabase();
+
+  assert.equal(reserveGroqRequest(firstDatabase, 75, config, now).allowed, true);
+  assert.equal(reserveGroqRequest(secondDatabase, 75, config, now).allowed, true);
+  assert.equal(reserveGroqRequest(firstDatabase, 30, config, now).allowed, false);
+  assert.equal(reserveGroqRequest(secondDatabase, 20, config, now).allowed, true);
+});
+
+test('Anthropic spend reservations reconcile actual cache usage and enforce a monthly cap', async () => {
+  await withDatabase(async db => {
+    const config = { anthropicMonthlyCapMicros: 100_000 };
+    const reservation = reserveAnthropicRequest(db, 1000, 100, config, new Date('2026-12-09T12:00:00.000Z'));
+    assert.equal(reservation.allowed, true);
+    assert.equal(reservation.reservedMicros, 3500);
+    assert.equal(estimateAnthropicCostMicros({
+      inputTokens: 1000, outputTokens: 100, cacheCreationInputTokens: 300, cacheReadInputTokens: 200
+    }), 3770);
+    assert.equal(reconcileAnthropicRequest(db, reservation, {
+      input_tokens: 1000, output_tokens: 100, cache_creation_input_tokens: 300, cache_read_input_tokens: 200
+    }), true);
+    assert.equal(db.getUsage('anthropic', 'micro_usd', '2026-12'), 3770);
+    db.setUsage('anthropic', 'micro_usd', '2026-12', 99_000);
+    const limited = reserveAnthropicRequest(db, 1000, 100, config, new Date('2026-12-09T12:01:00.000Z'));
+    assert.equal(limited.allowed, false);
+    assert.match(limited.reason, /monthly spend cap/u);
+  });
+});
+
 test('provider router uses Groq first and Cloudflare only as fallback', async () => {
   await withDatabase(async db => {
     const config = {
@@ -303,7 +418,7 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
 test('assistant tool schemas are scoped to public capabilities and privileged request intent', () => {
   const publicTools = selectAssistantTools('Show me Fleet rooms, server health, and role permissions.', { privileged: false });
   const publicNames = publicTools.map(tool => tool.function.name);
-  assert.deepEqual(publicNames, ['get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory']);
+  assert.deepEqual(publicNames, ['get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory', 'search_server_knowledge']);
   const adminFleet = selectAssistantTools('Show the active Fleet rooms and host a duel.', { privileged: true }).map(tool => tool.function.name);
   assert.ok(adminFleet.includes('get_fleet_rooms'));
   assert.ok(adminFleet.includes('fleet_host_duel'));
@@ -312,6 +427,84 @@ test('assistant tool schemas are scoped to public capabilities and privileged re
   assert.ok(adminRoles.includes('manage_member_role'));
   assert.ok(adminRoles.includes('set_channel_access'));
   assert.ok(!adminRoles.includes('fleet_stop_room'));
+  assert.ok(!publicNames.includes('set_owner_auto_confirm'));
+  assert.ok(!selectAssistantTools('turn on auto-confirm', { privileged: true }).map(tool => tool.function.name).includes('set_owner_auto_confirm'));
+  assert.ok(selectAssistantTools('turn on auto-confirm', { privileged: true, owner: true }).map(tool => tool.function.name).includes('set_owner_auto_confirm'));
+});
+
+test('Claude Sonnet 5.5 handles hard turns with cached tool schemas; simple turns stay on free providers', async () => {
+  await withDatabase(async db => {
+    const config = {
+      anthropicKey: 'mock-anthropic-key',
+      anthropicModel: 'claude-sonnet-5-5',
+      anthropicMonthlyCapMicros: 1_000_000,
+      groqKey: 'mock-groq-key',
+      groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: '',
+      cloudflareToken: '',
+      maxOutputTokens: 200,
+      groqDailyLimit: 900,
+      groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000,
+      cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273,
+      requestTimeoutMs: 1000
+    };
+    const calls = [];
+    const fetchImpl = async (url, options) => {
+      const body = JSON.parse(options.body);
+      calls.push({ url: String(url), headers: options.headers, body });
+      if (String(url).includes('api.anthropic.com')) {
+        return new Response(JSON.stringify({
+          id: 'msg_mock',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-5-5',
+          content: [{ type: 'tool_use', id: 'toolu_mock', name: 'lookup_rule', input: { topic: 'permissions' } }],
+          stop_reason: 'tool_use',
+          usage: { input_tokens: 400, output_tokens: 25, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'yo, what did you break?' } }],
+        usage: { prompt_tokens: 40, completion_tokens: 10 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const router = createProviderRouter({ config, db, fetchImpl });
+    const tools = [{
+      type: 'function',
+      function: {
+        name: 'lookup_rule',
+        description: 'Look up an approved server rule.',
+        parameters: { type: 'object', properties: { topic: { type: 'string' } }, required: ['topic'] }
+      }
+    }];
+    const hardMessages = [
+      { role: 'system', content: 'You are SK Moderator.' },
+      { role: 'user', content: 'Please debug this permission regression and explain the root cause and exact fix.' }
+    ];
+    assert.equal(isHardTurnForAnthropic(hardMessages, tools), true);
+    assert.equal(isHardTurnForAnthropic([{ role: 'user', content: 'yo' }], tools), false);
+
+    const hard = await router.complete(hardMessages, tools, { temperature: 0, topP: 1 });
+    assert.equal(hard.provider, 'anthropic');
+    assert.equal(hard.choices[0].finish_reason, 'tool_calls');
+    assert.equal(hard.choices[0].message.tool_calls[0].function.name, 'lookup_rule');
+    assert.equal(calls[0].body.model, 'claude-sonnet-5-5');
+    assert.equal(calls[0].body.cache_control.type, 'ephemeral');
+    assert.equal(calls[0].body.tools[0].name, 'lookup_rule');
+    assert.deepEqual(calls[0].body.tools[0].input_schema, tools[0].function.parameters);
+    assert.match(calls[0].body.system, /Active inference model.*Claude Sonnet 5\.5/u);
+    assert.equal(calls[0].headers['x-api-key'], 'mock-anthropic-key');
+    assert.equal(calls[0].headers['anthropic-version'], '2026-10-21');
+
+    const simple = await router.complete([{ role: 'user', content: 'yo' }], [], { temperature: 0.7, topP: 1 });
+    assert.equal(simple.provider, 'groq');
+    assert.equal(simple.choices[0].message.content, 'yo, what did you break?');
+    assert.equal(calls.length, 2);
+    assert.match(calls[1].url, /groq\.com/u);
+    assert.match(calls[1].body.messages[0].content, /Active inference model.*openai\/gpt-oss-120b/u);
+  });
 });
 
 test('generic canned model refusals are identified for response-quality recovery', () => {
@@ -460,9 +653,13 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
   assert.deepEqual(names, [
     'get_server_overview',
     'set_public_chat_access',
+    'set_owner_auto_confirm',
+    'create_code_change_pr',
+    'rollback_code_change_pr',
     'search_web',
     'read_webpage',
     'recall_server_memory',
+    'search_server_knowledge',
     'remember_server_fact',
     'forget_server_fact',
     'create_text_channel',
@@ -533,6 +730,52 @@ test('public chat users cannot inspect private server structure, Fleet rooms, or
   const structure = await executor('list_server_structure', '{}', adminContext);
   assert.equal(structure.channels[0].name, 'staff-only');
   assert.equal(structure.roles[0].name, 'Staff');
+});
+
+test('local knowledge search respects requester-visible channels and administrator-only Fleet/rules scope', async () => {
+  await withDatabase(async db => {
+    const ownerId = 'owner-knowledge';
+    const regular = { id: 'regular-knowledge', permissions: { has: () => false } };
+    const admin = { id: 'admin-knowledge', permissions: { has: permission => permission === PermissionFlagsBits.Administrator } };
+    const makeChannel = (id, name, topic, visible) => ({
+      id, name, topic, type: ChannelType.GuildText, guildId: 'guild-knowledge',
+      isTextBased: () => true,
+      permissionsFor: () => ({ has: permission => permission === PermissionFlagsBits.ViewChannel && visible })
+    });
+    const visibleChannel = makeChannel('12345678901234567', 'fleet-guide', 'Fleet duel access guidance', true);
+    const hiddenChannel = makeChannel('22345678901234567', 'private-staff', 'Hidden fleet keys and staff policies', false);
+    const channels = new Map([[visibleChannel.id, visibleChannel], [hiddenChannel.id, hiddenChannel]]);
+    const guild = {
+      id: 'guild-knowledge',
+      ownerId,
+      members: { fetch: async ({ user }) => user === regular.id ? regular : user === admin.id ? admin : null },
+      channels: { cache: channels, fetch: async () => channels }
+    };
+    db.saveGuildMemory(guild.id, 'fleet_public_fact', 'Fleet room controls require a current administrator permission.');
+    db.setGuildInstructions(guild.id, 'Private Fleet room control policies must be restricted to administrators.', ownerId);
+    db.upsertSearchDocuments({
+      guildId: guild.id, sourceType: 'fleet', replace: true,
+      documents: [{ key: 'room-cache', title: 'Private Fleet room cache', content: 'Fleet room roster and operational control data.' }]
+    });
+    const executor = createToolExecutor({ webResearch: {}, getGuildConfig: () => ({}), isAdmin: () => false, db });
+    const regularResult = await executor('search_server_knowledge', JSON.stringify({ query: 'Fleet room controls' }), {
+      guild, actorId: regular.id, getGuildConfig: () => ({}), isAdmin: () => false
+    });
+    const regularTitles = regularResult.sources.map(item => item.title);
+    assert.ok(regularTitles.includes('fleet_public_fact'));
+    assert.ok(regularTitles.includes('#fleet-guide'));
+    assert.ok(!regularTitles.includes('Private Fleet room cache'));
+    assert.ok(!regularTitles.includes('Server rules and AI instructions'));
+    assert.ok(!regularTitles.includes('#private-staff'));
+
+    const adminResult = await executor('search_server_knowledge', JSON.stringify({ query: 'Fleet room controls' }), {
+      guild, actorId: admin.id, getGuildConfig: () => ({}), isAdmin: () => false
+    });
+    assert.ok(adminResult.sources.some(item => item.source === 'fleet'));
+    assert.ok(adminResult.sources.some(item => item.source === 'rules'));
+    assert.ok(adminResult.sources.some(item => item.title === '#fleet-guide'));
+    assert.ok(!adminResult.sources.some(item => item.title === '#private-staff'));
+  });
 });
 
 test('channel creation tool prepares a confirmation and does not execute immediately', async () => {
@@ -790,7 +1033,94 @@ test('regression: “create an AI channel in community” resolves names and inh
   assert.equal(created.parent, category.id);
 });
 
-test('verified server owner executes allowed Discord actions immediately without approval while bot permissions remain enforced', async () => {
+test('channel and role deletion are confirmation-gated, revalidated, and reject non-empty categories', async () => {
+  await withDatabase(async db => {
+    const owner = { id: 'owner-delete-actions', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
+    const bot = {
+      id: 'bot-delete-actions',
+      permissions: { has: permission => [PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles].includes(permission) },
+      roles: { highest: { position: 20 } }
+    };
+    let channelDeleteCalls = 0;
+    let roleDeleteCalls = 0;
+    const channel = {
+      id: '12345678901234567', name: 'old-room', guildId: 'guild-delete-actions',
+      type: ChannelType.GuildText, parentId: null,
+      delete: async () => { channelDeleteCalls += 1; }
+    };
+    const role = {
+      id: '22345678901234567', name: 'Old Pilot', managed: false, position: 5,
+      permissions: { has: () => false },
+      delete: async () => { roleDeleteCalls += 1; }
+    };
+    const category = {
+      id: '32345678901234567', name: 'Active Rooms', guildId: 'guild-delete-actions',
+      type: ChannelType.GuildCategory, parentId: null,
+      delete: async () => { throw new Error('A non-empty category must never be deleted.'); }
+    };
+    const child = {
+      id: '42345678901234567', name: 'active-room', guildId: 'guild-delete-actions',
+      type: ChannelType.GuildText, parentId: category.id,
+      delete: async () => {}
+    };
+    const channels = new Map([[channel.id, channel], [category.id, category], [child.id, child]]);
+    const roles = new Map([[role.id, role]]);
+    const guild = {
+      id: 'guild-delete-actions', ownerId: owner.id,
+      members: {
+        fetch: async ({ user }) => String(user) === owner.id ? owner : null,
+        fetchMe: async () => bot
+      },
+      channels: {
+        cache: channels,
+        fetch: async id => channels.get(String(id)) || null
+      },
+      roles: {
+        cache: roles,
+        fetch: async id => roles.get(String(id)) || null
+      }
+    };
+    const getGuildConfig = () => ({});
+    const isAdmin = () => false;
+    const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db });
+    const context = { guild, actorId: owner.id, getGuildConfig, isAdmin };
+
+    const channelProposal = await executor('delete_channel', JSON.stringify({ channel_name: 'old-room' }), context);
+    assert.equal(channelProposal.status, 'awaiting_confirmation');
+    assert.equal(channelDeleteCalls, 0);
+    const channelResult = await confirmPendingAction({
+      id: channelProposal.pendingAction.id,
+      guildId: guild.id,
+      requesterId: owner.id,
+      authorize: async () => ({ ok: true }),
+      execute: item => executeConfirmedAction({ guild, actorId: owner.id, item, getGuildConfig, isAdmin, db })
+    });
+    assert.equal(channelResult.ok, true);
+    assert.equal(channelDeleteCalls, 1);
+
+    const roleProposal = await executor('delete_role', JSON.stringify({ role_name: 'Old Pilot' }), context);
+    assert.equal(roleProposal.status, 'awaiting_confirmation');
+    assert.equal(roleDeleteCalls, 0);
+    const roleResult = await confirmPendingAction({
+      id: roleProposal.pendingAction.id,
+      guildId: guild.id,
+      requesterId: owner.id,
+      authorize: async () => ({ ok: true }),
+      execute: item => executeConfirmedAction({ guild, actorId: owner.id, item, getGuildConfig, isAdmin, db })
+    });
+    assert.equal(roleResult.ok, true);
+    assert.equal(roleDeleteCalls, 1);
+
+    await assert.rejects(
+      executor('delete_channel', JSON.stringify({ channel_name: 'Active Rooms' }), context),
+      /category still contains 1 channel/u
+    );
+    assert.equal(channelDeleteCalls, 1);
+    assert.equal(roleDeleteCalls, 1);
+  });
+});
+
+test('verified server owner executes allowed Discord actions immediately only after enabling owner auto-confirm', async () => {
   const owner = { id: 'owner-direct', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
   let botCanManageChannels = true;
   const bot = {
@@ -818,7 +1148,7 @@ test('verified server owner executes allowed Discord actions immediately without
   const audits = [];
   const getGuildConfig = () => ({});
   const executor = createToolExecutor({
-    webResearch: {}, getGuildConfig, isAdmin: () => false, db: { audit: entry => audits.push(entry) }
+    webResearch: {}, getGuildConfig, isAdmin: () => false, db: { getOwnerAutoConfirm: () => true, audit: entry => audits.push(entry) }
   });
   const context = { guild, actorId: owner.id, getGuildConfig, isAdmin: () => false };
   const result = await executor('create_channel', JSON.stringify({
@@ -829,7 +1159,7 @@ test('verified server owner executes allowed Discord actions immediately without
   assert.equal(result.pendingAction, undefined);
   assert.equal(created.type, ChannelType.GuildVoice);
   assert.equal(audits.length, 1);
-  assert.equal(audits[0].details.confirmationBypassed, true);
+  assert.equal(audits[0].details.ownerAutoConfirm, true);
 
   botCanManageChannels = false;
   await assert.rejects(
@@ -838,7 +1168,7 @@ test('verified server owner executes allowed Discord actions immediately without
   );
 });
 
-test('server owner can send one direct message to a mentioned member immediately; other admins retain confirmation', async () => {
+test('server owner can send a direct message immediately only after enabling auto-confirm; other admins retain confirmation', async () => {
   const owner = { id: 'guild-owner-dm', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
   const admin = { id: 'guild-admin-dm', permissions: { has: permission => permission === PermissionFlagsBits.Administrator }, roles: { highest: { position: 5 } } };
   const bot = { id: 'bot-dm', permissions: { has: () => false }, roles: { highest: { position: 20 } } };
@@ -868,7 +1198,7 @@ test('server owner can send one direct message to a mentioned member immediately
   const audits = [];
   const getGuildConfig = () => ({});
   const isAdmin = () => false;
-  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: { audit: entry => audits.push(entry) } });
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: { getOwnerAutoConfirm: () => true, audit: entry => audits.push(entry) } });
   const context = {
     guild,
     actorId: owner.id,
@@ -894,7 +1224,7 @@ test('server owner can send one direct message to a mentioned member immediately
   assert.equal(sentMessages[0].content, 'Hi bro');
   assert.deepEqual(sentMessages[0].allowedMentions, { parse: [], users: [], roles: [], repliedUser: false });
   assert.equal(audits.length, 1);
-  assert.equal(audits[0].details.confirmationBypassed, true);
+  assert.equal(audits[0].details.ownerAutoConfirm, true);
 
   const adminProposal = await executor('send_direct_message', JSON.stringify({
     member_name: 'SK~ Abdelalim (@abdelalim)',
@@ -982,7 +1312,7 @@ test('Fleet player references can resolve from a Discord People mention and owne
     channels: { cache: new Map() }, roles: { cache: new Map() }
   };
   const getGuildConfig = () => ({});
-  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin: () => false, db: {}, fleetClientFactory });
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin: () => false, db: { getOwnerAutoConfirm: () => true }, fleetClientFactory });
   const context = {
     guild, actorId: owner.id, getGuildConfig, isAdmin: () => false,
     discordMentions: {
@@ -1309,6 +1639,92 @@ test('public AI chat channel access defaults on and persists a server-owner togg
     db.setAIChannelEnabled(guildId, channelId, true, 'owner-public-chat');
     assert.equal(db.getAIChannelAccess(guildId, channelId, false), true);
     assert.equal(db.getAIChannelAccess('another-guild', channelId, false), false);
+  });
+});
+
+test('owner auto-confirm defaults OFF, persists per guild, and records the actual owner setting', async () => {
+  await withDatabase(async db => {
+    const guildId = 'guild-owner-confirm';
+    assert.equal(db.getOwnerAutoConfirm(guildId), false);
+    assert.equal(db.getOwnerAutoConfirm('another-guild'), false);
+    assert.equal(db.setOwnerAutoConfirm(guildId, true, 'verified-owner'), true);
+    assert.equal(db.getOwnerAutoConfirm(guildId), true);
+    assert.equal(db.getOwnerAutoConfirm('another-guild'), false);
+    assert.equal(db.setOwnerAutoConfirm(guildId, false, 'verified-owner'), false);
+    assert.equal(db.getOwnerAutoConfirm(guildId), false);
+  });
+});
+
+test('only the verified Discord owner can toggle automatic confirmation', async () => {
+  await withDatabase(async db => {
+    const owner = 'owner-auto-confirm';
+    const guild = { id: 'guild-owner-auto-confirm', ownerId: owner };
+    const executor = createToolExecutor({ webResearch: {}, getGuildConfig: () => ({}), isAdmin: () => true, db });
+    const result = await executor('set_owner_auto_confirm', JSON.stringify({ enabled: true }), {
+      guild, actorId: owner
+    });
+    assert.equal(result.status, 'executed');
+    assert.equal(db.getOwnerAutoConfirm(guild.id), true);
+    await assert.rejects(executor('set_owner_auto_confirm', JSON.stringify({ enabled: false }), {
+      guild, actorId: 'native-admin-not-owner'
+    }), /actual Discord server owner/u);
+    assert.equal(db.getOwnerAutoConfirm(guild.id), true);
+    assert.equal(db.getOwnerAutoConfirm('other-guild'), false);
+  });
+});
+
+test('owner consequential writes require a confirm button by default and auto-execute only after opt-in', async () => {
+  await withDatabase(async db => {
+    const owner = { id: 'owner-confirm-gate', permissions: { has: () => false }, roles: { highest: { position: 1 } } };
+    const bot = {
+      id: 'bot-confirm-gate',
+      permissions: { has: permission => permission === PermissionFlagsBits.ManageChannels },
+      roles: { highest: { position: 20 } }
+    };
+    const channels = new Map();
+    const guild = {
+      id: 'guild-confirm-gate',
+      ownerId: owner.id,
+      members: {
+        fetch: async ({ user }) => user === owner.id ? owner : null,
+        fetchMe: async () => bot
+      },
+      channels: {
+        cache: channels,
+        fetch: async id => channels.get(String(id)) || null,
+        create: async options => {
+          const channel = { id: 'created-confirmed-' + (channels.size + 1), name: options.name, type: options.type, guildId: guild.id };
+          channels.set(channel.id, channel);
+          return channel;
+        }
+      },
+      roles: { cache: new Map() }
+    };
+    const getGuildConfig = () => ({});
+    const isAdmin = () => false;
+    const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db });
+    const context = { guild, actorId: owner.id, getGuildConfig, isAdmin };
+
+    const proposal = await executor('create_channel', JSON.stringify({ name: 'Owner Safe Room', channel_type: 'text' }), context);
+    assert.equal(db.getOwnerAutoConfirm(guild.id), false);
+    assert.equal(proposal.status, 'awaiting_confirmation');
+    assert.equal(channels.size, 0);
+
+    const confirmed = await confirmPendingAction({
+      id: proposal.pendingAction.id,
+      guildId: guild.id,
+      requesterId: owner.id,
+      authorize: async () => ({ ok: true }),
+      execute: item => executeConfirmedAction({ guild, actorId: owner.id, item, getGuildConfig, isAdmin, db })
+    });
+    assert.equal(confirmed.ok, true);
+    assert.equal(channels.size, 1);
+
+    db.setOwnerAutoConfirm(guild.id, true, owner.id);
+    const automatic = await executor('create_channel', JSON.stringify({ name: 'Owner Fast Room', channel_type: 'text' }), context);
+    assert.equal(automatic.status, 'executed');
+    assert.equal(automatic.ownerAutoConfirm, true);
+    assert.equal(channels.size, 2);
   });
 });
 

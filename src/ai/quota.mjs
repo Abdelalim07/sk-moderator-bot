@@ -1,8 +1,10 @@
 const utcDay = (date = new Date()) => date.toISOString().slice(0, 10);
 const utcMonth = (date = new Date()) => date.toISOString().slice(0, 7);
-const groqWindow = [];
+const groqWindowsByDatabase = new WeakMap();
 
 export function reserveGroqRequest(db, estimatedTokens, config, now = Date.now()) {
+  if (!db || (typeof db !== 'object' && typeof db !== 'function')) throw new TypeError('A database instance is required for Groq quota accounting.');
+  const groqWindow = groqWindowsByDatabase.get(db) || [];
   while (groqWindow.length && now - groqWindow[0].at >= 60_000) groqWindow.shift();
   const rolling = groqWindow.reduce((sum, item) => sum + item.tokens, 0);
   const nextTokens = Math.max(1, Math.ceil(estimatedTokens));
@@ -20,7 +22,54 @@ export function reserveGroqRequest(db, estimatedTokens, config, now = Date.now()
   db.incrementUsage('groq', 'requests', period, 1);
   const windowEntry = { at: now, tokens: nextTokens };
   groqWindow.push(windowEntry);
+  groqWindowsByDatabase.set(db, groqWindow);
   return { allowed: true, used: used + 1, limit: config.groqDailyLimit, windowEntry };
+}
+
+export function estimateAnthropicCostMicros({ inputTokens = 0, outputTokens = 0, cacheCreationInputTokens = 0, cacheReadInputTokens = 0 } = {}) {
+  const input = Math.max(0, Number(inputTokens) || 0);
+  const output = Math.max(0, Number(outputTokens) || 0);
+  const cacheWrite = Math.max(0, Number(cacheCreationInputTokens) || 0);
+  const cacheRead = Math.max(0, Number(cacheReadInputTokens) || 0);
+  // Claude Sonnet 5.5 standard API rates, expressed as micro-USD per token.
+  return Math.ceil(input * 2 + cacheWrite * 2.5 + cacheRead * 0.1 + output * 10);
+}
+
+export function reserveAnthropicRequest(db, estimatedInputTokens, maxOutputTokens, config, now = new Date()) {
+  if (!db || typeof db.getUsage !== 'function' || typeof db.incrementUsage !== 'function') {
+    throw new TypeError('A database instance is required for Anthropic spend accounting.');
+  }
+  const cap = Math.max(0, Number(config.anthropicMonthlyCapMicros) || 0);
+  if (cap <= 0) return { allowed: false, reason: 'Anthropic is disabled because its monthly spend cap is zero.' };
+  const period = utcMonth(now);
+  const used = db.getUsage('anthropic', 'micro_usd', period);
+  // Reserve at the higher cache-write rate and full configured output budget.
+  const reservedMicros = estimateAnthropicCostMicros({
+    cacheCreationInputTokens: Math.max(1, Number(estimatedInputTokens) || 0),
+    outputTokens: Math.max(1, Number(maxOutputTokens) || 0)
+  });
+  if (used + reservedMicros > cap) {
+    return { allowed: false, reason: 'Anthropic monthly spend cap reached; using configured free providers.' };
+  }
+  db.incrementUsage('anthropic', 'micro_usd', period, reservedMicros);
+  return { allowed: true, period, reservedMicros, used: used + reservedMicros, cap };
+}
+
+export function reconcileAnthropicRequest(db, reservation, usage) {
+  if (!reservation?.allowed || !reservation.period || !usage || typeof usage !== 'object') return false;
+  const inputTokens = Number(usage.input_tokens);
+  const outputTokens = Number(usage.output_tokens);
+  const cacheCreationInputTokens = Number(usage.cache_creation_input_tokens || 0);
+  const cacheReadInputTokens = Number(usage.cache_read_input_tokens || 0);
+  if (!Number.isFinite(inputTokens) || !Number.isFinite(outputTokens) ||
+      inputTokens < 0 || outputTokens < 0 ||
+      !Number.isFinite(cacheCreationInputTokens) || !Number.isFinite(cacheReadInputTokens)) return false;
+  const actualMicros = estimateAnthropicCostMicros({
+    inputTokens, outputTokens, cacheCreationInputTokens, cacheReadInputTokens
+  });
+  const current = db.getUsage('anthropic', 'micro_usd', reservation.period);
+  db.setUsage('anthropic', 'micro_usd', reservation.period, Math.max(0, current - reservation.reservedMicros + actualMicros));
+  return true;
 }
 
 export function reconcileGroqRequest(reservation, usage) {
