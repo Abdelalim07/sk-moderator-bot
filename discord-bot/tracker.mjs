@@ -122,14 +122,32 @@ async function resolveNotificationChannel(guild, channelId) {
   return channel;
 }
 
+const warnedDefaultChannelKeys = new Set();
+
+export async function resolveTrackerNotificationChannel(guild, tracker, config, warned = warnedDefaultChannelKeys) {
+  const preferredId = trackerDestinationChannelId(tracker, config);
+  const preferred = await resolveNotificationChannel(guild, preferredId);
+  if (preferred) return preferred;
+  const fallback = await resolveNotificationChannel(guild, tracker.sourceChannelId);
+  if (fallback) {
+    const warningKey = String(tracker.guildId) + ':' + String(preferredId);
+    if (!warned.has(warningKey)) {
+      warned.add(warningKey);
+      await fallback.send({
+        content: '⚠️ The configured tracking notification channel is unavailable or lacks View Channel, Send Messages, or Embed Links. Using this tracker\'s current channel temporarily.',
+        allowedMentions: { parse: [] },
+      }).catch(() => {});
+    }
+  }
+  return fallback;
+}
+
 async function deliverDestination(tracker, room, playerName, observedAt, destination) {
   const guild = runtime.client.guilds.cache.get(tracker.guildId);
   const notice = trackerNotice(tracker, room, playerName, observedAt);
   if (destination === 'channel') {
     const config = getState().guilds?.[tracker.guildId] || {};
-    const preferredId = trackerDestinationChannelId(tracker, config);
-    const channel = await resolveNotificationChannel(guild, preferredId) ||
-      await resolveNotificationChannel(guild, tracker.sourceChannelId);
+    const channel = await resolveTrackerNotificationChannel(guild, tracker, config);
     if (!channel) return { sent: false, status: 'channel-unavailable' };
     try {
       const sent = await channel.send(notice);
