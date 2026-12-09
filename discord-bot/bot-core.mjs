@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, Partials, EmbedBuilder, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ChannelType, MessageFlags } from 'discord.js';
+import { Client, GatewayIntentBits, Partials, EmbedBuilder, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ChannelType, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -21,7 +21,7 @@ const aliases = {
   mute: ['mute', 'timeout', 'اسكات'], unmute: ['unmute'], warn: ['warn', 'تحذير'], warnings: ['warnings', 'تحذيرات'],
   removewarn: ['removewarn', 'unwarn', 'حذف-تحذير', 'ازالة-تحذير'], clear: ['clear', 'مسح'], lock: ['lock', 'قفل'],
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'give', 'رتبة'],
-  move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'], untrack: ['untrack', 'stoptrack', 'removetrack'], logs: ['logs', 'auditlogs'], logchannel: ['logchannel'],
+  move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'], untrack: ['untrack', 'stoptrack', 'removetrack'], trackchannel: ['trackchannel'], logs: ['logs', 'auditlogs'], logchannel: ['logchannel'],
   newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
   announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel'], ping: ['ping', 'بنغ'], 'ai-access': ['ai-access', 'aiaccess', 'ذكاء-صلاحيات']
 };
@@ -47,6 +47,7 @@ const slashCommands = [
   new SlashCommandBuilder().setName('track').setDescription('Track a player and choose alert destinations').addStringOption(option => option.setName('player').setDescription('Exact in-game player name').setRequired(true)).addStringOption(option => option.setName('duration').setDescription('forever or notification count')).addStringOption(option => option.setName('destination').setDescription('Alert delivery destination').addChoices({ name: 'Channel', value: 'channel' }, { name: 'DM', value: 'dm' }, { name: 'Both', value: 'both' })).addChannelOption(option => option.setName('destination_channel').setDescription('Text channel for alerts').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder().setName('tracklist').setDescription('Show active player trackers'),
   new SlashCommandBuilder().setName('untrack').setDescription('Remove a player tracker').addStringOption(option => option.setName('player').setDescription('Exact in-game player name').setRequired(true)),
+  new SlashCommandBuilder().setName('trackchannel').setDescription('Set the default player-alert channel; omit to validate the built-in default').addChannelOption(option => option.setName('channel').setDescription('Text channel for default alerts').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder().setName('logs').setDescription('Search or export audit logs').addStringOption(option => option.setName('category').setDescription('Log category').addChoices({ name: 'All', value: 'all' }, { name: 'Moderation', value: 'moderation' }, { name: 'Announcements', value: 'announcements' }, { name: 'Duel', value: 'duel' }, { name: 'Tracking', value: 'tracking' }, { name: 'Members', value: 'members' }, { name: 'Messages', value: 'messages' }, { name: 'Avatars', value: 'avatars' })).addStringOption(option => option.setName('search').setDescription('Text to search for')).addBooleanOption(option => option.setName('export').setDescription('Export matching entries as JSON')),
   new SlashCommandBuilder().setName('logchannel').setDescription('Set an audit log destination').addStringOption(option => option.setName('category').setDescription('Log category').setRequired(true).addChoices({ name: 'All', value: 'all' }, { name: 'Moderation', value: 'moderation' }, { name: 'Announcements', value: 'announcements' }, { name: 'Duel', value: 'duel' }, { name: 'Tracking', value: 'tracking' }, { name: 'Members', value: 'members' }, { name: 'Messages', value: 'messages' }, { name: 'Avatars', value: 'avatars' })).addChannelOption(option => option.setName('channel').setDescription('Text channel; omit to disable the category').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder().setName('newgamedetect').setDescription('Enable or disable new-game alerts').addBooleanOption(option => option.setName('enabled').setDescription('Enable detection').setRequired(true)),
@@ -104,9 +105,9 @@ const helpCategories = {
   },
   tracking: {
     title: 'SK Tracking & Radar',
-    description: 'track\ntracklist\nuntrack\ntrack clean all\nnewgamedetect',
+    description: 'track\ntracklist\nuntrack\ntrackchannel\ntrack clean all\nnewgamedetect',
     fields: [
-      { name: 'Examples', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts\n!untrack "Player"' },
+      { name: 'Examples', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts\n!trackchannel #alerts\n!untrack "Player"' },
       { name: 'Access', value: 'Tracking commands are available to server members. You may remove your own trackers; Moderators and Administrators may remove any tracker in this server.' },
     ],
   },
@@ -162,6 +163,7 @@ const commandHelp = {
   track: { summary: 'Track a player and send join alerts to channel, DM or both.', usage: 'track "Player" [forever|count] [channel|dm|both] [#channel]', access: 'Everyone', example: '!track "Pilot" forever both #alerts' },
   tracklist: { summary: 'List active trackers for this server.', usage: 'tracklist', access: 'Everyone', example: '!tracklist' },
   untrack: { summary: 'Remove your trackers for a player; staff can remove all matching trackers.', usage: 'untrack "Player"', access: 'Tracker owner, Moderator or Administrator', example: '!untrack "Pilot"' },
+  trackchannel: { summary: 'Set the verified default text channel for player alerts. You may reset it to the built-in channel.', usage: 'trackchannel <#channel|reset>', access: 'Server owner, Administrator or configured Administrator role', example: '!trackchannel #alerts' },
   newgamedetect: { summary: 'Enable or disable new-game notifications.', usage: 'newgamedetect on|off', access: 'Moderator', example: '!newgamedetect on' },
   prefix: { summary: 'Change the server command prefix.', usage: 'prefix <1-3 characters>', access: 'Moderator or Manage Server', example: '!prefix ?' },
   alias: { summary: 'Register or remove a custom alias.', usage: 'alias <command> <alias> [add|remove]', access: 'Moderator or Manage Server', example: '!alias clear Cls add' },
@@ -226,6 +228,22 @@ const channelFor = (guild, reference) => {
   const normalized = String(reference).trim().replace(/^<#|>$/gu, '').replace(/^#/, '');
   return guild.channels.cache.get(normalized) || guild.channels.cache.find(channel => channel.name === normalized);
 };
+const DEFAULT_TRACKING_CHANNEL_ID = '1580179966505787404';
+async function validatedTrackerChannel(guild, reference) {
+  const channelId = String(reference || '').trim().replace(/^<#|>$/gu, '');
+  if (!guild || !/^\d{17,22}$/u.test(channelId)) return null;
+  const channel = await guild.channels.fetch(channelId).catch(() => null);
+  if (!channel || channel.guildId !== guild.id ||
+      ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) return null;
+  const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
+  const permissions = botMember ? channel.permissionsFor(botMember) : null;
+  if (!permissions?.has([
+    PermissionFlagsBits.ViewChannel,
+    PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.EmbedLinks,
+  ])) return null;
+  return channel;
+}
 async function sendAuditLog(client, guildId, kind, title, description, color = 0x8b93ff) {
   const guild = client.guilds.cache.get(guildId);
   if (!guild) return;
@@ -335,6 +353,7 @@ async function interactionAsMessage(interaction, actorMember) {
   else if (name === 'move') args = [targetMember?.id];
   else if (name === 'track') args = [options.getString('player'), options.getString('duration') || 'forever', options.getString('destination') || 'both', destinationChannel?.id || ''];
   else if (name === 'untrack') args = [options.getString('player')];
+  else if (name === 'trackchannel') args = [selectedChannel?.id || ''];
   else if (name === 'logs') args = [options.getString('category') || 'all', options.getString('search') || '', ...(options.getBoolean('export') ? ['export'] : [])];
   else if (name === 'logchannel') args = [options.getString('category'), options.getChannel('channel')?.id || 'off'];
   else if (name === 'newgamedetect') args = [options.getBoolean('enabled') ? 'on' : 'off'];
@@ -548,7 +567,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       }
     }
 
-    if (['announce', 'logs', 'logchannel'].includes(cmd.name)) {
+    if (['announce', 'logs', 'logchannel', 'trackchannel'].includes(cmd.name)) {
       if (!administrator(message, config)) return reply(message, 'Access Restricted', 'This command is limited to the server owner, native Administrators, and configured Administrator Roles.', 0xef4444);
     } else if (!moderator(message, config) && !(cmd.name === 'role' && administrator(message, config)) && !['track', 'tracklist', 'untrack', 'duel', 'ping'].includes(cmd.name)) {
       return reply(message, 'Moderator Access Required', 'You need a configured Moderator role or Manage Server permission to use this command.', 0xef4444);
@@ -715,20 +734,42 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       if (!forever && (!Number.isInteger(count) || count < 1 || count > 1000)) return reply(message, 'Invalid tracking duration', 'Use forever or a notification count from 1 to 1,000.', 0xef4444);
       const destination = String(cmd.args[2] || 'both').toLowerCase();
       if (!['channel', 'dm', 'both'].includes(destination)) return reply(message, 'Invalid destination', 'Choose channel, dm, or both.', 0xef4444);
-      const channelRef = cmd.args[3] || message.channel.id;
       let deliveryChannel = null;
+      let channelWarning = '';
+      let trackerChannelId = null;
       if (destination !== 'dm') {
-        deliveryChannel = channelFor(message.guild, channelRef);
-        if (!deliveryChannel?.isTextBased()) return reply(message, 'Text channel required', 'Select an accessible text channel for tracking notifications.', 0xef4444);
+        const explicitChannel = String(cmd.args[3] || '').trim();
+        if (explicitChannel) {
+          deliveryChannel = await validatedTrackerChannel(message.guild, explicitChannel);
+          if (!deliveryChannel) return reply(message, 'Invalid tracking channel', 'Choose a text channel in this server where the bot has View Channel, Send Messages and Embed Links permissions.', 0xef4444);
+          trackerChannelId = deliveryChannel.id;
+        } else {
+          const defaultChannelId = String(config.tracking?.defaultChannelId || DEFAULT_TRACKING_CHANNEL_ID);
+          deliveryChannel = await validatedTrackerChannel(message.guild, defaultChannelId);
+          if (!deliveryChannel) {
+            deliveryChannel = await validatedTrackerChannel(message.guild, message.channel.id);
+            channelWarning = 'Default alert channel ' + defaultChannelId + ' could not be verified (text-channel access and View/Send/Embed permissions required). This tracker will fall back to the current channel.';
+            if (!deliveryChannel) return reply(message, 'Tracking destination unavailable', channelWarning + ' The current channel is also missing a required permission.', 0xef4444);
+          }
+        }
       }
       getState().trackers.push({
         id: randomUUID(), guildId: message.guild.id, requesterId: message.author.id, playerName,
-        forever, remaining: forever ? null : count, destination, channelId: deliveryChannel?.id || null,
+        forever, remaining: forever ? null : count, destination, channelId: trackerChannelId,
+        sourceChannelId: message.channel.id,
         status: 'WATCHING / OFFLINE', createdAt: new Date().toISOString(),
       });
       await persist();
       recordAudit(message.client, { type: 'tracker-start', guildId: message.guild.id, action: 'track', executorId: message.author.id, playerName, destination, count: forever ? null : count }, { title: 'Player tracking started', description: '**' + playerName + '** · ' + destination.toUpperCase() + ' notifications requested by <@' + message.author.id + '>.', color: 0x23a55a });
-      return reply(message, 'Tracking Activated', 'Monitoring **' + playerName + '**.\n**Duration:** ' + (forever ? 'Unlimited' : count + ' join notification(s)') + '\n**Delivery:** ' + destination.toUpperCase() + (deliveryChannel ? ' → <#' + deliveryChannel.id + '>' : ''), 0x23a55a);
+      return reply(message, 'Tracking Activated', 'Monitoring **' + playerName + '**.\n**Duration:** ' + (forever ? 'Unlimited' : count + ' join notification(s)') + '\n**Delivery:** ' + destination.toUpperCase() + (deliveryChannel ? ' → <#' + deliveryChannel.id + '>' : '') + (channelWarning ? '\n\n⚠️ ' + channelWarning : ''), channelWarning ? 0xf59e0b : 0x23a55a);
+    }
+    if (cmd.name === 'trackchannel') {
+      const reference = String(cmd.args[0] || '').trim();
+      const selected = await validatedTrackerChannel(message.guild, reference || DEFAULT_TRACKING_CHANNEL_ID);
+      if (!selected) return reply(message, 'Tracking channel rejected', 'Choose a text channel in this server where the bot has View Channel, Send Messages and Embed Links permissions. The saved default was not changed.', 0xef4444);
+      config.tracking = { ...(config.tracking || {}), defaultChannelId: selected.id };
+      await persist();
+      return reply(message, 'Default tracking channel updated', 'New player trackers without an explicit channel will use <#' + selected.id + '>. The bot verified the channel type and required permissions.', 0x23a55a);
     }
     if (cmd.name === 'tracklist') return reply(message, 'Active Player Trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => '**' + item.playerName + '** · ' + (item.forever ? 'Unlimited' : item.remaining + ' notification(s) remaining') + ' · ' + String(item.destination || 'both').toUpperCase() + (item.channelId ? ' → <#' + item.channelId + '>' : '') + ' · ' + (item.status || 'WATCHING / OFFLINE')).join('\n') || 'No active trackers.'), 0x8b93ff);
     if (cmd.name === 'untrack') {
