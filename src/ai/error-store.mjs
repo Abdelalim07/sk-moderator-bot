@@ -11,6 +11,8 @@ export function redactRuntimeText(value, maxLength = 6000) {
     .replace(/(\b[\w-]*(?:token|secret|api[_-]?key|password|private[_-]?key)[\w-]*\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, '$1[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [REDACTED]')
     .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|mfa\.)[A-Za-z0-9_-]{12,}/giu, '[REDACTED]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]{20,})\b/giu, '[REDACTED]')
+    .replace(/\b(?:Authorization|Proxy-Authorization)\s*:\s*(?:Bearer|Basic)\s+[^\s]+/giu, '[REDACTED AUTHORIZATION]')
     .replace(/(DISCORD_TOKEN|SK_GITHUB_TOKEN|SK_AI_GITHUB_TOKEN|GROQ_API_KEY|ANTHROPIC_API_KEY|CLOUDFLARE_API_TOKEN)\s*=\s*[^\s,;]+/giu, '$1=[REDACTED]')
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu, '[REDACTED PRIVATE KEY]')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, '')
