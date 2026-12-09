@@ -1324,7 +1324,7 @@ test('blocked, empty, and unavailable provider responses use short localized fal
 
     mode = 'empty';
     const emptyFallback = await send('member-fallback-fr', 'salut frérot');
-    assert.match(emptyFallback, /le modèle|aucune réponse/u);
+    assert.match(emptyFallback, /les serveurs|retente|réessaie/u);
     assert.equal(replies.length, 3);
   } finally {
     assistant?.close();
