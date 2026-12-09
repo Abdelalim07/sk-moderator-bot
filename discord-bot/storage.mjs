@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { recordTiming, incrementCounter } from "./performance.mjs";
+import { isValidTrackerName } from "./tracker-core.mjs";
 
 const dataRoot = process.env.BOT_DATA_DIR || path.join(process.cwd(), "data");
 const stateFile = path.join(dataRoot, "state.json");
@@ -63,7 +64,7 @@ function mergeState(saved) {
     ...structuredClone(defaults),
     ...saved,
     guilds: Object.fromEntries(Object.entries(sourceGuilds).map(([id, guild]) => [id, normalizeGuild(id, guild)])),
-    trackers: Array.isArray(saved.trackers) ? saved.trackers : structuredClone(defaults.trackers),
+    trackers: Array.isArray(saved.trackers) ? saved.trackers.filter(item => item && typeof item === "object" && isValidTrackerName(item.playerName)) : structuredClone(defaults.trackers),
     logs: Array.isArray(saved.logs) ? saved.logs : [],
     rooms: Array.isArray(saved.rooms) ? saved.rooms : structuredClone(defaults.rooms),
     telemetry,
