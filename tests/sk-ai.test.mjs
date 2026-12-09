@@ -2375,6 +2375,111 @@ test('every member can chat in the configured ai-chat channel without mentioning
   }
 });
 
+test('provider outages preserve the last verified conversation and Discord replies are never duplicated', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-provider-history-test-'));
+  const previousEnv = {
+    enabled: process.env.SK_AI_ENABLED,
+    groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY,
+    cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflareToken: process.env.CLOUDFLARE_API_TOKEN,
+    anthropicKey: process.env.ANTHROPIC_API_KEY
+  };
+  process.env.SK_AI_ENABLED = 'true';
+  process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'mock-only-key';
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  delete process.env.CLOUDFLARE_API_TOKEN;
+  delete process.env.ANTHROPIC_API_KEY;
+  let assistant;
+  try {
+    const requests = [];
+    let providerCall = 0;
+    const fetchImpl = async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      providerCall += 1;
+      if (providerCall === 2 || providerCall === 3) {
+        return Response.json({ error: { message: 'temporary upstream outage' } }, { status: 503 });
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: {
+          role: 'assistant',
+          content: providerCall === 1 ? 'verified first answer' : 'provider recovered'
+        } }],
+        usage: { prompt_tokens: 30, completion_tokens: 12 }
+      });
+    };
+    const guild = {
+      id: 'guild-provider-history',
+      ownerId: 'owner-provider-history',
+      members: { fetch: async ({ user }) => ({
+        id: String(user),
+        permissions: { has: () => false },
+        roles: { cache: new Map() }
+      }) }
+    };
+    assistant = await createAIAssistant({
+      client: { user: { id: 'bot-provider-history' } },
+      dataRoot: directory,
+      getGuildConfig: () => ({ prefix: '!' }),
+      isAdmin: () => false,
+      fetchImpl
+    });
+    const makeMessage = (content, reply) => ({
+      guild,
+      author: { id: 'member-provider-history', bot: false },
+      channel: { id: '1579967386025468025' },
+      mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+      content,
+      reply
+    });
+
+    let firstReply = '';
+    await assistant.handleMessage(makeMessage('remember this verified detail', async payload => {
+      firstReply = payload.content;
+    }));
+    assert.equal(firstReply, 'verified first answer');
+
+    let outageReply = '';
+    await assistant.handleMessage(makeMessage('temporary provider outage question', async payload => {
+      outageReply = payload.content;
+    }));
+    assert.match(outageReply, /all configured AI providers failed|all configured/iu);
+    assert.equal(providerCall, 3, 'the failed Groq request was bounded to two attempts');
+
+    let recoveredReply = '';
+    await assistant.handleMessage(makeMessage('continue after recovery', async payload => {
+      recoveredReply = payload.content;
+    }));
+    assert.equal(recoveredReply, 'provider recovered');
+    const recoveryMessages = requests.at(-1).messages;
+    assert.ok(recoveryMessages.some(item => item.role === 'user' && item.content === 'remember this verified detail'));
+    assert.ok(recoveryMessages.some(item => item.role === 'assistant' && item.content === 'verified first answer'));
+    assert.equal(recoveryMessages.some(item => item.role === 'user' && item.content === 'temporary provider outage question'), false);
+    assert.equal(recoveryMessages.some(item => String(item.content || '').includes('all configured AI providers failed')), false);
+
+    let deliveryAttempts = 0;
+    await assistant.handleMessage(makeMessage('reply delivery can fail', async () => {
+      deliveryAttempts += 1;
+      throw new Error('simulated Discord delivery failure');
+    }));
+    assert.equal(deliveryAttempts, 1, 'a failed Discord reply must not trigger a duplicate reply attempt');
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previousEnv.enabled,
+      SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
+      GROQ_API_KEY: previousEnv.groqKey,
+      CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
+      CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken,
+      ANTHROPIC_API_KEY: previousEnv.anthropicKey
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('chat messages resolve Discord People, Channel and Role mentions into readable names before the AI request', async () => {
   const owner = { id: 'owner-mentions-chat' };
   const targetId = '12345678901234567';
