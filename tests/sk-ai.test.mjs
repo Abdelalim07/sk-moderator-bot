@@ -686,6 +686,7 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
     'get_member_name_change_audit',
     'set_owner_auto_confirm',
     'create_code_change_pr',
+    'create_self_repair_pr',
     'rollback_code_change_pr',
     'search_web',
     'read_webpage',
