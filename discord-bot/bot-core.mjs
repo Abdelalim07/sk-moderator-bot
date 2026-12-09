@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getState, guildConfig, persist, addLog, dataRoot } from './storage.mjs';
 import { startTracker } from './tracker.mjs';
-import { normalizePlayerName } from './tracker-core.mjs';
+import { normalizePlayerName, isValidTrackerName } from './tracker-core.mjs';
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
@@ -706,7 +706,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         return reply(message, 'Trackers cleaned', 'Removed **' + removed + '** tracker(s).' + (privileged ? ' All trackers in this server were cleared.' : ' Your trackers were cleared.'), 0x23a55a);
       }
       const playerName = String(cmd.args[0] || '').trim();
-      if (!playerName || !normalizePlayerName(playerName)) return reply(message, 'Player name required', 'Use ' + config.prefix + 'track "PlayerName" [forever|count] [channel|dm|both] [#channel].\nTo remove every tracker you own: ' + config.prefix + 'track clean all', 0xef4444);
+      if (!isValidTrackerName(playerName)) return reply(message, 'Player name required', 'Use ' + config.prefix + 'track "PlayerName" [forever|count] [channel|dm|both] [#channel].\nTo remove every tracker you own: ' + config.prefix + 'track clean all', 0xef4444);
       const duration = String(cmd.args[1] || 'forever').toLowerCase();
       const forever = duration === 'forever';
       const count = Number(duration);
