@@ -476,6 +476,39 @@ test('provider retries a transient timeout once, then accepts the primary provid
   });
 });
 
+test('provider retries transient DNS lookup failures and recovers without switching providers', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'mock-groq-key', groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: '', cloudflareToken: '', cloudflareModel: '',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    let calls = 0;
+    const delays = [];
+    const router = createProviderRouter({
+      config, db, sleepImpl: async ms => delays.push(ms), random: () => 0,
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) {
+          const cause = Object.assign(new Error('getaddrinfo ENOTFOUND api.groq.com'), { code: 'ENOTFOUND' });
+          throw new TypeError('fetch failed', { cause });
+        }
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'DNS recovered.' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 10 }
+        });
+      }
+    });
+    const result = await router.complete([{ role: 'user', content: 'hello' }], []);
+    assert.equal(result.provider, 'groq');
+    assert.equal(result.choices[0].message.content, 'DNS recovered.');
+    assert.equal(calls, 2);
+    assert.deepEqual(delays, [150]);
+  });
+});
+
 test('provider honors Retry-After on HTTP 429 before its single retry', async () => {
   await withDatabase(async db => {
     const config = {
