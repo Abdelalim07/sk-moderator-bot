@@ -160,7 +160,7 @@ export function getAIConfig(env = process.env) {
     tavilyKey: String(env.TAVILY_API_KEY || '').trim(),
     exaKey: String(env.EXA_API_KEY || '').trim(),
     maxPromptChars: 2500,
-    maxOutputTokens: 450,
+    maxOutputTokens: 900,
     groqDailyLimit: 900,
     groqTpmLimit: 7200,
     tavilyMonthlyLimit: 900,
