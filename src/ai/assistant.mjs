@@ -13,6 +13,8 @@ import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { inferRoleDMCampaignIntent } from './campaigns.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
+import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engineering.mjs';
+import { redactRuntimeText } from './error-store.mjs';
 
 const MAX_HISTORY = 16;
 const HISTORY_TTL_MS = 30 * 60_000;
@@ -194,6 +196,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
 
   const db = await openAIDatabase(dataRoot);
   const router = createProviderRouter({ config, db, fetchImpl });
+  const toolExecutionMetrics = createRollingOutcomeMetrics({ capacity: 512 });
   const webResearch = createWebResearch({
     config,
     db,
@@ -207,10 +210,23 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     campaignCooldownMs: config.dmCampaignCooldownMs,
     campaignMaxRecipients: config.dmCampaignMaxRecipients,
     publicChatChannelId: config.publicChatChannelId,
-    publicChatChannelName: config.publicChatChannelName
+    publicChatChannelName: config.publicChatChannelName,
+    providerHealthSnapshot: () => ({
+      ...router.getHealthSnapshot(),
+      toolExecution: toolExecutionMetrics.snapshot()
+    })
   });
   const history = new Map();
-  const requestTimes = new Map();
+  const userRateLimiter = createSlidingWindowCounter({
+    limit: USER_RATE_LIMIT,
+    windowMs: USER_RATE_WINDOW_MS,
+    maxKeys: 2000
+  });
+  const guildRateLimiter = createSlidingWindowCounter({
+    limit: config.guildRequestLimit,
+    windowMs: USER_RATE_WINDOW_MS,
+    maxKeys: 1000
+  });
 
   async function canAccess(guild, actorId, channelId) {
     const access = db.getGuildAIAccess(guild.id);
@@ -264,19 +280,16 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
   }
 
   function rateAllowed(guildId, userId) {
-    const key = String(guildId) + ':' + String(userId);
     const now = Date.now();
-    const prior = (requestTimes.get(key) || []).filter(at => now - at < USER_RATE_WINDOW_MS);
-    if (prior.length >= USER_RATE_LIMIT) {
-      requestTimes.set(key, prior);
+    const userReservation = userRateLimiter.reserve(String(guildId) + ':' + String(userId), 1, now);
+    if (!userReservation.allowed) return false;
+    const guildReservation = guildRateLimiter.reserve(String(guildId), 1, now);
+    if (!guildReservation.allowed) {
+      userRateLimiter.rollback(userReservation);
       return false;
     }
-    prior.push(now);
-    requestTimes.set(key, prior);
-    if (requestTimes.size > 500) {
-      const oldest = [...requestTimes.entries()].sort((a, b) => (a[1].at(-1) || 0) - (b[1].at(-1) || 0));
-      for (const [oldKey] of oldest.slice(0, 100)) requestTimes.delete(oldKey);
-    }
+    userRateLimiter.commit(userReservation);
+    guildRateLimiter.commit(guildReservation);
     return true;
   }
 
@@ -464,6 +477,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       messages.push(assistantMessage);
       for (const call of toolCalls.slice(0, 4)) {
         const name = String(call.function?.name || '');
+        const toolStartedAt = performance.now();
         let result;
         try {
           if (pendingAction && !READ_ONLY_TOOLS.has(name)) {
@@ -477,6 +491,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             isAdmin,
             discordMentions
           });
+          toolExecutionMetrics.record(!Boolean(result?.error), Math.max(0, performance.now() - toolStartedAt));
           if (result?.status === 'executed' && result?.result?.message) completedActionMessage = String(result.result.message).slice(0, 700);
           if (result?.pendingAction) {
             pendingAction = result.pendingAction;
@@ -489,6 +504,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             });
           }
         } catch (error) {
+          toolExecutionMetrics.record(false, Math.max(0, performance.now() - toolStartedAt));
           await selfRepair.recordRuntimeError(error, 'ai-tool-' + name, guild.id);
           result = { error: String(error.message || 'Tool execution failed.').slice(0, 300) };
         }
@@ -763,7 +779,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     recordRuntimeError: selfRepair.recordRuntimeError,
     close() {
       history.clear();
-      requestTimes.clear();
+      toolExecutionMetrics.clear();
+      userRateLimiter.clear();
+      guildRateLimiter.clear();
       selfRepair.close();
       db.close();
     }

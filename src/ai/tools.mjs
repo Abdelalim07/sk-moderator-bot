@@ -1042,7 +1042,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   throw new Error('This action is not allowlisted.');
 }
 
-export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, selfRepair = null, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025', publicChatChannelName = 'ai-chat' }) {
+export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, selfRepair = null, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025', publicChatChannelName = 'ai-chat', providerHealthSnapshot = null }) {
   let fleetClient;
   const getFleetClient = () => {
     if (!fleetClient) fleetClient = fleetClientFactory();
@@ -1246,7 +1246,11 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, s
       return {
         discord: { connected: Boolean(context.guild?.available), guildId: context.guild?.id },
         database,
-        providers: { groqConfigured: Boolean(process.env.GROQ_API_KEY), cloudflareConfigured: Boolean(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN) },
+        providers: {
+          groqConfigured: Boolean(process.env.GROQ_API_KEY),
+          cloudflareConfigured: Boolean(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN),
+          adaptiveHealth: typeof providerHealthSnapshot === 'function' ? providerHealthSnapshot() : null
+        },
         fleet
       };
     }

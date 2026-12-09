@@ -2814,6 +2814,6 @@ test('Cloudflare 400 errors preserve safe provider error codes and messages', as
   });
   await assert.rejects(
     router.complete([{ role: 'user', content: 'Create a channel.' }], []),
-      assert.match(String(error), /cloudflare invalid_request_or_model HTTP 400: AI provider request failed with HTTP 400 \\(7003\\): Invalid function parameter schema/u);
+    /cloudflare invalid_request_or_model HTTP 400: AI provider request failed with HTTP 400 \(7003\): Invalid function parameter schema/u
   );
 });

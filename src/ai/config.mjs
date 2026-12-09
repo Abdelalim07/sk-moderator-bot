@@ -175,10 +175,32 @@ export function getAIConfig(env = process.env) {
     : 'discord_presence';
   const cooldownCandidate = Number(env.SK_AI_DM_CAMPAIGN_COOLDOWN_MS || 600000);
   const maxRecipientsCandidate = Number(env.SK_AI_DM_CAMPAIGN_MAX_RECIPIENTS || 500);
+  const guildRequestLimitCandidate = Number(env.SK_AI_GUILD_REQUEST_LIMIT || 120);
   const publicChatChannelId = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_ID || AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT).trim();
   const publicChatChannelName = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_NAME || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT).trim();
   const anthropicCapCandidate = Number(env.SK_AI_ANTHROPIC_MONTHLY_CAP_USD ?? 5);
   const anthropicMonthlyCapUsd = Number.isFinite(anthropicCapCandidate) ? Math.min(100, Math.max(0, anthropicCapCandidate)) : 5;
+  const providerWeightDefaults = { availability: 0.30, recentSuccess: 0.35, latency: 0.20, quotaEfficiency: 0.15 };
+  const providerWeightCandidates = {
+    availability: Number(env.SK_AI_PROVIDER_WEIGHT_AVAILABILITY ?? providerWeightDefaults.availability),
+    recentSuccess: Number(env.SK_AI_PROVIDER_WEIGHT_RECENT_SUCCESS ?? providerWeightDefaults.recentSuccess),
+    latency: Number(env.SK_AI_PROVIDER_WEIGHT_LATENCY ?? providerWeightDefaults.latency),
+    quotaEfficiency: Number(env.SK_AI_PROVIDER_WEIGHT_QUOTA ?? providerWeightDefaults.quotaEfficiency)
+  };
+  const providerWeightTotal = Object.values(providerWeightCandidates).reduce((sum, value) => sum + value, 0);
+  const providerScoreWeights = Object.values(providerWeightCandidates).every(value => Number.isFinite(value) && value >= 0) &&
+    Math.abs(providerWeightTotal - 1) <= 0.000001 ? providerWeightCandidates : providerWeightDefaults;
+  const boundedInteger = (value, fallback, minimum, maximum) =>
+    Number.isFinite(value) ? Math.min(maximum, Math.max(minimum, Math.trunc(value))) : fallback;
+  const providerLatencyTargetMs = boundedInteger(Number(env.SK_AI_PROVIDER_LATENCY_TARGET_MS ?? 12000), 12000, 100, 120000);
+  const providerCircuitFailureThreshold = boundedInteger(Number(env.SK_AI_PROVIDER_CIRCUIT_FAILURE_THRESHOLD ?? 3), 3, 1, 20);
+  const providerCircuitCooldownMs = boundedInteger(Number(env.SK_AI_PROVIDER_CIRCUIT_COOLDOWN_MS ?? 15000), 15000, 1000, 120000);
+  const providerCircuitMaxCooldownMs = boundedInteger(Number(env.SK_AI_PROVIDER_CIRCUIT_MAX_COOLDOWN_MS ?? 120000), 120000, providerCircuitCooldownMs, 600000);
+  const providerBucketCapacity = boundedInteger(Number(env.SK_AI_PROVIDER_BUCKET_CAPACITY ?? 4), 4, 1, 64);
+  const providerBucketRefillPerSecond = Number(env.SK_AI_PROVIDER_BUCKET_REFILL_PER_SECOND ?? 2);
+  const safeProviderBucketRefillPerSecond = Number.isFinite(providerBucketRefillPerSecond)
+    ? Math.min(20, Math.max(0.05, providerBucketRefillPerSecond))
+    : 2;
   return {
     enabled: isAIEnabled(env),
     ownerDmEnabled: String(env.SK_AI_OWNER_DM_ENABLED || 'true').toLowerCase() === 'true',
@@ -187,6 +209,14 @@ export function getAIConfig(env = process.env) {
     dmActiveFallback,
     dmCampaignCooldownMs: Number.isFinite(cooldownCandidate) ? Math.min(86_400_000, Math.max(60_000, Math.trunc(cooldownCandidate))) : 600_000,
     dmCampaignMaxRecipients: Number.isFinite(maxRecipientsCandidate) ? Math.min(1000, Math.max(1, Math.trunc(maxRecipientsCandidate))) : 500,
+    guildRequestLimit: Number.isFinite(guildRequestLimitCandidate) ? Math.min(1000, Math.max(10, Math.trunc(guildRequestLimitCandidate))) : 120,
+    providerScoreWeights,
+    providerLatencyTargetMs,
+    providerCircuitFailureThreshold,
+    providerCircuitCooldownMs,
+    providerCircuitMaxCooldownMs,
+    providerBucketCapacity,
+    providerBucketRefillPerSecond: safeProviderBucketRefillPerSecond,
     groqKey: String(env.SK_AI_GROQ_ZDR_CONFIRMED || '').toLowerCase() === 'true' ? String(env.GROQ_API_KEY || '').trim() : '',
     groqModel: String(env.SK_AI_GROQ_MODEL || 'openai/gpt-oss-120b').trim(),
     cloudflareAccountId: String(env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
