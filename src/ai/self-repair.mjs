@@ -560,8 +560,11 @@ export function createSelfRepairService({
   const onClientError = error => { void recordRuntimeError(error, 'discord-client-error'); };
   const onShardError = error => { void recordRuntimeError(error, 'discord-shard-error'); };
   const onUncaughtException = error => { void recordRuntimeError(error, 'uncaught-exception-monitor'); };
-  client.on('error', onClientError);
-  client.on('shardError', onShardError);
+  const hasClientEventEmitter = typeof client?.on === 'function';
+  if (hasClientEventEmitter) {
+    client.on('error', onClientError);
+    client.on('shardError', onShardError);
+  }
   process.on('uncaughtExceptionMonitor', onUncaughtException);
 
   return {
@@ -571,8 +574,10 @@ export function createSelfRepairService({
     handleInteraction,
     close() {
       closed = true;
-      client.off('error', onClientError);
-      client.off('shardError', onShardError);
+      if (hasClientEventEmitter && typeof client.off === 'function') {
+        client.off('error', onClientError);
+        client.off('shardError', onShardError);
+      }
       process.off('uncaughtExceptionMonitor', onUncaughtException);
       store.close();
     }
