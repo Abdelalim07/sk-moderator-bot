@@ -166,6 +166,30 @@ function saveGroqRateLimits(db, rateLimits = {}) {
   if (Number.isFinite(rateLimits.remainingTokens) && rateLimits.remainingTokens >= 0) db.setUsage('groq', 'remaining_tokens', minute, rateLimits.remainingTokens);
 }
 
+function validateCompletionShape(data) {
+  const choice = data?.choices?.[0];
+  const message = choice?.message;
+  if (!choice || !message || typeof message !== 'object') {
+    throw new Error('Provider returned a malformed chat completion (missing choice/message).');
+  }
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  const content = typeof message.content === 'string'
+    ? message.content.trim()
+    : Array.isArray(message.content)
+      ? message.content.map(part => typeof part?.text === 'string' ? part.text : '').join('').trim()
+      : '';
+  const finish = String(choice.finish_reason || '').toLowerCase();
+  // A policy refusal/filter is a valid terminal result. Never route around it.
+  if (message.refusal || ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(finish)) return data;
+  if (finish === 'length' && !content && !toolCalls.length) {
+    throw new Error('Provider exhausted its output/reasoning budget before producing a user-visible answer.');
+  }
+  if (!content && !toolCalls.length) {
+    throw new Error('Provider returned an empty assistant completion.');
+  }
+  return data;
+}
+
 export function createProviderRouter({ config, db, fetchImpl = fetch }) {
   function normalizeSampling({ temperature = 1.1, topP = 0.95 } = {}) {
     const safeTemperature = Number(temperature);
@@ -185,6 +209,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
         authorization: 'Bearer ' + config.groqKey
       }, {
         model: config.groqModel,
+        ...(String(config.groqModel).startsWith('openai/gpt-oss-') ? { reasoning_effort: 'medium' } : {}),
         messages,
         tools,
         tool_choice: tools?.length ? 'auto' : undefined,
@@ -232,7 +257,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
       const failures = [];
       if (config.groqKey) {
         try {
-          const result = await groq(messages, tools, sampling);
+          const result = validateCompletionShape(await groq(messages, tools, sampling));
           return { ...result, provider: 'groq' };
         } catch (error) {
           failures.push('Groq: ' + String(error.message || 'unavailable'));
@@ -240,7 +265,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
       }
       if (config.cloudflareAccountId && config.cloudflareToken) {
         try {
-          const result = await cloudflare(messages, tools, sampling);
+          const result = validateCompletionShape(await cloudflare(messages, tools, sampling));
           return { ...result, provider: 'cloudflare' };
         } catch (error) {
           failures.push('Cloudflare: ' + String(error.message || 'unavailable'));
