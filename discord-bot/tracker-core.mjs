@@ -110,6 +110,13 @@ export function normalizePlayerName(value) {
   return String(value || '').normalize('NFKC').replace(/^\[[^\]]+\]\s*/u, '').trim().toLocaleLowerCase('en-US');
 }
 
+export function isValidTrackerName(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.normalize('NFKC').trim();
+  if (!trimmed || trimmed.length > 64 || /^(?:undefined|null|nan|\[object object\])$/iu.test(trimmed)) return false;
+  return Boolean(normalizePlayerName(trimmed));
+}
+
 export function normalizeRooms(value, scoreRows = []) {
   const servers = Array.isArray(value) ? value
     : Array.isArray(value?.servers) ? value.servers
