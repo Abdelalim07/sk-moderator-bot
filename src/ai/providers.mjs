@@ -40,6 +40,21 @@ function compactSystemMessages(messages) {
   });
 }
 
+const MAX_PROVIDER_ATTEMPTS = 2;
+const MAX_RETRY_AFTER_MS = 8_000;
+const RETRY_BASE_MS = 300;
+const RETRY_MAX_BACKOFF_MS = 2_000;
+
+function redactProviderText(value) {
+  return String(value || '')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [redacted]')
+    .replace(/\b((?:api[_-]?key|token|secret|password|private[_-]?key)\s*[:=]\s*)[^\s,;]+/giu, '$1[redacted]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|gsk_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})\b/giu, '[redacted]')
+    .replace(/https?:\/\/[^/@\s]+:[^/@\s]+@/giu, 'https://[redacted]@')
+    .replace(/[\r\n\t]+/gu, ' ')
+    .slice(0, 280);
+}
+
 function safeProviderError(body, status) {
   const candidates = [];
   if (Array.isArray(body?.errors)) {
@@ -58,26 +73,123 @@ function safeProviderError(body, status) {
   if (typeof body?.message === 'string') candidates.push({ message: body.message });
   const first = candidates[0];
   if (!first) return 'AI provider request failed with HTTP ' + status;
-  const code = first.code === undefined || first.code === null ? '' : ' (' + String(first.code).slice(0, 32) + ')';
-  const message = String(first.message)
-    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [redacted]')
-    .replace(/(?:sk|cf)_[A-Za-z0-9_-]{12,}/giu, '[redacted]')
-    .replace(/[\r\n\t]+/gu, ' ')
-    .slice(0, 320);
-  return 'AI provider request failed with HTTP ' + status + code + ': ' + message;
+  const code = first.code === undefined || first.code === null ? '' : ' (' + redactProviderText(first.code).slice(0, 32) + ')';
+  return 'AI provider request failed with HTTP ' + status + code + ': ' + redactProviderText(first.message);
+}
+
+function parseRetryAfter(headers, now = Date.now()) {
+  const value = headers?.get?.('retry-after');
+  if (value === null || value === undefined || String(value).trim() === '') return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const timestamp = Date.parse(String(value));
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - now) : null;
+}
+
+function classifyProviderError(error) {
+  const status = Number(error?.status);
+  const code = String(error?.code || error?.cause?.code || '').toUpperCase();
+  const name = String(error?.name || '');
+  const message = String(error?.message || '').toLowerCase();
+
+  if (status === 401 || status === 403) return { category: 'authentication', retryable: false };
+  if (status === 429) return { category: 'rate_limit', retryable: true };
+  if (status === 408 || status === 425 || (status >= 500 && status <= 599)) {
+    return { category: 'transient_http', retryable: true };
+  }
+  if (status === 400 || status === 404 || status === 405 || status === 413 || status === 415 || status === 422) {
+    return { category: 'invalid_request_or_model', retryable: false };
+  }
+  if (code === 'ERR_PROVIDER_MALFORMED_RESPONSE' || code === 'ERR_PROVIDER_MALFORMED_COMPLETION') {
+    return { category: 'malformed_response', retryable: true };
+  }
+  if (code === 'ERR_PROVIDER_OUTPUT_LIMIT') return { category: 'output_limit', retryable: false };
+  if (/quota|safety threshold|monthly spend cap|not configured|disabled because|limit reached/iu.test(message)) {
+    return { category: 'local_quota_or_configuration', retryable: false };
+  }
+  if (name === 'TimeoutError' || name === 'AbortError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
+    return { category: 'timeout', retryable: true };
+  }
+  if (['ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_SOCKET'].includes(code) ||
+      /fetch failed|network error|socket hang up|connection reset|temporarily unavailable/iu.test(message)) {
+    return { category: 'network', retryable: true };
+  }
+  return { category: 'unknown', retryable: false };
+}
+
+function providerFailureDetails(provider, error, attempts = 1) {
+  const classification = classifyProviderError(error);
+  return {
+    provider,
+    category: classification.category,
+    status: Number.isFinite(Number(error?.status)) ? Number(error.status) : null,
+    code: redactProviderText(error?.code || error?.cause?.code || '').slice(0, 48) || null,
+    message: redactProviderText(error?.message || 'provider request failed'),
+    attempts,
+    retryable: classification.retryable
+  };
+}
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function retryDelayMs(error, retryIndex, random = Math.random) {
+  if (Number.isFinite(Number(error?.retryAfterMs))) {
+    const requested = Math.max(0, Number(error.retryAfterMs));
+    // Never retry before Retry-After. If the provider asks for longer than this turn's
+    // bounded retry budget, skip the in-turn retry and continue to the next provider.
+    return requested <= MAX_RETRY_AFTER_MS ? requested : null;
+  }
+  const ceiling = Math.min(RETRY_MAX_BACKOFF_MS, RETRY_BASE_MS * (2 ** Math.max(0, retryIndex - 1)));
+  const sample = Math.max(0, Math.min(1, Number(random()) || 0));
+  return Math.round(ceiling * (0.5 + sample * 0.5));
+}
+
+async function withProviderRetry(provider, operation, { sleepImpl = wait, random = Math.random } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= MAX_PROVIDER_ATTEMPTS; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error || 'provider request failed'));
+      const classification = classifyProviderError(lastError);
+      lastError.provider = provider;
+      lastError.attempts = attempt;
+      if (!classification.retryable || attempt >= MAX_PROVIDER_ATTEMPTS) throw lastError;
+      const delayMs = retryDelayMs(lastError, attempt, random);
+      if (delayMs === null) {
+        lastError.retryDeferred = true;
+        throw lastError;
+      }
+      console.warn('[SK AI] Retrying provider request:', JSON.stringify({
+        provider,
+        category: classification.category,
+        status: Number.isFinite(Number(lastError.status)) ? Number(lastError.status) : null,
+        attempt,
+        nextAttempt: attempt + 1,
+        delayMs
+      }));
+      await sleepImpl(delayMs);
+    }
+  }
+  throw lastError || new Error('provider request failed');
 }
 
 async function postJson(fetchImpl, url, headers, body, timeoutMs) {
   const response = await fetchImpl(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
+    headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs)
   });
-  const data = await response.json().catch(() => ({}));
+  let data = null;
+  let parseFailed = false;
+  try { data = await response.json(); }
+  catch { parseFailed = true; }
   const readHeaderNumber = name => {
-    const value = response.headers.get(name);
-    if (value === null) return null;
+    const value = response.headers?.get?.(name);
+    if (value === null || value === undefined) return null;
     const number = Number(value);
     return Number.isFinite(number) ? number : null;
   };
@@ -87,18 +199,29 @@ async function postJson(fetchImpl, url, headers, body, timeoutMs) {
     limitTokens: readHeaderNumber('x-ratelimit-limit-tokens'),
     remainingTokens: readHeaderNumber('x-ratelimit-remaining-tokens')
   };
+  const retryAfterMs = parseRetryAfter(response.headers);
   if (!response.ok) {
     const error = new Error(safeProviderError(data, response.status));
     error.status = response.status;
     error.providerBody = data;
     error.rateLimits = rateLimits;
+    if (retryAfterMs !== null) error.retryAfterMs = retryAfterMs;
+    throw error;
+  }
+  if (parseFailed || !data || typeof data !== 'object') {
+    const error = new Error('Provider returned a non-JSON or empty response.');
+    error.status = 502;
+    error.code = 'ERR_PROVIDER_MALFORMED_RESPONSE';
+    if (retryAfterMs !== null) error.retryAfterMs = retryAfterMs;
     throw error;
   }
   if (data?.success === false) {
-    const error = new Error(safeProviderError(data, response.status || 500));
-    error.status = response.status || 500;
+    const error = new Error(safeProviderError(data, response.status >= 400 ? response.status : 502));
+    error.status = response.status >= 400 ? response.status : 502;
+    error.code = 'ERR_PROVIDER_REPORTED_FAILURE';
     error.providerBody = data;
     error.rateLimits = rateLimits;
+    if (retryAfterMs !== null) error.retryAfterMs = retryAfterMs;
     throw error;
   }
   Object.defineProperty(data, '_rateLimits', { value: rateLimits, enumerable: false });
