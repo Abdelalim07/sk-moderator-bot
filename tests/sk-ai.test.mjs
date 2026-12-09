@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { AuditLogEvent, ChannelType, PermissionFlagsBits } from 'discord.js';
 import { isAIEnabled, getAIConfig, SYSTEM_INSTRUCTION, detectAssistantLanguage, getLocalizedFallback } from '../src/ai/config.mjs';
 import { openAIDatabase } from '../src/ai/database.mjs';
 import { reserveGroqRequest, reconcileGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons, estimateAnthropicCostMicros, reserveAnthropicRequest, reconcileAnthropicRequest } from '../src/ai/quota.mjs';
@@ -653,6 +653,7 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
   assert.deepEqual(names, [
     'get_server_overview',
     'set_public_chat_access',
+    'get_member_name_change_audit',
     'set_owner_auto_confirm',
     'create_code_change_pr',
     'rollback_code_change_pr',
@@ -684,6 +685,8 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
     'edit_role'
   ]);
   assert.equal(names.includes('ban_member'), false);
+  assert.ok(selectAssistantTools('Who changed Kerem name today?', { privileged: true }).some(tool => tool.function.name === 'get_member_name_change_audit'));
+  assert.ok(selectAssistantTools('Turn on public chat mode', { privileged: true }).some(tool => tool.function.name === 'set_public_chat_access'));
   const executor = createToolExecutor({
     webResearch: { search: async () => ({ provider: 'mock', results: [] }), read: async () => ({ text: '' }), promptGuard: async () => ({ signal: 'unavailable' }) },
     getGuildConfig: () => ({}),
@@ -1728,20 +1731,123 @@ test('owner consequential writes require a confirm button by default and auto-ex
   });
 });
 
-test('public AI chat access tool is immediate but restricted to the actual Discord server owner', async () => {
+test('public AI chat access is available to the owner and native Administrators, and write changes require confirmation', async () => {
   const channelId = '1579967386025468025';
-  const channel = { id: channelId, name: 'ai-chat', guildId: 'guild-public-tool', type: ChannelType.GuildText };
-  const guild = { id: 'guild-public-tool', ownerId: 'actual-guild-owner', channels: { cache: new Map([[channelId, channel]]), fetch: async id => String(id) === channelId ? channel : null } };
+  const guildId = 'guild-public-tool';
+  const owner = { id: 'actual-guild-owner', permissions: { has: () => false } };
+  const admin = { id: 'native-admin', permissions: { has: permission => permission === PermissionFlagsBits.Administrator } };
+  const member = { id: 'ordinary-member', permissions: { has: () => false } };
+  const bot = { id: 'bot-user', permissions: { has: () => false } };
+  const channel = { id: channelId, name: 'ai-chat', guildId, type: ChannelType.GuildText };
+  const guild = {
+    id: guildId,
+    ownerId: owner.id,
+    channels: { cache: new Map([[channelId, channel]]), fetch: async id => String(id) === channelId ? channel : null },
+    members: {
+      fetch: async ({ user }) => [owner, admin, member].find(candidate => candidate.id === String(user)) || null,
+      fetchMe: async () => bot
+    }
+  };
   const updates = [];
-  const db = { setAIChannelEnabled: (...args) => updates.push(args), audit: () => {} };
-  const executor = createToolExecutor({ webResearch: {}, getGuildConfig: () => ({}), isAdmin: () => true, db, publicChatChannelId: channelId, publicChatChannelName: 'ai-chat' });
-  const result = await executor('set_public_chat_access', JSON.stringify({ enabled: false }), { guild, actorId: guild.ownerId });
-  assert.equal(result.status, 'executed');
-  assert.equal(result.ownerDirectExecution, true);
-  assert.match(result.result.message, /disabled in #ai-chat/u);
-  assert.deepEqual(updates, [[guild.id, channelId, false, guild.ownerId]]);
-  await assert.rejects(executor('set_public_chat_access', JSON.stringify({ enabled: true }), { guild, actorId: 'admin-with-permission' }), /actual Discord server owner/u);
+  const db = {
+    getOwnerAutoConfirm: () => false,
+    setAIChannelEnabled: (...args) => updates.push(args),
+    audit: () => {}
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = () => false;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db, publicChatChannelId: channelId, publicChatChannelName: 'ai-chat' });
+
+  const ownerProposal = await executor('set_public_chat_access', JSON.stringify({ enabled: true }), { guild, actorId: owner.id, getGuildConfig, isAdmin });
+  assert.equal(ownerProposal.status, 'awaiting_confirmation');
+  assert.equal(updates.length, 0);
+  const ownerConfirmed = await confirmPendingAction({
+    id: ownerProposal.pendingAction.id,
+    guildId,
+    requesterId: owner.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: owner.id, item, getGuildConfig, isAdmin, db })
+  });
+  assert.equal(ownerConfirmed.ok, true);
+  assert.match(ownerConfirmed.result.message, /enabled in #ai-chat/u);
+  assert.deepEqual(updates, [[guildId, channelId, true, owner.id]]);
+
+  const adminProposal = await executor('set_public_chat_access', JSON.stringify({ enabled: false }), { guild, actorId: admin.id, getGuildConfig, isAdmin });
+  assert.equal(adminProposal.status, 'awaiting_confirmation');
   assert.equal(updates.length, 1);
+  const adminConfirmed = await confirmPendingAction({
+    id: adminProposal.pendingAction.id,
+    guildId,
+    requesterId: admin.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => executeConfirmedAction({ guild, actorId: admin.id, item, getGuildConfig, isAdmin, db })
+  });
+  assert.equal(adminConfirmed.ok, true);
+  assert.match(adminConfirmed.result.message, /disabled in #ai-chat/u);
+  assert.deepEqual(updates[1], [guildId, channelId, false, admin.id]);
+
+  await assert.rejects(
+    executor('set_public_chat_access', JSON.stringify({ enabled: true }), { guild, actorId: member.id, getGuildConfig, isAdmin }),
+    /native Discord Administrator/u
+  );
+  assert.equal(updates.length, 2);
+});
+
+test('member nickname audit lookup identifies the executor and requires the bot View Audit Log permission', async () => {
+  const guildId = 'guild-audit-tool';
+  const ownerId = 'audit-owner';
+  const admin = { id: 'audit-admin', permissions: { has: permission => permission === PermissionFlagsBits.Administrator } };
+  const bot = { id: 'audit-bot', permissions: { has: permission => permission === PermissionFlagsBits.ViewAuditLog } };
+  const target = { id: 'kerem-id', displayName: 'Kerem', user: { username: 'kerem' } };
+  const moderator = { id: 'moderator-id', username: 'ModUser', tag: 'ModUser#1234' };
+  const auditEntry = {
+    targetId: target.id,
+    executorId: moderator.id,
+    executor: moderator,
+    createdTimestamp: Date.now() - 5 * 60_000,
+    changes: [{ key: 'nick', old: 'Kerem', new: 'Kerem_New' }],
+    reason: 'Profile cleanup'
+  };
+  let auditArgs;
+  const guild = {
+    id: guildId,
+    ownerId,
+    members: {
+      cache: new Map([[target.id, target]]),
+      fetch: async ({ user }) => String(user) === admin.id ? admin : String(user) === target.id ? target : null,
+      fetchMe: async () => bot
+    },
+    fetchAuditLogs: async args => {
+      auditArgs = args;
+      return { entries: new Map([['entry-1', auditEntry]]) };
+    }
+  };
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig: () => ({}), isAdmin: () => false });
+  const result = await executor('get_member_name_change_audit', JSON.stringify({ member_name: 'Kerem', lookback_hours: 24 }), { guild, actorId: admin.id });
+
+  assert.equal(auditArgs.type, AuditLogEvent.MemberUpdate);
+  assert.equal(auditArgs.limit, 100);
+  assert.equal(result.found, true);
+  assert.equal(result.member, 'Kerem');
+  assert.equal(result.matches.length, 1);
+  assert.equal(result.matches[0].moderator, 'ModUser#1234');
+  assert.equal(result.matches[0].moderatorMention, '<@moderator-id>');
+  assert.equal(result.matches[0].oldNickname, 'Kerem');
+  assert.equal(result.matches[0].newNickname, 'Kerem_New');
+  assert.equal(result.matches[0].reason, 'Profile cleanup');
+
+  let deniedAuditCalls = 0;
+  const noAuditBot = { id: 'audit-bot', permissions: { has: () => false } };
+  const deniedGuild = {
+    ...guild,
+    members: { ...guild.members, fetchMe: async () => noAuditBot },
+    fetchAuditLogs: async () => { deniedAuditCalls += 1; return { entries: new Map() }; }
+  };
+  await assert.rejects(
+    executor('get_member_name_change_audit', JSON.stringify({ member_name: 'Kerem' }), { guild: deniedGuild, actorId: admin.id }),
+    /View Audit Log/u
+  );
+  assert.equal(deniedAuditCalls, 0);
 });
 
 test('AI access management is administrator-only and exposes add/remove/list/on/off operations', async () => {
@@ -2198,6 +2304,65 @@ test('assistant conversation regression completes “create an AI channel in com
   }
 });
 
+
+test('assistant says Done only after the owner confirms and the public-chat setting is persisted', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-done-status-test-'));
+  const channelId = '1579967386025468025';
+  const guildId = 'guild-done-status';
+  const owner = { id: 'owner-done-status', permissions: { has: () => false } };
+  const bot = { id: 'bot-done-status', permissions: { has: () => false } };
+  const channel = { id: channelId, name: 'ai-chat', guildId, type: ChannelType.GuildText };
+  const guild = {
+    id: guildId,
+    ownerId: owner.id,
+    channels: { cache: new Map([[channelId, channel]]) },
+    members: {
+      fetch: async ({ user }) => String(user) === owner.id ? owner : null,
+      fetchMe: async () => bot
+    }
+  };
+  const previousEnabled = process.env.SK_AI_ENABLED;
+  process.env.SK_AI_ENABLED = 'true';
+  let assistant;
+  try {
+    const pending = createPendingAction({
+      guildId,
+      requesterId: owner.id,
+      action: 'set_public_chat_access',
+      args: { enabled: true, channelId, channelName: 'ai-chat' }
+    });
+    assistant = await createAIAssistant({
+      client: { user: { id: bot.id } },
+      dataRoot: directory,
+      getGuildConfig: () => ({}),
+      isAdmin: () => false
+    });
+
+    let replyPayload;
+    await assistant.handleInteraction({
+      isButton: () => true,
+      customId: 'sk-ai-confirm:' + pending.id,
+      guildId,
+      guild,
+      user: { id: owner.id },
+      deferReply: async () => {},
+      editReply: async payload => { replyPayload = payload; }
+    });
+
+    assert.match(replyPayload.content, /^Done — Public AI chat is enabled in #ai-chat/u);
+    assert.deepEqual(replyPayload.components, []);
+    assistant.close();
+    assistant = null;
+    const verifyDb = await openAIDatabase(directory);
+    assert.equal(verifyDb.getAIChannelAccess(guildId, channelId, false), true);
+    verifyDb.close();
+  } finally {
+    assistant?.close();
+    if (previousEnabled === undefined) delete process.env.SK_AI_ENABLED;
+    else process.env.SK_AI_ENABLED = previousEnabled;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('Cloudflare fallback normalizes Groq tool-call messages and strips unsupported JSON Schema constraints', async () => {
   const db = {
