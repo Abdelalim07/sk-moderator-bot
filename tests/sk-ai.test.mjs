@@ -76,6 +76,36 @@ test('SK AI personality permits community-wide reciprocal roasts and profanity w
   assert.match(SYSTEM_INSTRUCTION, /switch immediately to respectful, supportive language/iu);
 });
 
+test('language detection and localized fallbacks cover every advertised language', () => {
+  const samples = [
+    ['en', 'bro, gg, that was close'],
+    ['ar', 'يا عم إيه الهبد ده'],
+    ['tr', 'kanka bu nasıl oyun böyle'],
+    ['fr', 'salut frérot, ça va'],
+    ['es', 'no manches, qué jugada tan mala'],
+    ['pt', 'mano, não foi uma boa jogada'],
+    ['de', 'bro, was für ein Quatsch'],
+    ['ru', 'чел, ну ты и выдал'],
+    ['hi', 'भाई, क्या ही बकवास है'],
+    ['ur', 'بھائی، کیا فضول بات ہے'],
+    ['bn', 'ভাই, কী আজব ব্যাপার'],
+    ['id', 'waduh bro, gimana mainnya'],
+    ['it', 'ciao, che cavolata'],
+    ['pl', 'cześć, ale odklejony pomysł'],
+    ['ja', 'いや、その作戦はひどいね'],
+    ['ko', '와, 그건 정말 어이없네'],
+    ['zh', '这操作也太离谱了吧']
+  ];
+  for (const [language, sample] of samples) {
+    assert.equal(detectAssistantLanguage(sample), language, 'language detection for ' + language);
+    const fallback = getLocalizedFallback(sample, 'provider');
+    assert.ok(fallback.length > 0);
+    if (language !== 'en') assert.notEqual(fallback, getLocalizedFallback('plain English test', 'provider'), 'localized fallback for ' + language);
+  }
+  assert.equal(detectAssistantLanguage(''), 'en');
+  assert.equal(detectAssistantLanguage('gg 1v1 bro'), 'en');
+});
+
 test('SQLite stores server instructions, usage and audit without member-profile tables', async () => {
   await withDatabase(async (db, directory) => {
     assert.equal(db.getGuildSettings('guild-1'), null);
