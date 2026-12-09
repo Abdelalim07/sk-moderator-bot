@@ -131,6 +131,12 @@ function normalizeCloudflareMessages(messages) {
           ? message.content.map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\n')
           : String(message.content);
     const normalized = { role: message.role, content };
+    // GPT-OSS may return a reasoning field that must remain attached to its assistant turn
+    // when continuing a tool cycle. Keep it in provider-to-provider transit, never in user output.
+    if (message.role === 'assistant') {
+      if (typeof message.reasoning === 'string') normalized.reasoning = message.reasoning;
+      if (typeof message.reasoning_content === 'string') normalized.reasoning_content = message.reasoning_content;
+    }
     if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
       normalized.tool_calls = message.tool_calls.map(call => {
         if (!call?.id || call?.type !== 'function' || typeof call.function?.name !== 'string') {
