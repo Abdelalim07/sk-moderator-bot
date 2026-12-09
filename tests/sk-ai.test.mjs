@@ -304,7 +304,6 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
   let assistant;
   try {
     const requests = [];
-    let groqCall = 0;
     assistant = await createAIAssistant({
       client: { user: { id: 'bot-provider-retry' } },
       dataRoot: directory,
@@ -314,10 +313,7 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
         const body = JSON.parse(options.body);
         requests.push({ url: String(url), body });
         if (String(url).includes('groq.com')) {
-          groqCall += 1;
-          const content = groqCall === 1
-            ? 'No tool is needed for this question.'
-            : 'I’m sorry, but I can’t help with that.';
+          const content = 'I’m sorry, but I can’t help with that.';
           return {
             ok: true, status: 200, headers: { get: () => null },
             json: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }], usage: { prompt_tokens: 30, completion_tokens: 12 } })
@@ -341,18 +337,16 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
     });
     assert.match(replyContent, /server context is available/u);
     assert.doesNotMatch(replyContent, /sorry|can’t help/u);
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 2);
     assert.match(requests[0].url, /groq\.com/u);
-    assert.match(requests[1].url, /groq\.com/u);
-    assert.match(requests[2].url, /cloudflare\.com/u);
+    assert.match(requests[1].url, /cloudflare\.com/u);
     assert.equal(requests[0].body.reasoning_effort, 'medium');
-    assert.equal(requests[1].body.reasoning_effort, 'low');
-    assert.equal(requests[1].body.include_reasoning, false);
-    assert.equal(requests[1].body.max_completion_tokens, 900);
-    assert.equal(requests[2].body.max_tokens, 900);
-    assert.deepEqual(requests[2].body.tools, []);
-    assert.equal(requests[2].body.tool_choice, undefined);
-    assert.ok(requests[2].body.messages.at(-1).content.includes('RESPONSE QUALITY RETRY'));
+    assert.equal(requests[0].body.include_reasoning, false);
+    assert.equal(requests[0].body.max_completion_tokens, 900);
+    assert.equal(requests[1].body.max_tokens, 900);
+    assert.deepEqual(requests[1].body.tools, []);
+    assert.equal(requests[1].body.tool_choice, undefined);
+    assert.ok(requests[1].body.messages.at(-1).content.includes('RESPONSE QUALITY RETRY'));
   } finally {
     assistant?.close();
     for (const [key, value] of Object.entries({
@@ -1522,19 +1516,18 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(await assistant.handleMessage(message), true);
     assert.equal(replyCount, 1);
     assert.equal(replyContent, 'Hello from SK AI.');
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 1);
     assert.equal(requests[0].messages[0].role, 'system');
     assert.match(requests[0].messages[0].content, /You are SK Moderator/u);
     assert.equal(requests[0].temperature, 0);
     assert.equal(requests[0].top_p, 1);
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
-    assert.equal(requests[1].temperature, 0.7);
-    assert.equal(requests[1].top_p, 1);
-    assert.deepEqual(requests[1].tools, []);
+    assert.ok(requests[0].max_completion_tokens > 0);
+    assert.equal(requests[0].reasoning_effort, 'medium');
     const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
     assert.equal(replyCount, 1);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 1);
     const outsideChannel = { ...message, channel: { id: 'another-channel' }, reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(outsideChannel), false);
     assert.equal(replyCount, 1);
@@ -1660,8 +1653,8 @@ test('assistant conversation regression completes “create an AI channel in com
     assert.equal(requests.length, 3, replyPayload?.content || 'No assistant reply was captured.');
     assert.equal(requests[1].temperature, 0);
     assert.equal(requests[1].top_p, 1);
-    assert.equal(requests[2].temperature, 1.1);
-    assert.equal(requests[2].top_p, 0.95);
+    assert.equal(requests[2].temperature, 0.7);
+    assert.equal(requests[2].top_p, 1);
     assert.deepEqual(requests[2].tools, []);
     const createTool = requests[0].tools.find(tool => tool.function.name === 'create_text_channel');
     assert.ok(createTool.function.parameters.properties.category_name);

@@ -358,39 +358,49 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
           return { content: answer, pendingAction, provider: providerName, degraded: true };
         }
         let conversationalAnswer = '';
-        try {
-          // Natural-language output favors grounded, reliable sampling.
-          const conversational = await router.complete(messages, [], { temperature: 0.7, topP: 1 });
-          providerName = conversational.provider || providerName;
-          const conversationalChoice = conversational.choices?.[0];
-          const conversationalMessage = conversationalChoice?.message;
-          const conversationalFinish = String(conversationalChoice?.finish_reason || '').toLowerCase();
-          const conversationalBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(conversationalFinish)
-            || Boolean(conversationalMessage?.refusal);
-          if (!conversationalBlocked) conversationalAnswer = cleanPrompt(assistantText(conversationalMessage), 1900);
-          if (conversationalAnswer && isGenericRefusal(conversationalAnswer) && !conversationalMessage?.refusal) {
-            // Recover from the model's known canned false-refusal pattern without relaxing policy.
-            const retryMessages = [...messages, {
-              role: 'user',
-              content: 'RESPONSE QUALITY RETRY: Your previous draft was a generic canned refusal, not an explanation. Re-read the original user request above and reassess it under the same safety and permission rules. If it is allowed, answer the actual request directly using the supplied context and tools. If it is disallowed, state the specific boundary and a safe alternative in your own words. Do not repeat a generic apology.'
-            }];
-            try {
-              const retry = await router.complete(retryMessages, [], { temperature: 0.7, topP: 1 }, {
-                excludeProviders: conversational.provider ? [conversational.provider] : []
-              });
-              providerName = retry.provider || providerName;
-              const retryMessage = retry.choices?.[0]?.message;
-              const retryFinish = String(retry.choices?.[0]?.finish_reason || '').toLowerCase();
-              const retryBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(retryFinish) || Boolean(retryMessage?.refusal);
-              const retryText = assistantText(retryMessage);
-              if (!retryBlocked && retryText && !isGenericRefusal(retryText)) conversationalAnswer = cleanPrompt(retryText, 1900);
-              else conversationalAnswer = getLocalizedFallback(clean, 'provider');
-            } catch {
-              conversationalAnswer = getLocalizedFallback(clean, 'provider');
-            }
+        let conversationalMessage = assistantMessage;
+        let responseProvider = completion.provider || providerName;
+        let conversationalBlocked = false;
+        if (messages.some(item => item.role === 'tool')) {
+          // A separate no-tools pass is needed only after tool execution, to summarize verified results.
+          try {
+            const conversational = await router.complete(messages, [], { temperature: 0.7, topP: 1 });
+            responseProvider = conversational.provider || responseProvider;
+            providerName = responseProvider;
+            const conversationalChoice = conversational.choices?.[0];
+            conversationalMessage = conversationalChoice?.message;
+            const conversationalFinish = String(conversationalChoice?.finish_reason || '').toLowerCase();
+            conversationalBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(conversationalFinish)
+              || Boolean(conversationalMessage?.refusal);
+            if (!conversationalBlocked) conversationalAnswer = cleanPrompt(assistantText(conversationalMessage), 1900);
+          } catch {
+            // Keep the verified tool result and use the localized summary fallback below.
           }
-        } catch {
-          // The deterministic pass is not used as a user-facing substitute for creative chat.
+        } else {
+          // The initial tool-aware response is already the final answer when no tool was called.
+          conversationalAnswer = cleanPrompt(assistantText(assistantMessage), 1900);
+        }
+        if (conversationalBlocked) conversationalAnswer = getLocalizedFallback(clean, 'blocked');
+        if (!conversationalBlocked && conversationalAnswer && isGenericRefusal(conversationalAnswer) && !conversationalMessage?.refusal) {
+          // Recover from a generic false refusal on the other configured provider, without relaxing policy.
+          const retryMessages = [...messages, {
+            role: 'user',
+            content: 'RESPONSE QUALITY RETRY: Your previous draft was a generic canned refusal, not an explanation. Re-read the original user request above and reassess it under the same safety and permission rules. If it is allowed, answer the actual request directly using the supplied context and tools. If it is disallowed, state the specific boundary and a safe alternative in your own words. Do not repeat a generic apology.'
+          }];
+          try {
+            const retry = await router.complete(retryMessages, [], { temperature: 0.7, topP: 1 }, {
+              excludeProviders: responseProvider ? [responseProvider] : []
+            });
+            providerName = retry.provider || providerName;
+            const retryMessage = retry.choices?.[0]?.message;
+            const retryFinish = String(retry.choices?.[0]?.finish_reason || '').toLowerCase();
+            const retryBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(retryFinish) || Boolean(retryMessage?.refusal);
+            const retryText = assistantText(retryMessage);
+            if (!retryBlocked && retryText && !isGenericRefusal(retryText)) conversationalAnswer = cleanPrompt(retryText, 1900);
+            else conversationalAnswer = getLocalizedFallback(clean, 'provider');
+          } catch {
+            conversationalAnswer = getLocalizedFallback(clean, 'provider');
+          }
         }
         const answer = conversationalAnswer || getLocalizedFallback(clean, 'provider');
         const saved = [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY);
