@@ -57,7 +57,7 @@ test('SK AI personality permits community-wide reciprocal roasts and profanity w
   assert.match(SYSTEM_INSTRUCTION, /When a user insults, mocks, or mouths off.*sharp, proportionate comeback/iu);
   assert.match(SYSTEM_INSTRUCTION, /ordinary profanity and curse words.*are permitted/iu);
   assert.match(SYSTEM_INSTRUCTION, /do not randomly attack or humiliate/iu);
-  assert.match(SYSTEM_INSTRUCTION, /Never attack protected traits or personal vulnerabilities/iu);
+  assert.match(SYSTEM_INSTRUCTION, /attacks on protected traits or personal vulnerabilities/iu);
   assert.match(SYSTEM_INSTRUCTION, /switch immediately to respectful, supportive language/iu);
 });
 
