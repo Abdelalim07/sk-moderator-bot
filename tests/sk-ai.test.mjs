@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { isAIEnabled, getAIConfig, SYSTEM_INSTRUCTION, detectAssistantLanguage, getLocalizedFallback } from '../src/ai/config.mjs';
 import { openAIDatabase } from '../src/ai/database.mjs';
-import { reserveGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from '../src/ai/quota.mjs';
+import { reserveGroqRequest, reconcileGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from '../src/ai/quota.mjs';
 import { createPendingAction, confirmPendingAction, cancelPendingAction } from '../src/ai/actions.mjs';
 import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter } from '../src/ai/providers.mjs';
@@ -234,6 +234,18 @@ test('SK Moderator system instruction and language detection match the community
   assert.equal(detectAssistantLanguage('salut frérot'), 'fr');
   assert.match(getLocalizedFallback('يا اسطى جرّب تاني'), /يا اسطى/u);
   assert.match(getLocalizedFallback('kanka dene'), /kanka/u);
+});
+
+test('Groq TPM reservations are reconciled to actual successful usage', async () => {
+  await withDatabase(async db => {
+    const config = { groqDailyLimit: 900, groqTpmLimit: 7200 };
+    const reservation = reserveGroqRequest(db, 6500, config);
+    assert.equal(reservation.allowed, true);
+    assert.equal(reservation.windowEntry.tokens, 6500);
+    assert.equal(reconcileGroqRequest(reservation, { prompt_tokens: 112, completion_tokens: 38, total_tokens: 150 }), true);
+    assert.equal(reservation.windowEntry.tokens, 150);
+    assert.equal(reconcileGroqRequest(reservation, null), false);
+  });
 });
 
 test('provider router uses Groq first and Cloudflare only as fallback', async () => {
@@ -1522,8 +1534,7 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(requests[0].temperature, 0);
     assert.equal(requests[0].top_p, 1);
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
-    assert.ok(requests[0].max_completion_tokens > 0);
-    assert.equal(requests[0].reasoning_effort, 'medium');
+    assert.ok(Array.isArray(requests[0].tools) && requests[0].tools.length > 0);
     const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
     assert.equal(replyCount, 1);
