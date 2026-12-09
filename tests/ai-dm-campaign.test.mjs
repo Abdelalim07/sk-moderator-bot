@@ -129,6 +129,8 @@ function executorFor(fixture, db, options = {}) {
 }
 
 async function executeOwnerCampaign(fixture, db, args, options = {}) {
+  // Owner campaign success fixtures explicitly opt into the now-default-OFF confirmation bypass.
+  db.setOwnerAutoConfirm(fixture.guild.id, true, fixture.guild.ownerId);
   const executor = executorFor(fixture, db, options);
   return executor('send_role_dm_campaign', JSON.stringify(args), {
     guild: fixture.guild,
@@ -278,10 +280,11 @@ test('repeated campaign tool calls are idempotent and audience cooldown blocks a
   });
 });
 
-test('owner executes campaign without an application confirmation while admin is confirmation-gated', async () => {
+test('owner campaign bypasses confirmation only after auto-confirm is enabled; admin remains confirmation-gated', async () => {
   await withDatabase(async db => {
     const ownerTarget = makeMember('90000000000000020', [SHADOW_ROLE_ID]);
     const ownerFixture = makeFixture({ roster: [ownerTarget] });
+    db.setOwnerAutoConfirm(ownerFixture.guild.id, true, ownerFixture.guild.ownerId);
     const ownerResult = await executeOwnerCampaign(ownerFixture, db, campaignArgs(['Shadow kings']));
     assert.equal(ownerResult.status, 'completed');
     assert.equal(ownerTarget.sent.length, 1);
@@ -341,6 +344,7 @@ test('native Discord role mention resolves to its exact role even when duplicate
     const target = makeMember('90000000000000023', [ALLIES_ROLE_ID]);
     const duplicateTarget = makeMember('90000000000000024', ['88888888888888888']);
     const fixture = makeFixture({ roster: [target, duplicateTarget], duplicateAlliesRole: true });
+    db.setOwnerAutoConfirm(fixture.guild.id, true, fixture.guild.ownerId);
     const executor = executorFor(fixture, db);
     const result = await executor('send_role_dm_campaign', JSON.stringify(campaignArgs(['Allies'])), {
       guild: fixture.guild,
@@ -431,8 +435,14 @@ test('exact original owner request executes the campaign end-to-end instead of r
     const shadow = makeMember('90000000000000030', [SHADOW_ROLE_ID]);
     const allies = makeMember('90000000000000031', [ALLIES_ROLE_ID]);
     const fixture = makeFixture({ roster: [shadow, allies] });
-    const previous = process.env.SK_AI_ENABLED;
+    const previousEnv = {
+      enabled: process.env.SK_AI_ENABLED,
+      groqKey: process.env.GROQ_API_KEY,
+      groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED
+    };
     process.env.SK_AI_ENABLED = 'true';
+    process.env.GROQ_API_KEY = 'mock-groq-key';
+    process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
     let assistant;
     let replyPayload;
     try {
@@ -441,14 +451,63 @@ test('exact original owner request executes the campaign end-to-end instead of r
         dataRoot: directory,
         getGuildConfig: fixture.getGuildConfig,
         isAdmin: fixture.isAdmin,
-        fetchImpl: async () => { throw new Error('The deterministic campaign route must not call an AI provider.'); }
+        fetchImpl: async (url, options) => {
+          assert.ok(String(url).includes('groq.com'));
+          const body = JSON.parse(options.body);
+          const canSetOwnerConfirm = (body.tools || []).some(tool => tool.function?.name === 'set_owner_auto_confirm');
+          const lastMessage = body.messages?.at(-1);
+          if (canSetOwnerConfirm && lastMessage?.role === 'user' && /turn owner auto-confirm on/iu.test(String(lastMessage.content || ''))) {
+            return {
+              ok: true, status: 200, headers: { get: () => null },
+              json: async () => ({
+                choices: [{
+                  finish_reason: 'tool_calls',
+                  message: {
+                    role: 'assistant',
+                    content: '',
+                    tool_calls: [{
+                      id: 'call-owner-auto-confirm',
+                      type: 'function',
+                      function: { name: 'set_owner_auto_confirm', arguments: JSON.stringify({ enabled: true }) }
+                    }]
+                  }
+                }],
+                usage: { prompt_tokens: 120, completion_tokens: 20 }
+              })
+            };
+          }
+          return {
+            ok: true, status: 200, headers: { get: () => null },
+            json: async () => ({
+              choices: [{
+                finish_reason: 'stop',
+                message: { role: 'assistant', content: 'Owner auto-confirm is ON.' }
+              }],
+              usage: { prompt_tokens: 120, completion_tokens: 20 }
+            })
+          };
+        }
       });
       const botUser = { id: BOT_ID, username: 'sk-moderator', bot: true };
+      const mentions = { users: new Map([[BOT_ID, botUser]]), members: new Map(), channels: new Map(), roles: new Map() };
+
       await assistant.handleMessage({
         guild: fixture.guild,
         author: { id: OWNER_ID, bot: false },
         channel: { id: 'channel-campaign-test' },
-        mentions: { users: new Map([[BOT_ID, botUser]]), members: new Map(), channels: new Map(), roles: new Map() },
+        mentions,
+        content: '<@' + BOT_ID + '> turn owner auto-confirm on',
+        reply: async payload => { replyPayload = payload; }
+      });
+      assert.ok(replyPayload);
+      assert.match(replyPayload.content, /owner auto-confirm is on/iu);
+      replyPayload = undefined;
+
+      await assistant.handleMessage({
+        guild: fixture.guild,
+        author: { id: OWNER_ID, bot: false },
+        channel: { id: 'channel-campaign-test' },
+        mentions,
         content: '<@' + BOT_ID + '> Send a msg to dm all active players with Shadow kings role or Allies role to tell them to be active and ready for the next survival make the msg decorated and with mention.',
         reply: async payload => { replyPayload = payload; }
       });
@@ -463,8 +522,12 @@ test('exact original owner request executes the campaign end-to-end instead of r
       assert.ok(allies.sent[0].content.includes('<@' + allies.id + '>'));
     } finally {
       assistant?.close();
-      if (previous === undefined) delete process.env.SK_AI_ENABLED;
-      else process.env.SK_AI_ENABLED = previous;
+      if (previousEnv.enabled === undefined) delete process.env.SK_AI_ENABLED;
+      else process.env.SK_AI_ENABLED = previousEnv.enabled;
+      if (previousEnv.groqKey === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = previousEnv.groqKey;
+      if (previousEnv.groqConfirmed === undefined) delete process.env.SK_AI_GROQ_ZDR_CONFIRMED;
+      else process.env.SK_AI_GROQ_ZDR_CONFIRMED = previousEnv.groqConfirmed;
     }
   });
 });
@@ -600,6 +663,7 @@ test('model-supplied role IDs are ignored unless resolved from a real Discord ro
     const shadow = makeMember('92000000000000003', [SHADOW_ROLE_ID]);
     const allies = makeMember('92000000000000004', [ALLIES_ROLE_ID]);
     const fixture = makeFixture({ roster: [shadow, allies] });
+    db.setOwnerAutoConfirm(fixture.guild.id, true, fixture.guild.ownerId);
     const executor = executorFor(fixture, db);
     const result = await executor('send_role_dm_campaign', JSON.stringify({
       ...campaignArgs(['Shadow kings']),

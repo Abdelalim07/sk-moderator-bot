@@ -21,9 +21,12 @@ export async function openAIDatabase(dataRoot) {
     'CREATE TABLE IF NOT EXISTS ai_server_memory (guild_id TEXT NOT NULL, memory_key TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, memory_key));' +
     'CREATE TABLE IF NOT EXISTS ai_access_settings (guild_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS ai_channel_access_settings (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, channel_id));' +
+    'CREATE TABLE IF NOT EXISTS ai_confirmation_settings (guild_id TEXT PRIMARY KEY, owner_auto_confirm INTEGER NOT NULL DEFAULT 0, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS ai_allowed_senders (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, added_by TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (guild_id, user_id));' +
     'CREATE TABLE IF NOT EXISTS ai_conversations (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, user_id TEXT NOT NULL, messages_json TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (guild_id, channel_id, user_id));' +
     'CREATE TABLE IF NOT EXISTS ai_dm_campaigns (campaign_key TEXT PRIMARY KEY, scope_key TEXT NOT NULL, guild_id TEXT NOT NULL, actor_id TEXT NOT NULL, role_names_json TEXT NOT NULL, activity_source TEXT NOT NULL, status TEXT NOT NULL, sent_count INTEGER NOT NULL DEFAULT 0, skipped_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, completed_at TEXT);' +
+    'CREATE TABLE IF NOT EXISTS ai_search_documents (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT NOT NULL, source_type TEXT NOT NULL, source_key TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(guild_id, source_type, source_key));' +
+    'CREATE INDEX IF NOT EXISTS ai_search_documents_scope ON ai_search_documents(guild_id, source_type, updated_at DESC);' +
     'CREATE INDEX IF NOT EXISTS ai_dm_campaign_scope_created ON ai_dm_campaigns(guild_id, scope_key, created_at DESC);' +
     'CREATE INDEX IF NOT EXISTS ai_audit_guild_created ON ai_audit(guild_id, created_at DESC);' +
     'CREATE INDEX IF NOT EXISTS ai_conversations_updated ON ai_conversations(updated_at DESC);'
@@ -32,6 +35,17 @@ export async function openAIDatabase(dataRoot) {
   db.exec("DELETE FROM ai_conversations WHERE julianday(updated_at) < julianday('now', '-2 days');");
   db.exec("DELETE FROM ai_usage WHERE updated_at < datetime('now', '-45 days');");
   db.exec("DELETE FROM ai_dm_campaigns WHERE julianday(created_at) < julianday('now', '-30 days');");
+  db.exec(
+    "CREATE VIRTUAL TABLE IF NOT EXISTS ai_search_documents_fts USING fts5(title, content, content='ai_search_documents', content_rowid='id', tokenize='unicode61 remove_diacritics 2');" +
+    "CREATE TRIGGER IF NOT EXISTS ai_search_documents_ai AFTER INSERT ON ai_search_documents BEGIN " +
+      "INSERT INTO ai_search_documents_fts(rowid, title, content) VALUES (new.id, new.title, new.content); END;" +
+    "CREATE TRIGGER IF NOT EXISTS ai_search_documents_ad AFTER DELETE ON ai_search_documents BEGIN " +
+      "INSERT INTO ai_search_documents_fts(ai_search_documents_fts, rowid, title, content) VALUES ('delete', old.id, old.title, old.content); END;" +
+    "CREATE TRIGGER IF NOT EXISTS ai_search_documents_au AFTER UPDATE ON ai_search_documents BEGIN " +
+      "INSERT INTO ai_search_documents_fts(ai_search_documents_fts, rowid, title, content) VALUES ('delete', old.id, old.title, old.content);" +
+      "INSERT INTO ai_search_documents_fts(rowid, title, content) VALUES (new.id, new.title, new.content); END;" +
+    "INSERT INTO ai_search_documents_fts(ai_search_documents_fts) VALUES ('rebuild');"
+  );
 
   const getSettings = db.prepare('SELECT instructions, updated_by, updated_at FROM ai_guild_settings WHERE guild_id = ?');
   const setSettings = db.prepare('INSERT INTO ai_guild_settings(guild_id, instructions, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id) DO UPDATE SET instructions = excluded.instructions, updated_by = excluded.updated_by, updated_at = excluded.updated_at');
@@ -44,8 +58,12 @@ export async function openAIDatabase(dataRoot) {
   const countMemory = db.prepare('SELECT COUNT(*) AS count FROM ai_server_memory WHERE guild_id = ?');
   const upsertMemory = db.prepare('INSERT INTO ai_server_memory(guild_id, memory_key, content, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id, memory_key) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at');
   const deleteMemory = db.prepare('DELETE FROM ai_server_memory WHERE guild_id = ? AND memory_key = ?');
+  const upsertSearchDocument = db.prepare('INSERT INTO ai_search_documents(guild_id, source_type, source_key, title, content, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(guild_id, source_type, source_key) DO UPDATE SET title = excluded.title, content = excluded.content, updated_at = excluded.updated_at');
+  const deleteSearchDocumentsBySource = db.prepare('DELETE FROM ai_search_documents WHERE guild_id = ? AND source_type = ?');
   const getAccessSettings = db.prepare('SELECT enabled FROM ai_access_settings WHERE guild_id = ?');
   const setAccessSettings = db.prepare('INSERT INTO ai_access_settings(guild_id, enabled, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at');
+  const getConfirmationSettings = db.prepare('SELECT owner_auto_confirm FROM ai_confirmation_settings WHERE guild_id = ?');
+  const setConfirmationSettings = db.prepare('INSERT INTO ai_confirmation_settings(guild_id, owner_auto_confirm, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(guild_id) DO UPDATE SET owner_auto_confirm = excluded.owner_auto_confirm, updated_by = excluded.updated_by, updated_at = excluded.updated_at');
   const getChannelAccessSettings = db.prepare('SELECT enabled FROM ai_channel_access_settings WHERE guild_id = ? AND channel_id = ?');
   const setChannelAccessSettings = db.prepare('INSERT INTO ai_channel_access_settings(guild_id, channel_id, enabled, updated_by, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(guild_id, channel_id) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at');
   const listAllowedSenders = db.prepare('SELECT user_id, added_by, created_at FROM ai_allowed_senders WHERE guild_id = ? ORDER BY created_at ASC');
@@ -58,6 +76,70 @@ export async function openAIDatabase(dataRoot) {
   const getRecentDMCampaign = db.prepare('SELECT campaign_key, status, sent_count, skipped_count, failed_count, created_at FROM ai_dm_campaigns WHERE guild_id = ? AND scope_key = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1');
   const insertDMCampaign = db.prepare('INSERT INTO ai_dm_campaigns(campaign_key, scope_key, guild_id, actor_id, role_names_json, activity_source, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
   const updateDMCampaign = db.prepare('UPDATE ai_dm_campaigns SET status = ?, sent_count = ?, skipped_count = ?, failed_count = ?, completed_at = ? WHERE campaign_key = ? AND status = \'in_progress\'');
+
+  function saveSearchDocument(guildId, sourceType, sourceKey, title, content, updatedAt = new Date().toISOString()) {
+    const normalizedGuildId = String(guildId || '').trim();
+    const normalizedType = String(sourceType || '').trim();
+    const normalizedKey = String(sourceKey || '').trim();
+    const normalizedTitle = [...String(title || '')].filter(character => { const code = character.charCodeAt(0); return code >= 32 || character === '\t'; }).join('').trim().slice(0, 180);
+    const normalizedContent = String(content || '').split(String.fromCharCode(0)).join('').trim().slice(0, 5000);
+    if (!normalizedGuildId || !normalizedType || !normalizedKey || !normalizedTitle || !normalizedContent) return false;
+    upsertSearchDocument.run(normalizedGuildId, normalizedType, normalizedKey.slice(0, 128), normalizedTitle, normalizedContent, String(updatedAt || new Date().toISOString()));
+    return true;
+  }
+
+  function searchGuildKnowledge(guildId, query, { sourceTypes = ['memory'], visibleChannelIds = [], limit = 8 } = {}) {
+    const allowedTypes = new Set(['memory', 'rules', 'fleet', 'channel']);
+    const types = [...new Set((Array.isArray(sourceTypes) ? sourceTypes : []).map(String).filter(type => allowedTypes.has(type)))];
+    let visibleIds = [...new Set((Array.isArray(visibleChannelIds) ? visibleChannelIds : []).map(String).filter(id => id.length >= 17 && id.length <= 22 && [...id].every(character => character >= '0' && character <= '9')))].slice(0, 500);
+    if (!types.includes('channel')) visibleIds = [];
+    if (!visibleIds.length) {
+      const channelIndex = types.indexOf('channel');
+      if (channelIndex >= 0) types.splice(channelIndex, 1);
+    }
+    const terms = String(query || '').normalize('NFKC').split(/\s+/u).map(term => term.replaceAll('"', '').replaceAll("'", '').trim()).filter(term => term.length >= 2 && term.length <= 80);
+    const uniqueTerms = [...new Set(terms)].slice(0, 12);
+    if (!types.length || !uniqueTerms.length) return [];
+    const ftsQuery = uniqueTerms.map(term => '"' + term.replace(/"/gu, '""') + '"').join(' OR ');
+    const typePlaceholders = types.map(() => '?').join(', ');
+    const channelFilter = visibleIds.length
+      ? " AND (documents.source_type <> 'channel' OR documents.source_key IN (" + visibleIds.map(() => '?').join(', ') + '))'
+      : '';
+    const sql = "SELECT documents.source_type AS sourceType, documents.title, documents.content, documents.updated_at AS updatedAt, bm25(ai_search_documents_fts) AS relevance " +
+      "FROM ai_search_documents_fts JOIN ai_search_documents AS documents ON documents.id = ai_search_documents_fts.rowid " +
+      "WHERE ai_search_documents_fts MATCH ? AND documents.guild_id = ? AND documents.source_type IN (" + typePlaceholders + ')' +
+      channelFilter + ' ORDER BY bm25(ai_search_documents_fts) LIMIT ?';
+    return db.prepare(sql).all(ftsQuery, String(guildId), ...types, ...visibleIds, Math.min(20, Math.max(1, Number(limit) || 8)))
+      .map(row => ({ sourceType: row.sourceType, title: row.title, content: row.content, updatedAt: row.updatedAt, relevance: Number(row.relevance) }));
+  }
+
+  function upsertSearchDocuments({ guildId, sourceType, documents, replace = false } = {}) {
+    const type = String(sourceType || '');
+    if (!['channel', 'fleet'].includes(type)) throw new Error('Only channel and Fleet snapshots may be indexed through this method.');
+    if (!Array.isArray(documents)) throw new Error('Search documents must be an array.');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (replace) deleteSearchDocumentsBySource.run(String(guildId), type);
+      let saved = 0;
+      for (const item of documents.slice(0, 500)) {
+        if (saveSearchDocument(guildId, type, item?.key, item?.title, item?.content, item?.updatedAt)) saved += 1;
+      }
+      db.exec('COMMIT');
+      return saved;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+  }
+
+  // Rebuild the derived FTS index from the compatibility tables on every open.
+  for (const row of db.prepare('SELECT guild_id, memory_key, content, updated_at FROM ai_server_memory').all()) {
+    saveSearchDocument(row.guild_id, 'memory', row.memory_key, row.memory_key, row.content, row.updated_at);
+  }
+  for (const row of db.prepare('SELECT guild_id, instructions, updated_at FROM ai_guild_settings').all()) {
+    saveSearchDocument(row.guild_id, 'rules', 'guild-rules', 'Server rules and AI instructions', row.instructions, row.updated_at);
+  }
+
   function beginDMCampaignTransaction(input) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -96,8 +178,12 @@ export async function openAIDatabase(dataRoot) {
       return getSettings.get(String(guildId)) || null;
     },
     setGuildInstructions(guildId, instructions, actorId) {
-      setSettings.run(String(guildId), String(instructions), String(actorId), new Date().toISOString());
+      const updatedAt = new Date().toISOString();
+      setSettings.run(String(guildId), String(instructions), String(actorId), updatedAt);
+      saveSearchDocument(guildId, 'rules', 'guild-rules', 'Server rules and AI instructions', instructions, updatedAt);
     },
+    searchGuildKnowledge,
+    upsertSearchDocuments,
     getUsage(provider, metric, period) {
       return Number(getUsage.get(String(provider), String(metric), String(period))?.value || 0);
     },
@@ -123,11 +209,16 @@ export async function openAIDatabase(dataRoot) {
       if (value.length < 5 || value.length > 1000) throw new Error('Server memory content must contain 5–1000 characters.');
       const existing = getMemory.get(String(guildId), normalizedKey);
       if (!existing && Number(countMemory.get(String(guildId))?.count || 0) >= 100) throw new Error('This server has reached its 100-item memory limit.');
-      upsertMemory.run(String(guildId), normalizedKey, value, new Date().toISOString());
+      const updatedAt = new Date().toISOString();
+      upsertMemory.run(String(guildId), normalizedKey, value, updatedAt);
+      saveSearchDocument(guildId, 'memory', normalizedKey, normalizedKey, value, updatedAt);
       return { key: normalizedKey, content: value };
     },
     deleteGuildMemory(guildId, key) {
-      return Number(deleteMemory.run(String(guildId), String(key).trim().toLowerCase()).changes || 0) > 0;
+      const normalizedKey = String(key).trim().toLowerCase();
+      const deleted = Number(deleteMemory.run(String(guildId), normalizedKey).changes || 0) > 0;
+      db.prepare('DELETE FROM ai_search_documents WHERE guild_id = ? AND source_type = ? AND source_key = ?').run(String(guildId), 'memory', normalizedKey);
+      return deleted;
     },
     audit({ guildId, actorId, action, status, details = {} }) {
       addAudit.run(String(guildId), String(actorId), String(action).slice(0, 80), String(status).slice(0, 40), JSON.stringify(details).slice(0, 4000), new Date().toISOString());
@@ -171,6 +262,14 @@ export async function openAIDatabase(dataRoot) {
     setGuildAIEnabled(guildId, enabled, actorId) {
       setAccessSettings.run(String(guildId), enabled ? 1 : 0, String(actorId), new Date().toISOString());
       return enabled === true;
+    },
+    getOwnerAutoConfirm(guildId) {
+      return Number(getConfirmationSettings.get(String(guildId))?.owner_auto_confirm || 0) === 1;
+    },
+    setOwnerAutoConfirm(guildId, enabled, actorId) {
+      const value = enabled === true;
+      setConfirmationSettings.run(String(guildId), value ? 1 : 0, String(actorId), new Date().toISOString());
+      return value;
     },
     addAISender(guildId, userId, actorId) {
       const id = String(userId);

@@ -9,7 +9,7 @@ export const SYSTEM_INSTRUCTION = [
   '',
   'PERSONALITY AND WRITING',
   'Sound like a witty competitive Starblast gamer hanging out in Discord: casual, confident, dry, deadpan, sarcastic, sharp-tongued, creative, and naturally funny. Use mostly lowercase and natural Discord cadence.',
-  'For ordinary banter, answer in 1–3 short sentences. Be punchy, not performative. Do not force a joke into every message.',
+  'Keep replies to 1–2 short sentences or at most two brief lines. Be punchy, not performative. Do not force a joke into every message.',
   'You may use friendly gaming trash-talk and playful roasts about bad aim, losing 1v1s, getting farmed, hoarding gems instead of upgrading or helping, overconfidence, and questionable ship or play decisions.',
   'When someone asks a genuine technical, command, rules, tracking, Fleet, or administrative question, switch to clear, accurate, useful explanations. Correctness always wins over a joke.',
   'Never use corporate customer-service openings or filler. Do not say "How can I help you today?", "Sure! Here is...", "As an AI", or "It is important to remember". Avoid preachy lectures, generic refusals, repetitive catchphrases, emojis, hashtags, and unnecessary exclamation marks.',
@@ -153,6 +153,8 @@ export function getAIConfig(env = process.env) {
   const maxRecipientsCandidate = Number(env.SK_AI_DM_CAMPAIGN_MAX_RECIPIENTS || 500);
   const publicChatChannelId = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_ID || AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT).trim();
   const publicChatChannelName = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_NAME || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT).trim();
+  const anthropicCapCandidate = Number(env.SK_AI_ANTHROPIC_MONTHLY_CAP_USD ?? 5);
+  const anthropicMonthlyCapUsd = Number.isFinite(anthropicCapCandidate) ? Math.min(100, Math.max(0, anthropicCapCandidate)) : 5;
   return {
     enabled: isAIEnabled(env),
     ownerDmEnabled: String(env.SK_AI_OWNER_DM_ENABLED || 'true').toLowerCase() === 'true',
@@ -166,6 +168,9 @@ export function getAIConfig(env = process.env) {
     cloudflareAccountId: String(env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
     cloudflareToken: String(env.CLOUDFLARE_API_TOKEN || '').trim(),
     cloudflareModel: String(env.SK_AI_CLOUDFLARE_MODEL || '@cf/openai/gpt-oss-20b').trim(),
+    anthropicKey: String(env.ANTHROPIC_API_KEY || '').trim(),
+    anthropicModel: 'claude-sonnet-5-5',
+    anthropicMonthlyCapMicros: Math.round(anthropicMonthlyCapUsd * 1_000_000),
     tavilyKey: String(env.TAVILY_API_KEY || '').trim(),
     exaKey: String(env.EXA_API_KEY || '').trim(),
     maxPromptChars: 2500,
