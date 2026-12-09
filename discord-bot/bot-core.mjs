@@ -407,7 +407,10 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
     await persist();
     onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online', discordPresence: 'idle', activity: 'Dev by Abdelalim' });
-    trackerTimer = startTracker({ client });
+    trackerTimer = startTracker({
+      client,
+      onError: (error, source) => aiAssistant?.recordRuntimeError(error, source || 'tracker-runtime')
+    });
   });
   client.on('shardResume', () => applyPresence());
   let executeCommand;
