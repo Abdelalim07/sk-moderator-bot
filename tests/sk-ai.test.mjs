@@ -13,7 +13,7 @@ import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter } from '../src/ai/providers.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
-import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText } from '../src/ai/assistant.mjs';
+import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal } from '../src/ai/assistant.mjs';
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
@@ -270,6 +270,53 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
     assert.equal(requestBodies[0].top_p, 0.95);
     assert.equal(requestBodies[1].temperature, 1.1);
     assert.equal(requestBodies[1].top_p, 0.95);
+  });
+});
+
+test('generic canned model refusals are identified for response-quality recovery', () => {
+  assert.equal(isGenericRefusal("I’m sorry, but I can’t help with that."), true);
+  assert.equal(isGenericRefusal("I cannot help with that request."), true);
+  assert.equal(isGenericRefusal("I can't assist with this."), true);
+  assert.equal(isGenericRefusal("The request is disallowed because it asks for private credentials."), false);
+  assert.equal(isGenericRefusal("I checked the server and found two active rooms."), false);
+});
+
+test('provider router retries an empty reasoning-budget completion on the alternate provider', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'test-groq-key',
+      groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: 'account-id',
+      cloudflareToken: 'test-cloudflare-token',
+      cloudflareModel: '@cf/openai/gpt-oss-20b',
+      maxOutputTokens: 900,
+      groqDailyLimit: 900,
+      groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000,
+      cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273,
+      requestTimeoutMs: 1000
+    };
+    let calls = 0;
+    const router = createProviderRouter({
+      config,
+      db,
+      fetchImpl: async url => {
+        calls += 1;
+        if (String(url).includes('groq.com')) return Response.json({
+          choices: [{ finish_reason: 'length', message: { role: 'assistant', content: null } }],
+          usage: { prompt_tokens: 100, completion_tokens: 900 }
+        });
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Recovered answer from fallback.' } }],
+          usage: { prompt_tokens: 100, completion_tokens: 40 }
+        });
+      }
+    });
+    const result = await router.complete([{ role: 'user', content: 'Answer a harmless question.' }], []);
+    assert.equal(result.provider, 'cloudflare');
+    assert.equal(result.choices[0].message.content, 'Recovered answer from fallback.');
+    assert.equal(calls, 2);
   });
 });
 
