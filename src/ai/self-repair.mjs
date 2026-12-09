@@ -351,6 +351,35 @@ export function createSelfRepairService({
     return createRepairPR({ guild, actorId, proposal });
   }
 
+  async function createOwnerDevelopmentPR({ guild, actorId, input }) {
+    requireOwner(guild, actorId);
+    const token = githubToken(env);
+    const request = redactRuntimeText(input?.request || input?.description || '', 3000).trim();
+    if (request.length < 12) throw new Error('Describe the requested development change in at least 12 characters.');
+    const lowered = request.toLowerCase();
+    const paths = /(tracker|tracking|player alert|starblast|radar)/u.test(lowered)
+      ? ['discord-bot/tracker.mjs', 'discord-bot/tracker-core.mjs']
+      : /(dashboard|web panel|control panel|واجهة|لوحة التحكم)/u.test(lowered)
+        ? ['public/app.js', 'public/index.html']
+        : ['src/ai/config.mjs', 'src/ai/providers.mjs'];
+    const files = [];
+    for (const filePath of paths) {
+      const source = await readFile(token, filePath, BASE_BRANCH, fetchImpl);
+      if (source) files.push({ path: filePath, content: source.slice(0, 22000) });
+    }
+    const tests = await github(token, '/contents/tests?ref=master', {}, fetchImpl);
+    const testFile = Array.isArray(tests)
+      ? tests.find(item => item.type === 'file' && /(?:ai|tracker).*\.test\.mjs$/iu.test(item.name))
+      : null;
+    if (testFile?.path) {
+      const source = await readFile(token, testFile.path, BASE_BRANCH, fetchImpl);
+      if (source) files.push({ path: testFile.path, content: source.slice(0, 22000) });
+    }
+    if (!files.length) throw new Error('GitHub could not read the current source files for this request.');
+    const proposal = await generatePatch({ request, files });
+    return createRepairPR({ guild, actorId, proposal });
+  }
+
   async function verifyCurrentPRAndCI(token, request) {
     const pr = await github(token, '/pulls/' + request.prNumber, {}, fetchImpl);
     if (pr?.state !== 'open' || pr.base?.ref !== BASE_BRANCH ||
