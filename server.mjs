@@ -188,6 +188,8 @@ const server = createServer(async (request, response) => {
         ready: true,
         bot: state.bot,
         uptimeS: Math.round((Date.now() - state.startedAt) / 1000),
+        commitSha: process.env.RAILWAY_GIT_COMMIT_SHA || null,
+        railwayGitCommitSha: process.env.RAILWAY_GIT_COMMIT_SHA || null,
       });
     }
 
@@ -264,6 +266,9 @@ const server = createServer(async (request, response) => {
     return send(response, 404, "Not found", "text/plain");
   } catch (error) {
     console.error("[SK Server] Request failed:", error);
+    if (!Number.isInteger(error?.statusCode) || error.statusCode >= 500) {
+      void bot?.recordRuntimeError(error, "http-server-request");
+    }
     return send(response, error?.statusCode || 503, {
       error: error?.statusCode === 413 ? "request_too_large" : error?.statusCode === 400 ? "invalid_request" : "service_unavailable",
     });
