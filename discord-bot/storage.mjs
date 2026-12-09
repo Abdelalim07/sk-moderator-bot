@@ -76,7 +76,18 @@ export async function loadState() {
   await mkdir(dataRoot, { recursive: true });
   try {
     const saved = JSON.parse(await readFile(stateFile, "utf8"));
-    if (saved && typeof saved === "object" && !Array.isArray(saved)) state = mergeState(saved);
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      const merged = mergeState(saved);
+      const removedMalformedTrackers = Array.isArray(saved.trackers) && merged.trackers.length !== saved.trackers.length;
+      state = merged;
+      if (removedMalformedTrackers) {
+        const validTrackerIds = new Set(state.trackers.map(item => item.id).filter(Boolean));
+        if (state.trackerSessions && typeof state.trackerSessions === "object") {
+          state.trackerSessions = Object.fromEntries(Object.entries(state.trackerSessions).filter(([, session]) => validTrackerIds.has(session?.trackerId)));
+        }
+        await persist();
+      }
+    }
   } catch (error) {
     if (error?.code !== "ENOENT") incrementCounter("storage.load_errors");
     await persist();
