@@ -1546,6 +1546,17 @@ test('only the actual SK guild owner can use private bot chat in DMs', async () 
     assert.equal(outsiderReplies, 0);
     assert.equal(requests.length, 1);
     process.env.SK_AI_OWNER_DM_ENABLED = 'false';
+    assistant.close();
+    assistant = await createAIAssistant({
+      client, dataRoot: directory, getGuildConfig: () => ({ prefix: '!' }), isAdmin: () => false,
+      fetchImpl: async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({
+          choices: [{ message: { role: 'assistant', content: 'unexpected disabled-DM reply' } }],
+          usage: { prompt_tokens: 15, completion_tokens: 5 }
+        }) };
+      }
+    });
     assert.equal(await assistant.handleMessage(dm), false);
     assert.equal(requests.length, 1);
   } finally {
