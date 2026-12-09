@@ -52,6 +52,13 @@ test('AI feature is disabled by default and uses only the approved model default
   assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key', SK_AI_GROQ_ZDR_CONFIRMED: 'true' }).groqKey, 'placeholder-key');
 });
 
+test('SK AI personality explicitly permits playful owner-chat profanity while preserving banter safety boundaries', () => {
+  assert.match(SYSTEM_INSTRUCTION, /ordinary profanity and curse words.*are permitted/iu);
+  assert.match(SYSTEM_INSTRUCTION, /verified server owner.*sharper.*profanity/iu);
+  assert.match(SYSTEM_INSTRUCTION, /Never attack protected traits or personal vulnerabilities/iu);
+  assert.match(SYSTEM_INSTRUCTION, /switch to respectful, clear support/iu);
+});
+
 test('SQLite stores server instructions, usage and audit without member-profile tables', async () => {
   await withDatabase(async (db, directory) => {
     assert.equal(db.getGuildSettings('guild-1'), null);
