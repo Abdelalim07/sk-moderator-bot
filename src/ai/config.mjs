@@ -157,14 +157,14 @@ export function detectAssistantLanguage(value) {
   if (CJK_HAN.test(text)) return 'zh';
   if (ARABIC_SCRIPT.test(text)) return 'ar';
   if (RUSSIAN_HINTS.test(text)) return 'ru';
-  if (TURKISH_HINTS.test(text) || /[ığüşöçİĞÜŞÖÇ]/u.test(text)) return 'tr';
+  if (FRENCH_HINTS.test(text) || /[àâéèêëîïôùûüÿœæ]/iu.test(text)) return 'fr';
+  if (TURKISH_HINTS.test(text) || /[ığüşöİĞÜŞÖ]/u.test(text)) return 'tr';
   if (POLISH_HINTS.test(text) || /[ąćęłńóśźż]/iu.test(text)) return 'pl';
   if (PORTUGUESE_HINTS.test(text)) return 'pt';
   if (SPANISH_HINTS.test(text) || /[ñ¿¡]/iu.test(text)) return 'es';
   if (GERMAN_HINTS.test(text) || /[äöüß]/iu.test(text)) return 'de';
   if (INDONESIAN_HINTS.test(text)) return 'id';
   if (ITALIAN_HINTS.test(text)) return 'it';
-  if (FRENCH_HINTS.test(text) || /[àâçéèêëîïôùûüÿœæ]/iu.test(text)) return 'fr';
   return 'en';
 }
 
