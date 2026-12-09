@@ -31,7 +31,7 @@ test('runtime error store redacts secrets, groups repeated fingerprints and appl
     assert.equal(store.shouldNotify(c.fingerprint, '123456789012345678', 3, now + 3000), false);
     assert.equal(store.shouldNotify(c.fingerprint, '123456789012345678', 3, now + 7 * 60 * 60 * 1000), true);
     const saved = store.getError(c.fingerprint);
-    assert.match(saved.message, /\\[REDACTED\\]/u);
+    assert.match(saved.message, /\[REDACTED\]/u);
     assert.doesNotMatch(saved.message + saved.stack, /ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456/u);
     assert.equal(store.listRecentErrors(5).length, 1);
   } finally {
@@ -42,8 +42,8 @@ test('runtime error store redacts secrets, groups repeated fingerprints and appl
 
 test('secret redaction handles bearer, known token prefixes and environment assignments', () => {
   const safe = redactRuntimeText('DISCORD_TOKEN=super-secret Bearer abc.def.ghi github_pat_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456');
-  assert.doesNotMatch(safe, /super-secret|abc\\.def\\.ghi|github_pat_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456/u);
-  assert.match(safe, /\\[REDACTED\\]/u);
+  assert.doesNotMatch(safe, /super-secret|abc\.def\.ghi|github_pat_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456/u);
+  assert.match(safe, /\[REDACTED\]/u);
 });
 
 test('Self-repair proposal rejects protected paths, credentials and missing regression tests', () => {
@@ -90,7 +90,7 @@ test('owner development creates a fix/* PR to master, waits for green CI, and me
     summary: 'Handle a provider fallback edge case and add a focused regression test.',
     changes: [
       { path: 'src/ai/config.mjs', content: 'export const updatedConfig = true;' },
-      { path: 'tests/sk-ai.test.mjs', content: 'import test from "node:test";\\ntest("provider fallback regression", () => {});' }
+      { path: 'tests/sk-ai.test.mjs', content: 'import test from "node:test";\ntest("provider fallback regression", () => {});' }
     ]
   };
   const router = {
@@ -178,9 +178,9 @@ test('owner development creates a fix/* PR to master, waits for green CI, and me
       input: { request: 'Improve AI response fallback handling and add regression coverage.' }
     });
     assert.equal(result.pullRequest.base, 'master');
-    assert.match(result.pullRequest.head, /^fix\\//u);
+    assert.match(result.pullRequest.head, /^fix\//u);
     assert.equal(createdPR.base, 'master');
-    assert.match(branchName, /^fix\\//u);
+    assert.match(branchName, /^fix\//u);
     assert.equal(result.ci.workflow.conclusion, 'success');
     assert.equal(mergeCalls, 0, 'creating a PR and passing CI must not merge automatically');
 
