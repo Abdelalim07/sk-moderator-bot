@@ -8,12 +8,12 @@ const NOTIFY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
 export function redactRuntimeText(value, maxLength = 6000) {
   return String(value ?? '')
-    .replace(/(\\b[\\w-]*(?:token|secret|api[_-]?key|password|private[_-]?key)[\\w-]*\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;]+)/giu, '$1[REDACTED]')
-    .replace(/\\bBearer\\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [REDACTED]')
-    .replace(/\\b(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|mfa\\.)[A-Za-z0-9_-]{12,}/giu, '[REDACTED]')
-    .replace(/(DISCORD_TOKEN|SK_GITHUB_TOKEN|SK_AI_GITHUB_TOKEN|GROQ_API_KEY|ANTHROPIC_API_KEY|CLOUDFLARE_API_TOKEN)\\s*=\\s*[^\\s,;]+/giu, '$1=[REDACTED]')
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu, '[REDACTED PRIVATE KEY]')
-    .replace(/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]/gu, '')
+    .replace(/(\b[\w-]*(?:token|secret|api[_-]?key|password|private[_-]?key)[\w-]*\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, '$1[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/giu, 'Bearer [REDACTED]')
+    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|mfa\.)[A-Za-z0-9_-]{12,}/giu, '[REDACTED]')
+    .replace(/(DISCORD_TOKEN|SK_GITHUB_TOKEN|SK_AI_GITHUB_TOKEN|GROQ_API_KEY|ANTHROPIC_API_KEY|CLOUDFLARE_API_TOKEN)\s*=\s*[^\s,;]+/giu, '$1=[REDACTED]')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/gu, '[REDACTED PRIVATE KEY]')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, '')
     .slice(0, maxLength);
 }
 
@@ -21,12 +21,12 @@ function errorParts(error, source) {
   const name = redactRuntimeText(error?.name || 'Error', 80) || 'Error';
   const message = redactRuntimeText(error?.message || error || 'Unknown runtime error', 1200);
   const stack = redactRuntimeText(error?.stack || '', 6000);
-  const signature = stack.split('\\n').slice(0, 7)
-    .map(line => line.replace(/:\\d+:\\d+/gu, ':line').replace(/\\s+/gu, ' ').trim())
-    .join('\\n');
-  const stableMessage = message.replace(/\\b\\d{17,22}\\b/gu, '<discord-id>').replace(/0x[0-9a-f]{6,}/giu, '<hex>');
+  const signature = stack.split('\n').slice(0, 7)
+    .map(line => line.replace(/:\d+:\d+/gu, ':line').replace(/\s+/gu, ' ').trim())
+    .join('\n');
+  const stableMessage = message.replace(/\b\d{17,22}\b/gu, '<discord-id>').replace(/0x[0-9a-f]{6,}/giu, '<hex>');
   const fingerprint = createHash('sha256')
-    .update(name + '\\n' + stableMessage + '\\n' + signature)
+    .update(name + '\n' + stableMessage + '\n' + signature)
     .digest('hex');
   return {
     fingerprint,
