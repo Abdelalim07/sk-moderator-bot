@@ -190,6 +190,19 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
   {
     type: 'function',
     function: {
+      name: 'create_self_repair_pr',
+      description: 'Prepare a minimal owner-requested bot development or bug-fix change as a fix/* pull request targeting master. ACTUAL GUILD OWNER ONLY. Uses current master source, an approved file allowlist, and a required regression test. It waits for fully green GitHub Actions CI, then shows owner-only Approve & Deploy / Reject buttons. It never merges before the owner clicks Approve.',
+      parameters: {
+        type: 'object',
+        properties: { request: { type: 'string', minLength: 12, maxLength: 3000 } },
+        required: ['request'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'rollback_code_change_pr',
       description: 'Prepare a rollback pull request for a previously merged code-change PR. OWNER ONLY. The rollback is created by GitHub as a new PR targeting feat/ai-agent-v2. The bot never merges it; the owner reviews and merges manually.',
       parameters: { type: 'object', properties: { pull_number: { type: 'integer', minimum: 1 } }, required: ['pull_number'], additionalProperties: false }
@@ -527,6 +540,12 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   const actorHasPermission = permission => actorIsOwner || hasPermission(actor, permission);
   const serverAdmin = actorIsOwner || hasPermission(actor, PermissionFlagsBits.Administrator);
   const fleetRoomAction = action === 'fleet_room_action' || action === 'fleet_stop_room';
+  if (action === 'create_self_repair_pr') {
+    if (!actorIsOwner) throw new Error('Only the actual Discord server owner can request bot development or bug fixes.');
+    const request = String(args.request || '').replace(/\u0000/gu, '').trim();
+    if (request.length < 12 || request.length > 3000) throw new Error('Development request must contain 12–3000 characters.');
+    return { args: { request }, actor, botMember, config };
+  }
   if (action === 'create_code_change_pr' || action === 'rollback_code_change_pr') {
     if (!actorIsOwner) throw new Error('Only the actual Discord server owner can request bot code changes or rollbacks.');
     if (action === 'create_code_change_pr') {
@@ -1023,7 +1042,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   throw new Error('This action is not allowlisted.');
 }
 
-export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025', publicChatChannelName = 'ai-chat' }) {
+export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, selfRepair = null, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025', publicChatChannelName = 'ai-chat' }) {
   let fleetClient;
   const getFleetClient = () => {
     if (!fleetClient) fleetClient = fleetClientFactory();
@@ -1237,7 +1256,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
     const validated = await validateAction(actionContext, actionName, args, db, getFleetClient);
     const isGuildOwner = String(context.actorId) === String(context.guild.ownerId);
     const ownerAutoConfirm = isGuildOwner && db?.getOwnerAutoConfirm?.(context.guild.id) === true;
-    const alwaysConfirmActions = new Set(['create_code_change_pr', 'rollback_code_change_pr']);
+    const alwaysConfirmActions = new Set(['create_code_change_pr', 'rollback_code_change_pr', 'create_self_repair_pr']);
     if (ownerAutoConfirm && !alwaysConfirmActions.has(actionName)) {
       const result = await executeConfirmedAction({
         guild: context.guild,
@@ -1281,7 +1300,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
   };
 }
 
-export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
+export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
   const context = { guild, actorId, getGuildConfig, isAdmin };
   const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
   if (item.action === 'create_code_change_pr') {
@@ -1289,6 +1308,12 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
   }
   if (item.action === 'rollback_code_change_pr') {
     return createCodeChangeRollbackPullRequest({ guild, actorId, pullNumber: validated.args.pullNumber });
+  }
+  if (item.action === 'create_self_repair_pr') {
+    if (!selfRepair || typeof selfRepair.createOwnerDevelopmentPR !== 'function') {
+      throw new Error('The owner-only Self-repair service is unavailable. No PR was created.');
+    }
+    return selfRepair.createOwnerDevelopmentPR({ guild, actorId, input: validated.args });
   }
   if (item.action === 'set_public_chat_access') {
     if (typeof db?.setAIChannelEnabled !== 'function') throw new Error('Persistent channel access storage is unavailable. No setting was changed.');

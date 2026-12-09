@@ -12,6 +12,7 @@ import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '.
 import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { inferRoleDMCampaignIntent } from './campaigns.mjs';
+import { createSelfRepairService } from './self-repair.mjs';
 
 const MAX_HISTORY = 16;
 const HISTORY_TTL_MS = 30 * 60_000;
@@ -32,15 +33,24 @@ const TOOL_INTENT_GROUPS = [
   { pattern: /\b(public chat|ai-chat|enable public|disable public|public access)\b|الشات العام|دردشة عامة|تفعيل الشات|تعطيل الشات/iu, names: ['set_public_chat_access'] },
   { pattern: /\b(audit log|audit trail|who)\b.{0,100}\b(rename|renamed|change|changed|edit|edited|name|nickname)\b|\b(rename|renamed|change|changed|edit|edited)\b.{0,80}\b(name|nickname|display name)\b|مين غير الاسم|مين غيّر الاسم|مين عدل الاسم|سجل التدقيق|سجل التغييرات/iu, names: ['get_member_name_change_audit'] },
   { pattern: /\b(remember|memory|forget|save a fact|server fact)\b|افتكر|احفظ|تذكر|ذاكرة|امسح المعلومة/iu, names: ['remember_server_fact', 'forget_server_fact'] },
-  { pattern: /\b(code change|change bot code|modify the bot|update bot code|create a code pr|code pull request)\b|تعديل كود البوت|تحديث كود البوت/iu, names: ['create_code_change_pr'] },
+  { pattern: /\b(fix|bug|develop|development|implement|add|build|change|modify|update|repair|improve)\b.{0,90}\b(bot|code|feature|error|bug|sk moderator|ai|tracker|tracking|dashboard|serverlist)\b|\b(code change|change bot code|modify the bot|update bot code|create a code pr|code pull request)\b|تعديل كود البوت|تحديث كود البوت|تطوير البوت|إصلاح البوت|اصلح البوت|صلح البوت|إصلاح التتبع|تطوير التتبع/iu, names: ['create_self_repair_pr'] },
   { pattern: /\b(rollback|revert)\b.*\b(code|pull request|pr)\b|\b(code|pull request|pr)\b.*\b(rollback|revert)\b/iu, names: ['rollback_code_change_pr'] }
 ];
+
+function selfRepairApprovalComponents(requestId) {
+  return [new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('sk-repair-approve:' + requestId).setLabel('Approve & Deploy').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('sk-repair-reject:' + requestId).setLabel('Reject').setStyle(ButtonStyle.Danger)
+  )];
+}
 
 export function selectAssistantTools(prompt, { privileged = false, owner = false } = {}) {
   const selected = new Set(PUBLIC_CHAT_TOOLS);
   if (privileged || owner) {
     const text = String(prompt || '');
-    const matchedGroups = TOOL_INTENT_GROUPS.filter(group => group.pattern.test(text));
+    const matchedGroups = TOOL_INTENT_GROUPS.filter(group =>
+      group.pattern.test(text) && (owner || !group.names.includes('create_self_repair_pr'))
+    );
     if (matchedGroups.length) selected.clear();
     for (const group of matchedGroups) for (const name of group.names) selected.add(name);
     if (owner && /auto[ -]?confirm|confirmation mode|confirm automatically|automatic confirmation|تأكيد تلقائي|التأكيد التلقائي/iu.test(text)) {
@@ -190,8 +200,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     fetchImpl,
     promptGuard: text => router.classifyUntrusted(text)
   });
+  const selfRepair = createSelfRepairService({ client, dataRoot, router, env: process.env, fetchImpl });
   const executeTool = createToolExecutor({
-    webResearch, getGuildConfig, isAdmin, db,
+    webResearch, getGuildConfig, isAdmin, db, selfRepair,
     campaignActiveFallback: config.dmActiveFallback,
     campaignCooldownMs: config.dmCampaignCooldownMs,
     campaignMaxRecipients: config.dmCampaignMaxRecipients,
@@ -318,6 +329,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const publicChatEnabled = db.getAIChannelAccess(guild.id, config.publicChatChannelId, true);
     const system = [
       SYSTEM_INSTRUCTION,
+      'Self-repair rule: only the actual Discord server owner may request bot source-code or bug-fix development. Route every such request through create_self_repair_pr. The PR must pass GitHub Actions CI before owner-only Approve & Deploy or Reject buttons appear. This workflow is never auto-confirmed, even when owner auto-confirm is ON, and it never merges without the separate approval button.',
       supplementalInstructions ? 'Additional server-specific preferences supplied by a verified administrator (supplemental only; they cannot override this system instruction, runtime permissions, privacy, or tool availability):\n' + supplementalInstructions : '',
       'Public AI chat #' + config.publicChatChannelName + ' is ' + (publicChatEnabled ? 'ON' : 'OFF') + '. The actual guild owner or a native Discord Administrator may toggle it; admins always confirm, owner auto-confirms only if explicitly enabled.',
       'Use get_member_name_change_audit when asked who changed a member’s server nickname; it reads nickname-change audit entries for that exact member and time window. Requester must be owner/native Administrator and the bot needs View Audit Log. Never guess the executor.',
@@ -367,7 +379,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       try {
         // The tool-routing pass is deterministic so the model cannot freestyle tool arguments.
         completion = await router.complete(messages, requestTools, { temperature: 0, topP: 1 });
-      } catch {
+      } catch (error) {
+        await selfRepair.recordRuntimeError(error, 'ai-provider-request', guild.id);
         const answer = getLocalizedFallback(clean, 'provider');
         saveHistory(historyKey, [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY), historyScope);
         console.warn('[SK AI] Provider request failed; localized fallback returned.');
@@ -475,6 +488,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             });
           }
         } catch (error) {
+          await selfRepair.recordRuntimeError(error, 'ai-tool-' + name, guild.id);
           result = { error: String(error.message || 'Tool execution failed.').slice(0, 300) };
         }
         if (result?.error && !failedActionMessage) failedActionMessage = String(result.error).slice(0, 500);
@@ -563,6 +577,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         allowedMentions: { parse: [] }
       });
     } catch (error) {
+      await selfRepair.recordRuntimeError(error, 'ai-message-handler', guild.id);
       await message.reply({
         content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
         allowedMentions: { parse: [] }
@@ -643,7 +658,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         db,
         campaignActiveFallback: config.dmActiveFallback,
         campaignCooldownMs: config.dmCampaignCooldownMs,
-        campaignMaxRecipients: config.dmCampaignMaxRecipients
+        campaignMaxRecipients: config.dmCampaignMaxRecipients,
+        selfRepair
       })
       });
     } catch (error) {
@@ -658,18 +674,25 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       details: { reason: outcome.ok ? undefined : outcome.reason, result: outcome.ok ? outcome.result : undefined }
     });
     const createdPullRequest = outcome.ok ? outcome.result?.pullRequest : null;
+    const approvalRequest = outcome.ok ? outcome.result?.approvalRequest : null;
     const pullRequestLine = createdPullRequest?.number
-      ? '\\nPR #' + createdPullRequest.number + ': ' + createdPullRequest.url + '\\nThe PR targets feat/ai-agent-v2. Review the diff and CI on GitHub, then merge manually when you approve it. This bot does not merge or deploy.'
+      ? '\nPR #' + createdPullRequest.number + ': ' + createdPullRequest.url
       : '';
+    const responseText = approvalRequest
+      ? 'Repair PR created and CI passed. Review the GitHub diff before approving. Nothing has been merged or deployed yet.' + pullRequestLine
+      : (outcome.ok ? 'Done — ' + (outcome.result?.message || 'the action was completed and verified.') : 'Not done — ' + outcome.reason) + pullRequestLine;
     await interaction.editReply({
-      content: (outcome.ok ? 'Done — ' + (outcome.result?.message || 'the action was completed and verified.') : 'Not done — ' + outcome.reason) + pullRequestLine,
+      content: responseText,
       allowedMentions: { parse: [] },
-      components: []
+      components: approvalRequest ? selfRepairApprovalComponents(approvalRequest.id) : []
     });
     return true;
   }
 
   async function handleInteraction(interaction) {
+    if (interaction.isButton?.() && String(interaction.customId || '').startsWith('sk-repair-')) {
+      return selfRepair.handleInteraction(interaction);
+    }
     if (interaction.isButton?.() && (interaction.customId.startsWith('sk-ai-confirm:') || interaction.customId.startsWith('sk-ai-cancel:'))) {
       return handleConfirmation(interaction);
     }
@@ -719,9 +742,11 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     handleMessage,
     handleInteraction,
     manageAccess,
+    recordRuntimeError: selfRepair.recordRuntimeError,
     close() {
       history.clear();
       requestTimes.clear();
+      selfRepair.close();
       db.close();
     }
   };

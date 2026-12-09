@@ -1,7 +1,6 @@
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
 import { getState, persist, addLog } from './storage.mjs';
-import { sendSafeDM } from './policy.mjs';
-import { normalizeRooms, normalizePlayerName, gameDurationLabel, trackerDestinations, isDeliveryComplete, shouldRetryDelivery, trackerSessionExpired } from './tracker-core.mjs';
+import { normalizeRooms, normalizePlayerName, gameDurationLabel, formatDuration, trackerDestinations, trackerDestinationChannelId, trackerSessionDurationMs, isVerifiedGameUrl, isDeliveryComplete, shouldRetryDelivery, trackerSessionExpired } from './tracker-core.mjs';
 import { recordTiming, incrementCounter } from './performance.mjs';
 
 const endpoint = process.env.SK_SERVERLIST_URL || 'https://sk-serverlist.pages.dev/';
@@ -80,53 +79,99 @@ function channelFor(guild, reference) {
   return guild.channels.cache.get(normalized) || guild.channels.cache.find(channel => channel.name === normalized) || null;
 }
 
-function trackerNotice(tracker, room, playerName, observedAt) {
+function trackerNotice(tracker, room, playerName, observedAt, { left = false, sessionDurationMs = 0 } = {}) {
   const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\b\p{L}/gu, value => value.toUpperCase());
+  const joinUrl = isVerifiedGameUrl(room.link) ? room.link : '';
   const fields = [
-    { name: 'PLAYER', value: '**' + playerName + '**', inline: true },
-    { name: 'GAME', value: String(room.name || room.roomId || room.id).slice(0, 1024), inline: true },
-    { name: 'GAME MODE', value: mode.slice(0, 1024), inline: true },
+    { name: 'PLAYER', value: '**' + String(playerName || 'Unknown').slice(0, 256) + '**', inline: true },
+    { name: 'GAME', value: String(room.name || room.roomId || room.id || 'Unknown').slice(0, 1024), inline: true },
+    { name: 'MODE', value: mode.slice(0, 1024), inline: true },
     { name: 'REGION', value: String(room.region || 'Unknown').slice(0, 1024), inline: true },
     { name: 'PLAYERS', value: String(Number.isFinite(room.count) ? room.count : 'Unknown'), inline: true },
-    { name: 'GAME DURATION', value: gameDurationLabel(room, observedAt), inline: true },
+    { name: left ? 'SESSION DURATION' : 'GAME DURATION',
+      value: left ? formatDuration(sessionDurationMs) : gameDurationLabel(room, observedAt), inline: true },
   ];
-  return {
-    embeds: [new EmbedBuilder()
-      .setAuthor({ name: 'SK MODERATOR  /  LIVE RADAR' })
-      .setTitle('PLAYER JOINED A GAME')
-      .setDescription(room.link ? '[Open Game Room](' + room.link + ')' : 'A direct room link is not available in the current serverlist response.')
-      .addFields(fields)
-      .setColor(0x941b2b)
-      .setTimestamp()
-      .setFooter({ text: 'DEV BY ABDELALIM  •  SHADOW KINGS' })],
-    allowedMentions: { parse: [], repliedUser: false },
-  };
+  const card = new EmbedBuilder()
+    .setAuthor({ name: 'SK  /  SHADOW KINGS' })
+    .setTitle(left ? 'Player Left' : 'Player Detected')
+    .setDescription(left ? 'The tracked player has left this game session.' : 'A tracked player has been detected in a live game.')
+    .addFields(fields)
+    .setColor(0x941b2b)
+    .setTimestamp()
+    .setFooter({ text: 'SK MODERATOR  •  LIVE RADAR' });
+  const components = joinUrl && !left
+    ? [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setLabel('Join Game').setStyle(ButtonStyle.Link).setURL(joinUrl)
+      )]
+    : [];
+  return { embeds: [card], components, allowedMentions: { parse: [], repliedUser: false } };
+}
+
+async function resolveNotificationChannel(guild, channelId) {
+  const id = String(channelId || '').trim();
+  if (!guild || !/^\d{17,22}$/u.test(id)) return null;
+  const channel = await guild.channels.fetch(id).catch(() => null);
+  if (!channel || channel.guildId !== guild.id ||
+      ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) return null;
+  const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
+  const permissions = botMember ? channel.permissionsFor(botMember) : null;
+  if (!permissions?.has([
+    PermissionFlagsBits.ViewChannel,
+    PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.EmbedLinks,
+  ])) return null;
+  return channel;
 }
 
 async function deliverDestination(tracker, room, playerName, observedAt, destination) {
   const guild = runtime.client.guilds.cache.get(tracker.guildId);
   const notice = trackerNotice(tracker, room, playerName, observedAt);
   if (destination === 'channel') {
-    const channel = channelFor(guild, tracker.channelId);
-    if (!channel?.isTextBased()) return { sent: false, status: 'channel-unavailable' };
-    try { await channel.send(notice); return { sent: true, status: 'sent' }; }
-    catch (error) { console.error('[SK Tracker] Channel delivery failed:', error); return { sent: false, status: 'failed' }; }
+    const config = getState().guilds?.[tracker.guildId] || {};
+    const preferredId = trackerDestinationChannelId(tracker, config);
+    let channel = await resolveNotificationChannel(guild, preferredId);
+    if (!channel && tracker.sourceChannelId && tracker.sourceChannelId !== preferredId) {
+      channel = await resolveNotificationChannel(guild, tracker.sourceChannelId);
+      if (channel) console.warn('[SK Tracker] Default alert channel unavailable; falling back to the tracker source channel.');
+    }
+    if (!channel) return { sent: false, status: 'channel-unavailable' };
+    try {
+      const sent = await channel.send(notice);
+      return { sent: true, status: 'sent', messageId: sent.id, channelId: channel.id, isDM: false };
+    } catch (error) {
+      console.error('[SK Tracker] Channel delivery failed:', error);
+      return { sent: false, status: 'failed' };
+    }
   }
   const user = await runtime.client.users.fetch(tracker.requesterId).catch(() => null);
-  if (!user) return { sent: false, status: 'requester-unavailable' };
-  const result = await sendSafeDM(user, notice);
-  return { sent: result.sent, status: result.status };
+  if (!user?.send) return { sent: false, status: 'requester-unavailable' };
+  try {
+    const sent = await user.send(notice);
+    return { sent: true, status: 'sent', messageId: sent.id, channelId: sent.channelId || sent.channel?.id || null, isDM: true };
+  } catch (error) {
+    const code = Number(error?.code ?? error?.rawError?.code);
+    if (code === 50007) return { sent: false, status: 'recipient-unavailable' };
+    console.warn('[SK Tracker] DM delivery failed for requester ' + tracker.requesterId + '.');
+    return { sent: false, status: 'failed' };
+  }
 }
 
 async function processTrackerPresence(state, tracker, room, playerName, now) {
   const key = tracker.id + ':' + room.id + ':' + normalizePlayerName(playerName);
   state.trackerSessions ||= {};
+  const snapshot = {
+    id: room.id, roomId: room.roomId, name: room.name, mode: room.mode,
+    region: room.region, count: room.count, link: room.link,
+    durationMs: room.durationMs, durationSeconds: room.durationSeconds, startedAt: room.startedAt,
+  };
   const session = state.trackerSessions[key] ||= {
-    trackerId: tracker.id, roomId: room.id, playerName,
+    trackerId: tracker.id, guildId: tracker.guildId, roomId: room.id, playerName,
+    roomSnapshot: snapshot,
     observedAt: now.toISOString(), lastSeenAt: now.toISOString(),
-    deliveries: {}, completedAt: null,
+    deliveries: {}, completedAt: null, finalizedAt: null,
   };
   session.lastSeenAt = now.toISOString();
+  session.roomSnapshot = snapshot;
   for (const destination of trackerDestinations(tracker)) {
     const delivery = session.deliveries[destination] ||= { sent: false, attempts: 0, nextAttemptAt: 0, status: 'pending' };
     if (delivery.sent || !shouldRetryDelivery(delivery, now.getTime())) continue;
@@ -136,6 +181,9 @@ async function processTrackerPresence(state, tracker, room, playerName, now) {
     if (result.sent) {
       delivery.sent = true;
       delivery.deliveredAt = now.toISOString();
+      delivery.messageId = result.messageId || null;
+      delivery.channelId = result.channelId || null;
+      delivery.isDM = result.isDM === true;
       delivery.nextAttemptAt = 0;
     } else {
       const backoffMs = Math.min(900000, 30000 * (2 ** Math.min(delivery.attempts - 1, 4)));
@@ -153,6 +201,34 @@ async function processTrackerPresence(state, tracker, room, playerName, now) {
       playerName, roomId: room.id, trackerId: tracker.id, destination: tracker.destination || 'both',
     });
   }
+}
+
+async function finalizeTrackerSession(session, now) {
+  if (session.finalizedAt) return true;
+  const room = session.roomSnapshot || { id: session.roomId, name: session.roomId, mode: 'Unknown', region: 'Unknown', count: 'Unknown' };
+  const update = trackerNotice(null, room, session.playerName, session.observedAt, {
+    left: true,
+    sessionDurationMs: trackerSessionDurationMs(session),
+  });
+  let complete = true;
+  for (const delivery of Object.values(session.deliveries || {})) {
+    if (!delivery?.messageId || !delivery.channelId || delivery.exitUpdatedAt) continue;
+    try {
+      const channel = await runtime.client.channels.fetch(String(delivery.channelId));
+      const message = await channel?.messages?.fetch(String(delivery.messageId));
+      if (!message?.edit) {
+        complete = false;
+        continue;
+      }
+      await message.edit(update);
+      delivery.exitUpdatedAt = now.toISOString();
+    } catch (error) {
+      complete = false;
+      console.warn('[SK Tracker] Could not update a player exit notice:', String(error?.message || 'Discord message unavailable').slice(0, 160));
+    }
+  }
+  if (complete) session.finalizedAt = now.toISOString();
+  return complete;
 }
 
 async function announceNewGame(room) {
@@ -227,7 +303,9 @@ async function poll() {
     state.trackerSessions ||= {};
     const leaveGraceMs = Math.max(24_000, pollMs * 2);
     for (const [key, session] of Object.entries(state.trackerSessions)) {
-      if (!presentSessions.has(key) && trackerSessionExpired(session, now.getTime(), leaveGraceMs)) delete state.trackerSessions[key];
+      if (!presentSessions.has(key) && trackerSessionExpired(session, now.getTime(), leaveGraceMs)) {
+        if (await finalizeTrackerSession(session, now)) delete state.trackerSessions[key];
+      }
     }
     state.pendingNewGames = state.pendingNewGames.slice(-100);
     state.roomObservedAt = Object.fromEntries(Object.entries(state.roomObservedAt).filter(([id]) => roomIds.has(id)));
@@ -242,6 +320,7 @@ async function poll() {
   } catch (error) {
     const state = getState();
     const previousError = state.telemetry?.skLastError || null;
+    void runtime?.onError?.(error, 'tracker-poll');
     state.telemetry = { ...(state.telemetry || {}), skLastError: error.message };
     incrementCounter('tracker.poll_errors');
     const now = Date.now();
