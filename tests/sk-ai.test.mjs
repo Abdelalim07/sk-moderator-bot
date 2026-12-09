@@ -350,7 +350,8 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
     assert.equal(requests[1].body.include_reasoning, false);
     assert.equal(requests[1].body.max_completion_tokens, 900);
     assert.equal(requests[2].body.max_tokens, 900);
-    assert.equal(requests[2].body.tools, undefined);
+    assert.deepEqual(requests[2].body.tools, []);
+    assert.equal(requests[2].body.tool_choice, undefined);
     assert.ok(requests[2].body.messages.at(-1).content.includes('RESPONSE QUALITY RETRY'));
   } finally {
     assistant?.close();

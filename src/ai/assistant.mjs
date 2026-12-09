@@ -359,7 +359,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         }
         let conversationalAnswer = '';
         try {
-          // Only natural-language generation uses the requested creative sampling.
+          // Natural-language output favors grounded, reliable sampling.
           const conversational = await router.complete(messages, [], { temperature: 0.7, topP: 1 });
           providerName = conversational.provider || providerName;
           const conversationalChoice = conversational.choices?.[0];
