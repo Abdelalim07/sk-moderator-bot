@@ -43,6 +43,19 @@ function conciseLines(value, maxLength, maxLines = 3) {
   return cleanPrompt(value, maxLength).split(/\r?\n/u).map(line => line.trim()).filter(Boolean).slice(0, maxLines).join('\n');
 }
 
+function assistantText(message) {
+  if (typeof message?.content === 'string') return message.content.trim();
+  if (Array.isArray(message?.content)) {
+    return message.content.map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\n').trim();
+  }
+  return '';
+}
+
+function isGenericRefusal(text) {
+  const value = String(text || '').trim();
+  return /^(?:i(?:['’]m| am) sorry[, ]{0,4}(?:but )?(?:i )?(?:can(?:not|['’]t)|won['’]t) (?:help|assist)(?: you)? with (?:that|this)(?: request)?\.?|i (?:can(?:not|['’]t)|won['’]t) (?:help|assist) with that(?: request)?\.?)(?:\s|$)/iu.test(value);
+}
+
 function responseContent(result) {
   if (!result.pendingAction) return conciseLines(result.content, 1900, 3);
   const description = cleanPrompt(result.pendingAction.description, 300);
@@ -346,7 +359,26 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
           const conversationalFinish = String(conversationalChoice?.finish_reason || '').toLowerCase();
           const conversationalBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(conversationalFinish)
             || Boolean(conversationalMessage?.refusal);
-          if (!conversationalBlocked) conversationalAnswer = cleanPrompt(conversationalMessage?.content, 1900);
+          if (!conversationalBlocked) conversationalAnswer = cleanPrompt(assistantText(conversationalMessage), 1900);
+          if (conversationalAnswer && isGenericRefusal(conversationalAnswer) && !conversationalMessage?.refusal) {
+            // Recover from the model's known canned false-refusal pattern without relaxing policy.
+            const retryMessages = [...messages, {
+              role: 'user',
+              content: 'RESPONSE QUALITY RETRY: Your previous draft was a generic canned refusal, not an explanation. Re-read the original user request above and reassess it under the same safety and permission rules. If it is allowed, answer the actual request directly using the supplied context and tools. If it is disallowed, state the specific boundary and a safe alternative in your own words. Do not repeat a generic apology.'
+            }];
+            try {
+              const retry = await router.complete(retryMessages, [], { temperature: 0.7, topP: 0.9 });
+              providerName = retry.provider || providerName;
+              const retryMessage = retry.choices?.[0]?.message;
+              const retryFinish = String(retry.choices?.[0]?.finish_reason || '').toLowerCase();
+              const retryBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(retryFinish) || Boolean(retryMessage?.refusal);
+              const retryText = assistantText(retryMessage);
+              if (!retryBlocked && retryText && !isGenericRefusal(retryText)) conversationalAnswer = cleanPrompt(retryText, 1900);
+              else conversationalAnswer = getLocalizedFallback(clean, 'provider');
+            } catch {
+              conversationalAnswer = getLocalizedFallback(clean, 'provider');
+            }
+          }
         } catch {
           // The deterministic pass is not used as a user-facing substitute for creative chat.
         }
@@ -404,8 +436,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         const summaryFinish = String(summaryChoice?.finish_reason || '').toLowerCase();
         const summaryBlocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(summaryFinish)
           || Boolean(summaryMessage?.refusal);
-        answer = !summaryBlocked && String(summaryMessage?.content || '').trim()
-          ? cleanPrompt(summaryMessage.content, 1900)
+        answer = !summaryBlocked && assistantText(summaryMessage)
+          ? cleanPrompt(assistantText(summaryMessage), 1900)
           : getLocalizedFallback(clean, 'summary');
       } catch {
         answer = getLocalizedFallback(clean, 'summary');
