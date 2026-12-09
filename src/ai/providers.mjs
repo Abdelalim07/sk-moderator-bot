@@ -323,7 +323,9 @@ function validateCompletionShape(data) {
   const choice = data?.choices?.[0];
   const message = choice?.message;
   if (!choice || !message || typeof message !== 'object') {
-    throw new Error('Provider returned a malformed chat completion (missing choice/message).');
+    const error = new Error('Provider returned a malformed chat completion (missing choice/message).');
+    error.code = 'ERR_PROVIDER_MALFORMED_COMPLETION';
+    throw error;
   }
   const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
   const content = typeof message.content === 'string'
@@ -335,10 +337,14 @@ function validateCompletionShape(data) {
   // A policy refusal/filter is a valid terminal result. Never route around it.
   if (message.refusal || ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(finish)) return data;
   if (finish === 'length') {
-    throw new Error('Provider reached its completion/reasoning token budget before finishing the response.');
+    const error = new Error('Provider reached its completion/reasoning token budget before finishing the response.');
+    error.code = 'ERR_PROVIDER_OUTPUT_LIMIT';
+    throw error;
   }
   if (!content && !toolCalls.length) {
-    throw new Error('Provider returned an empty assistant completion.');
+    const error = new Error('Provider returned an empty assistant completion.');
+    error.code = 'ERR_PROVIDER_MALFORMED_COMPLETION';
+    throw error;
   }
   return data;
 }
@@ -471,7 +477,7 @@ function normalizeAnthropicCompletion(data) {
   };
 }
 
-export function createProviderRouter({ config, db, fetchImpl = fetch }) {
+export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl = wait, random = Math.random }) {
   function normalizeSampling({ temperature = 0.7, topP = 1 } = {}) {
     const safeTemperature = Number(temperature);
     const safeTopP = Number(topP);
@@ -572,35 +578,59 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
       const providerMessages = compactSystemMessages(messages);
       const excludedProviders = new Set(Array.isArray(options?.excludeProviders) ? options.excludeProviders.map(String) : []);
       const failures = [];
+      const recordFailure = (provider, error) => {
+        const details = providerFailureDetails(provider, error, Number(error?.attempts) || 1);
+        failures.push(details);
+        console.warn('[SK AI] Provider request failed:', JSON.stringify(details));
+      };
       if (config.anthropicKey && !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools)) {
         try {
           const activeMessages = withActiveModel(providerMessages, 'Claude Sonnet 5.5 (' + config.anthropicModel + ')');
-          const result = validateCompletionShape(await anthropic(activeMessages, tools, sampling));
+          const result = await withProviderRetry('anthropic', async () =>
+            validateCompletionShape(await anthropic(activeMessages, tools, sampling)),
+          { sleepImpl, random });
           return { ...result, provider: 'anthropic' };
         } catch (error) {
-          failures.push('Anthropic: ' + String(error.message || 'unavailable'));
+          recordFailure('anthropic', error);
         }
       }
       if (config.groqKey && !excludedProviders.has('groq')) {
         try {
           const activeMessages = withActiveModel(providerMessages, config.groqModel);
-          const result = validateCompletionShape(await groq(activeMessages, tools, sampling));
+          const result = await withProviderRetry('groq', async () =>
+            validateCompletionShape(await groq(activeMessages, tools, sampling)),
+          { sleepImpl, random });
           return { ...result, provider: 'groq' };
         } catch (error) {
-          console.warn('[SK AI] Groq provider unavailable; switching to the next configured provider.');
-          failures.push('Groq: ' + String(error.message || 'unavailable'));
+          recordFailure('groq', error);
         }
       }
       if (config.cloudflareAccountId && config.cloudflareToken && !excludedProviders.has('cloudflare')) {
         try {
           const activeMessages = withActiveModel(providerMessages, config.cloudflareModel);
-          const result = validateCompletionShape(await cloudflare(activeMessages, tools, sampling));
+          const result = await withProviderRetry('cloudflare', async () =>
+            validateCompletionShape(await cloudflare(activeMessages, tools, sampling)),
+          { sleepImpl, random });
           return { ...result, provider: 'cloudflare' };
         } catch (error) {
-          failures.push('Cloudflare: ' + String(error.message || 'unavailable'));
+          recordFailure('cloudflare', error);
         }
       }
-      throw new Error(failures.join(' | ') || (excludedProviders.size ? 'No alternate AI provider is available.' : 'No free AI provider is configured.'));
+      const aggregate = new Error(failures.length
+        ? 'All configured AI providers failed: ' + failures.map(item =>
+            item.provider + ' ' + item.category + (item.status ? ' HTTP ' + item.status : '') + ': ' + item.message
+          ).join(' | ')
+        : (excludedProviders.size ? 'No alternate AI provider is available.' : 'No free AI provider is configured.'));
+      aggregate.code = 'ERR_ALL_PROVIDERS_FAILED';
+      aggregate.providerFailures = failures;
+      aggregate.failureCategory = failures.length && failures.every(item => item.category === 'authentication')
+        ? 'authentication'
+        : failures.length && failures.every(item => item.category === 'rate_limit')
+          ? 'rate_limit'
+          : failures.some(item => item.category === 'timeout' || item.category === 'network')
+            ? 'connectivity'
+            : 'provider_unavailable';
+      throw aggregate;
     },
     async classifyUntrusted(text) {
       if (!config.groqKey) return { signal: 'unavailable' };
