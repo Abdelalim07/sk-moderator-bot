@@ -76,7 +76,7 @@ export function validateSelfRepairProposal(input) {
     }
     total += change.content.length;
     if (total > 80000) throw new Error('The repair exceeds the 80,000-character limit.');
-    if (/(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|mfa\.[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|(?:DISCORD|SK_GITHUB|SK_AI_GITHUB|GROQ|ANTHROPIC|CLOUDFLARE)[A-Z0-9_]*(?:TOKEN|KEY|SECRET)\s*=\s*\S+|Authorization:\s*Bearer\s+\S+|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/iu.test(change.content)) {
+    if (/(?:\b[\w-]*(?:token|secret|api[_-]?key|password|private[_-]?key)\s*[:=]\s*[^\s,;]+|\bBearer\s+\S+|\b(?:gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|mfa\.[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]{20,})\b|Authorization:\s*(?:Bearer|Basic)\s+\S+|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/iu.test(change.content)) {
       throw new Error('The repair proposal contains credential-like content.');
     }
     return { path: filePath, content: change.content };
