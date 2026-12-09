@@ -520,7 +520,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const isConfiguredPublicChannel = !isDirectMessage && channelId === String(config.publicChatChannelId);
     const isGuildOwner = String(message.author.id) === String(guild.ownerId);
     const publicChatEnabled = isConfiguredPublicChannel && db.getAIChannelAccess(guild.id, config.publicChatChannelId, true);
-    const isAutoChatAllowed = isConfiguredPublicChannel && (publicChatEnabled || isGuildOwner);
+    const isAutoChatAllowed = (isDirectMessage && isGuildOwner) || (isConfiguredPublicChannel && (publicChatEnabled || isGuildOwner));
     const mentioned = Boolean(message.mentions?.users?.has?.(client.user.id));
     if (isDirectMessage && !isGuildOwner) return false;
     const guildConfig = getGuildConfig(guild.id) || {};
