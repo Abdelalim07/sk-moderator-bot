@@ -9,6 +9,7 @@ import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuil
 
 const port = Number(process.env.PORT || 3000);
 const root = path.join(process.cwd(), "public");
+const DEFAULT_TRACKING_CHANNEL_ID = "1580179966505787404";
 const token = String(process.env.DISCORD_TOKEN || "").trim();
 const state = {
   bot: { ready: false, status: token ? "starting" : "token-required", username: null, guilds: 0 },
@@ -252,10 +253,11 @@ const server = createServer(async (request, response) => {
         if (!body) return send(response, 400, { error: "invalid_json" });
         const patch = sanitizeConfigPatch(body);
         const config = guildConfig(match[1]);
-        if (patch.tracking?.defaultChannelId) {
+        if (patch.tracking?.defaultChannelId !== undefined) {
           const guild = bot?.client?.guilds?.cache?.get(match[1]);
           if (!guild) return send(response, 503, { error: "bot_not_ready_to_validate_tracking_channel" });
-          const channel = await guild.channels.fetch(patch.tracking.defaultChannelId).catch(() => null);
+          const candidateChannelId = patch.tracking.defaultChannelId || DEFAULT_TRACKING_CHANNEL_ID;
+          const channel = await guild.channels.fetch(candidateChannelId).catch(() => null);
           const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
           const permissions = channel && botMember ? channel.permissionsFor(botMember) : null;
           const validType = channel && channel.guildId === guild.id &&
