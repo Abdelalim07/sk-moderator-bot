@@ -1,8 +1,10 @@
 const utcDay = (date = new Date()) => date.toISOString().slice(0, 10);
 const utcMonth = (date = new Date()) => date.toISOString().slice(0, 7);
-const groqWindow = [];
+const groqWindowsByDatabase = new WeakMap();
 
 export function reserveGroqRequest(db, estimatedTokens, config, now = Date.now()) {
+  if (!db || (typeof db !== 'object' && typeof db !== 'function')) throw new TypeError('A database instance is required for Groq quota accounting.');
+  const groqWindow = groqWindowsByDatabase.get(db) || [];
   while (groqWindow.length && now - groqWindow[0].at >= 60_000) groqWindow.shift();
   const rolling = groqWindow.reduce((sum, item) => sum + item.tokens, 0);
   const nextTokens = Math.max(1, Math.ceil(estimatedTokens));
@@ -20,6 +22,7 @@ export function reserveGroqRequest(db, estimatedTokens, config, now = Date.now()
   db.incrementUsage('groq', 'requests', period, 1);
   const windowEntry = { at: now, tokens: nextTokens };
   groqWindow.push(windowEntry);
+  groqWindowsByDatabase.set(db, groqWindow);
   return { allowed: true, used: used + 1, limit: config.groqDailyLimit, windowEntry };
 }
 

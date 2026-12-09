@@ -261,6 +261,30 @@ test('Groq TPM reservations are reconciled to actual successful usage', async ()
   });
 });
 
+test('Groq rolling TPM reservations are isolated per database instance', () => {
+  const makeDatabase = () => {
+    const usage = new Map();
+    return {
+      getUsage(provider, metric, period) {
+        return Number(usage.get([provider, metric, period].join(':')) || 0);
+      },
+      incrementUsage(provider, metric, period, amount = 1) {
+        const key = [provider, metric, period].join(':');
+        usage.set(key, this.getUsage(provider, metric, period) + Number(amount));
+      }
+    };
+  };
+  const config = quotaConfig({ groqDailyLimit: 10, groqTpmLimit: 100 });
+  const now = Date.now();
+  const firstDatabase = makeDatabase();
+  const secondDatabase = makeDatabase();
+
+  assert.equal(reserveGroqRequest(firstDatabase, 75, config, now).allowed, true);
+  assert.equal(reserveGroqRequest(secondDatabase, 75, config, now).allowed, true);
+  assert.equal(reserveGroqRequest(firstDatabase, 30, config, now).allowed, false);
+  assert.equal(reserveGroqRequest(secondDatabase, 20, config, now).allowed, true);
+});
+
 test('provider router uses Groq first and Cloudflare only as fallback', async () => {
   await withDatabase(async db => {
     const config = {
