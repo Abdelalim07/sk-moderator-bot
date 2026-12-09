@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { ChannelType, PermissionFlagsBits } from "discord.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { loadState, refreshState, getState, guildConfig, persist } from "./discord-bot/storage.mjs";
@@ -171,6 +172,17 @@ function sanitizeConfigPatch(patch) {
     }
     clean.newGameDetect = next;
   }
+  if (patch.tracking !== undefined) {
+    if (!asObject(patch.tracking)) throw Object.assign(new Error("tracking must be an object"), { statusCode: 400 });
+    const next = {};
+    if (patch.tracking.defaultChannelId !== undefined) {
+      next.defaultChannelId = cleanString(patch.tracking.defaultChannelId, "tracking.defaultChannelId", 22);
+      if (next.defaultChannelId && !/^\\d{17,22}$/u.test(next.defaultChannelId)) {
+        throw Object.assign(new Error("tracking.defaultChannelId must be a Discord channel ID"), { statusCode: 400 });
+      }
+    }
+    clean.tracking = next;
+  }
   return clean;
 }
 
@@ -248,6 +260,24 @@ const server = createServer(async (request, response) => {
           for (const [name, rule] of Object.entries(patch.commands)) config.commands[name] = { ...(config.commands[name] || {}), ...rule };
         }
         if (patch.newGameDetect) config.newGameDetect = { ...(config.newGameDetect || {}), ...patch.newGameDetect };
+        if (patch.tracking?.defaultChannelId) {
+          const guild = bot?.client?.guilds?.cache?.get(match[1]);
+          if (!guild) return send(response, 503, { error: "bot_not_ready_to_validate_tracking_channel" });
+          const channel = await guild.channels.fetch(patch.tracking.defaultChannelId).catch(() => null);
+          const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
+          const permissions = channel && botMember ? channel.permissionsFor(botMember) : null;
+          const validType = channel && channel.guildId === guild.id &&
+            [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type);
+          const hasPermissions = permissions?.has([
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+          ]);
+          if (!validType || !hasPermissions) {
+            return send(response, 400, { error: "tracking_channel_invalid_or_missing_view_send_embed_permissions" });
+          }
+        }
+        if (patch.tracking) config.tracking = { ...(config.tracking || {}), ...patch.tracking };
         await persist();
         return send(response, 200, config);
       }
