@@ -1,4 +1,4 @@
-import { reserveGroqRequest, reconcileGroqRequest, reserveCloudflareRequest, estimateCloudflareNeurons, reserveAnthropicRequest, reconcileAnthropicRequest } from './quota.mjs';
+import { reserveGroqRequest, reconcileGroqRequest, releaseGroqRequest, reserveCloudflareRequest, estimateCloudflareNeurons, reserveAnthropicRequest, reconcileAnthropicRequest } from './quota.mjs';
 
 function estimateTokens(messages, tools = [], maxTokens = 450) {
   const messageCharacters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
@@ -541,6 +541,8 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       return result;
     } catch (error) {
       saveGroqRateLimits(db, error.rateLimits);
+      const usageWasReported = reconcileGroqRequest(reservation, error?.providerBody?.usage || error?.usage);
+      if (!usageWasReported) releaseGroqRequest(db, reservation);
       throw error;
     }
   }
