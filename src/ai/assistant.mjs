@@ -23,14 +23,14 @@ const READ_ONLY_TOOLS = new Set([
 ]);
 const PUBLIC_CHAT_TOOLS = new Set(['get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory']);
 const TOOL_INTENT_GROUPS = [
-  { pattern: /\\b(channel|channels|category|categories|text channel|voice channel|rename channel|delete channel|create channel|channel access)\\b|قناة|قنوات|تصنيف|صلاحيات القناة/iu, names: ['list_server_structure', 'create_text_channel', 'delete_text_channel', 'create_channel', 'manage_channel', 'delete_channel', 'set_channel_access'] },
-  { pattern: /\\b(role|roles|permission|permissions|assign role|remove role|grant role|revoke role|role edit)\\b|رتبة|رتب|صلاحيات|اعطاء رتبة|إزالة رتبة/iu, names: ['list_server_structure', 'create_role', 'delete_role', 'edit_role', 'manage_member_role', 'set_channel_access'] },
-  { pattern: /\\b(kick|ban|unban|timeout|mute|warn|moderate|moderation)\\b|طرد|حظر|باند|تايم اوت|كتم|تحذير/iu, names: ['moderate_member'] },
-  { pattern: /\\b(dm|direct message|send a message|message to|announce|announcement|notify|campaign|broadcast)\\b|رسالة خاصة|رسالة|اعلان|إعلان|إشعار|حملة/iu, names: ['send_channel_message', 'send_direct_message', 'send_role_dm_campaign'] },
-  { pattern: /\\b(fleet|duel|room|rooms|host|stop room|player sessions|game sessions|starblast room)\\b|فليت|دويَل|دويـل|روم|غرفة|لاعبين|جلسات اللعب/iu, names: ['get_fleet_rooms', 'fleet_room_action', 'fleet_host_duel', 'fleet_stop_room'] },
-  { pattern: /\\b(bot health|health check|bot status|uptime|latency|diagnostics)\\b|حالة البوت|صحة البوت|زمن الاستجابة/iu, names: ['get_bot_health'] },
-  { pattern: /\\b(public chat|ai-chat|enable public|disable public|public access)\\b|الشات العام|دردشة عامة|تفعيل الشات|تعطيل الشات/iu, names: ['set_public_chat_access'] },
-  { pattern: /\\b(remember|memory|forget|save a fact|server fact)\\b|افتكر|احفظ|تذكر|ذاكرة|امسح المعلومة/iu, names: ['remember_server_fact', 'forget_server_fact'] }
+  { pattern: /\b(channel|channels|category|categories|text channel|voice channel|rename channel|delete channel|create channel|channel access)\b|قناة|قنوات|تصنيف|صلاحيات القناة/iu, names: ['list_server_structure', 'create_text_channel', 'delete_text_channel', 'create_channel', 'manage_channel', 'delete_channel', 'set_channel_access'] },
+  { pattern: /\b(role|roles|permission|permissions|assign role|remove role|grant role|revoke role|role edit)\b|رتبة|رتب|صلاحيات|اعطاء رتبة|إزالة رتبة/iu, names: ['list_server_structure', 'create_role', 'delete_role', 'edit_role', 'manage_member_role', 'set_channel_access'] },
+  { pattern: /\b(kick|ban|unban|timeout|mute|warn|moderate|moderation)\b|طرد|حظر|باند|تايم اوت|كتم|تحذير/iu, names: ['moderate_member'] },
+  { pattern: /\b(dm|direct message|send a message|message to|announce|announcement|notify|campaign|broadcast)\b|رسالة خاصة|رسالة|اعلان|إعلان|إشعار|حملة/iu, names: ['send_channel_message', 'send_direct_message', 'send_role_dm_campaign'] },
+  { pattern: /\b(fleet|duel|room|rooms|host|stop room|player sessions|game sessions|starblast room)\b|فليت|دويَل|دويـل|روم|غرفة|لاعبين|جلسات اللعب/iu, names: ['get_fleet_rooms', 'fleet_room_action', 'fleet_host_duel', 'fleet_stop_room'] },
+  { pattern: /\b(bot health|health check|bot status|uptime|latency|diagnostics)\b|حالة البوت|صحة البوت|زمن الاستجابة/iu, names: ['get_bot_health'] },
+  { pattern: /\b(public chat|ai-chat|enable public|disable public|public access)\b|الشات العام|دردشة عامة|تفعيل الشات|تعطيل الشات/iu, names: ['set_public_chat_access'] },
+  { pattern: /\b(remember|memory|forget|save a fact|server fact)\b|افتكر|احفظ|تذكر|ذاكرة|امسح المعلومة/iu, names: ['remember_server_fact', 'forget_server_fact'] }
 ];
 
 export function selectAssistantTools(prompt, { privileged = false } = {}) {
