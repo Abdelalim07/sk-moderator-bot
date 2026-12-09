@@ -131,7 +131,7 @@ const FALLBACKS = Object.freeze({
 
 const FRENCH_HINTS = /\b(?:bonjour|salut|merci|pourquoi|comment|joueur|équipe|éclaté|frérot|t['’]es|vous|mais|avec|sans|pas|quoi|carrément|grave)\b/iu;
 const TURKISH_HINTS = /\b(?:kanka|moruk|nasılsın|nasıl|neden|oyuncu|sunucu|boş|yapma|harbi|eyvallah|değil|çok|şimdi|ne|galiba)\b/iu;
-const SPANISH_HINTS = /\b(?:hola|gracias|qué|como|cómo|juego|jugador|partida|malísima|hablas|oye|vale|tío)\b/iu;
+const SPANISH_HINTS = /\b(?:hola|gracias|como|juego|jugador|jugada|partida|hablas|oye|vale|tío|esa|fue|terrible)\b/iu;
 const PORTUGUESE_HINTS = /\b(?:olá|obrigado|obrigada|você|vocês|jogador|jogada|partida|beleza|mano|cara|não|né|joga)\b/iu;
 const GERMAN_HINTS = /\b(?:hallo|danke|hallo|danke|spieler|spiel|warum|nicht|dein|deine|für|quatsch|doch|bitte|bruder)\b/iu;
 const INDONESIAN_HINTS = /\b(?:halo|kamu|aku|saya|nggak|enggak|gimana|kenapa|main|pemain|waduh|banget|dulu|yang)\b/iu;
@@ -161,7 +161,7 @@ export function detectAssistantLanguage(value) {
   if (TURKISH_HINTS.test(text) || /[ığüşöİĞÜŞÖ]/u.test(text)) return 'tr';
   if (POLISH_HINTS.test(text) || /[ąćęłńóśźż]/iu.test(text)) return 'pl';
   if (PORTUGUESE_HINTS.test(text)) return 'pt';
-  if (SPANISH_HINTS.test(text) || /[ñ¿¡]/iu.test(text)) return 'es';
+  if (SPANISH_HINTS.test(text) || /[ñ¿¡]/iu.test(text) || text.toLowerCase().includes('qué')) return 'es';
   if (GERMAN_HINTS.test(text) || /[äöüß]/iu.test(text)) return 'de';
   if (INDONESIAN_HINTS.test(text)) return 'id';
   if (ITALIAN_HINTS.test(text)) return 'it';
