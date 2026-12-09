@@ -59,10 +59,10 @@ test('Self-repair proposal rejects protected paths, credentials and missing regr
   assert.throws(() => validateSelfRepairProposal({
     ...base,
     changes: [{ path: 'src/ai/assistant.mjs', content: 'protected' }, base.changes[1]]
-  }), /protected|outside the approved/i);
+  }), /cannot modify|outside the approved/i);
   assert.throws(() => validateSelfRepairProposal({
     ...base,
-    changes: [{ path: 'src/ai/config.mjs', content: 'token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456' }, base.changes[1]]
+    changes: [{ path: 'src/ai/config.mjs', content: 'SK_GITHUB_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456' }, base.changes[1]]
   }), /credential-like/i);
   assert.throws(() => validateSelfRepairProposal({
     ...base,
