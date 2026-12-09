@@ -423,25 +423,193 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
     const fetchImpl = async (url, options) => {
       calls += 1;
       requestBodies.push(JSON.parse(options.body));
-      if (String(url).includes('groq.com')) return new Response(JSON.stringify({ error: { message: 'limited' } }), { status: 429 });
+      if (String(url).includes('groq.com')) return new Response(JSON.stringify({ error: { message: 'limited' } }), { status: 429, headers: { 'retry-after': '0' } });
       return new Response(JSON.stringify({ choices: [{ message: { content: 'fallback answer' } }], usage: { prompt_tokens: 100, completion_tokens: 50 } }), { status: 200 });
     };
-    const router = createProviderRouter({ config, db, fetchImpl });
+    const router = createProviderRouter({ config, db, fetchImpl, sleepImpl: async () => {}, random: () => 0.5 });
     const result = await router.complete([{ role: 'user', content: 'hello' }], [], { temperature: 1.1, topP: 0.95 });
     assert.equal(result.provider, 'cloudflare');
     assert.equal(result.choices[0].message.content, 'fallback answer');
     assert.equal(db.getUsage('cloudflare', 'neurons', new Date().toISOString().slice(0, 10)), estimateCloudflareNeurons(100, 50, config));
-    assert.equal(calls, 2);
+    assert.equal(calls, 3, 'Groq gets one bounded retry before Cloudflare fallback.');
     assert.equal(requestBodies[0].max_completion_tokens, 50);
     assert.equal(requestBodies[0].max_tokens, undefined);
     assert.equal(requestBodies[0].reasoning_effort, 'low');
     assert.equal(requestBodies[0].include_reasoning, false);
     assert.equal(requestBodies[0].temperature, 1.1);
     assert.equal(requestBodies[0].top_p, 0.95);
-    assert.equal(requestBodies[1].max_tokens, 50);
-    assert.equal(requestBodies[1].max_completion_tokens, undefined);
-    assert.equal(requestBodies[1].temperature, 1.1);
-    assert.equal(requestBodies[1].top_p, 0.95);
+    assert.deepEqual(requestBodies[1], requestBodies[0]);
+    assert.equal(requestBodies[2].max_tokens, 50);
+    assert.equal(requestBodies[2].max_completion_tokens, undefined);
+    assert.equal(requestBodies[2].temperature, 1.1);
+    assert.equal(requestBodies[2].top_p, 0.95);
+  });
+});
+
+test('provider retries a transient timeout once, then accepts the primary provider recovery', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'mock-groq-key', groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: '', cloudflareToken: '', cloudflareModel: '',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    let calls = 0;
+    const delays = [];
+    const router = createProviderRouter({
+      config, db, sleepImpl: async ms => delays.push(ms), random: () => 0,
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) throw new DOMException('request timed out', 'TimeoutError');
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Recovered after timeout.' } }],
+          usage: { prompt_tokens: 50, completion_tokens: 12 }
+        });
+      }
+    });
+    const result = await router.complete([{ role: 'user', content: 'hello' }], []);
+    assert.equal(result.provider, 'groq');
+    assert.equal(result.choices[0].message.content, 'Recovered after timeout.');
+    assert.equal(calls, 2);
+    assert.deepEqual(delays, [150]);
+  });
+});
+
+test('provider honors Retry-After on HTTP 429 before its single retry', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'mock-groq-key', groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: '', cloudflareToken: '', cloudflareModel: '',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    let calls = 0;
+    const delays = [];
+    const router = createProviderRouter({
+      config, db, sleepImpl: async ms => delays.push(ms), random: () => 0.9,
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
+          status: 429, headers: { 'content-type': 'application/json', 'retry-after': '0.025' }
+        });
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Rate-limit recovery.' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 10 }
+        });
+      }
+    });
+    const result = await router.complete([{ role: 'user', content: 'hello' }], []);
+    assert.equal(result.provider, 'groq');
+    assert.equal(result.choices[0].message.content, 'Rate-limit recovery.');
+    assert.equal(calls, 2);
+    assert.deepEqual(delays, [25]);
+  });
+});
+
+test('provider retries a transient HTTP 5xx once but does not retry invalid credentials', async () => {
+  await withDatabase(async db => {
+    const base = {
+      groqKey: 'mock-groq-key', groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: '', cloudflareToken: '', cloudflareModel: '',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    let transientCalls = 0;
+    const transientRouter = createProviderRouter({
+      config: base, db, sleepImpl: async () => {}, random: () => 0,
+      fetchImpl: async () => {
+        transientCalls += 1;
+        if (transientCalls === 1) return Response.json({ error: { message: 'upstream unavailable' } }, { status: 503 });
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Recovered from 503.' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 10 }
+        });
+      }
+    });
+    const recovered = await transientRouter.complete([{ role: 'user', content: 'hello' }], []);
+    assert.equal(recovered.provider, 'groq');
+    assert.equal(transientCalls, 2);
+
+    let authCalls = 0;
+    const authRouter = createProviderRouter({
+      config: { ...base, cloudflareAccountId: 'cf-account', cloudflareToken: 'cf-token', cloudflareModel: '@cf/test/model' },
+      db, sleepImpl: async () => {},
+      fetchImpl: async () => {
+        authCalls += 1;
+        return Response.json({ error: { message: 'invalid bearer token=never-log-this-secret' } }, { status: 401 });
+      }
+    });
+    await assert.rejects(authRouter.complete([{ role: 'user', content: 'hello' }], []), error => {
+      assert.equal(error.code, 'ERR_ALL_PROVIDERS_FAILED');
+      assert.deepEqual(error.providerFailures.map(item => item.category), ['authentication', 'authentication']);
+      assert.equal(error.providerFailures[0].attempts, 1);
+      assert.doesNotMatch(error.message, /never-log-this-secret|mock-groq-key|cf-token/u);
+      return true;
+    });
+    assert.equal(authCalls, 2, '401 is not retried; the second call is the configured fallback provider.');
+  });
+});
+
+test('malformed successful provider payload is retried once before fallback is considered', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'mock-groq-key', groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: '', cloudflareToken: '', cloudflareModel: '',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    let calls = 0;
+    const router = createProviderRouter({
+      config, db, sleepImpl: async () => {},
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) return Response.json({ choices: [] });
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Valid retry response.' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 10 }
+        });
+      }
+    });
+    const result = await router.complete([{ role: 'user', content: 'hello' }], []);
+    assert.equal(result.choices[0].message.content, 'Valid retry response.');
+    assert.equal(result.provider, 'groq');
+    assert.equal(calls, 2);
+  });
+});
+
+test('all configured providers failing returns sanitized diagnostics with bounded attempts', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'mock-groq-key', groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: 'cf-account', cloudflareToken: 'cf-token', cloudflareModel: '@cf/test/model',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    let calls = 0;
+    const router = createProviderRouter({
+      config, db, sleepImpl: async () => {},
+      fetchImpl: async url => {
+        calls += 1;
+        const groq = String(url).includes('groq.com');
+        return Response.json({ error: { message: 'temporary upstream error token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456' } }, {
+          status: groq ? 503 : 502
+        });
+      }
+    });
+    await assert.rejects(router.complete([{ role: 'user', content: 'hello' }], []), error => {
+      assert.equal(error.code, 'ERR_ALL_PROVIDERS_FAILED');
+      assert.equal(error.providerFailures.length, 2);
+      assert.deepEqual(error.providerFailures.map(item => item.attempts), [2, 2]);
+      assert.deepEqual(error.providerFailures.map(item => item.category), ['transient_http', 'transient_http']);
+      assert.doesNotMatch(error.message, /ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456|mock-groq-key|cf-token/u);
+      return true;
+    });
+    assert.equal(calls, 4, 'each configured provider gets at most one retry');
   });
 });
 
