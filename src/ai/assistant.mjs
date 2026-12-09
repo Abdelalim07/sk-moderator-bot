@@ -21,6 +21,28 @@ const READ_ONLY_TOOLS = new Set([
   'get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory',
   'list_server_structure', 'get_fleet_rooms', 'get_bot_health'
 ]);
+const PUBLIC_CHAT_TOOLS = new Set(['get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory']);
+const TOOL_INTENT_GROUPS = [
+  { pattern: /\\b(channel|channels|category|categories|text channel|voice channel|rename channel|delete channel|create channel|channel access)\\b|قناة|قنوات|تصنيف|صلاحيات القناة/iu, names: ['list_server_structure', 'create_text_channel', 'delete_text_channel', 'create_channel', 'manage_channel', 'delete_channel', 'set_channel_access'] },
+  { pattern: /\\b(role|roles|permission|permissions|assign role|remove role|grant role|revoke role|role edit)\\b|رتبة|رتب|صلاحيات|اعطاء رتبة|إزالة رتبة/iu, names: ['list_server_structure', 'create_role', 'delete_role', 'edit_role', 'manage_member_role', 'set_channel_access'] },
+  { pattern: /\\b(kick|ban|unban|timeout|mute|warn|moderate|moderation)\\b|طرد|حظر|باند|تايم اوت|كتم|تحذير/iu, names: ['moderate_member'] },
+  { pattern: /\\b(dm|direct message|send a message|message to|announce|announcement|notify|campaign|broadcast)\\b|رسالة خاصة|رسالة|اعلان|إعلان|إشعار|حملة/iu, names: ['send_channel_message', 'send_direct_message', 'send_role_dm_campaign'] },
+  { pattern: /\\b(fleet|duel|room|rooms|host|stop room|player sessions|game sessions|starblast room)\\b|فليت|دويَل|دويـل|روم|غرفة|لاعبين|جلسات اللعب/iu, names: ['get_fleet_rooms', 'fleet_room_action', 'fleet_host_duel', 'fleet_stop_room'] },
+  { pattern: /\\b(bot health|health check|bot status|uptime|latency|diagnostics)\\b|حالة البوت|صحة البوت|زمن الاستجابة/iu, names: ['get_bot_health'] },
+  { pattern: /\\b(public chat|ai-chat|enable public|disable public|public access)\\b|الشات العام|دردشة عامة|تفعيل الشات|تعطيل الشات/iu, names: ['set_public_chat_access'] },
+  { pattern: /\\b(remember|memory|forget|save a fact|server fact)\\b|افتكر|احفظ|تذكر|ذاكرة|امسح المعلومة/iu, names: ['remember_server_fact', 'forget_server_fact'] }
+];
+
+export function selectAssistantTools(prompt, { privileged = false } = {}) {
+  const selected = new Set(PUBLIC_CHAT_TOOLS);
+  if (privileged) {
+    const text = String(prompt || '');
+    for (const group of TOOL_INTENT_GROUPS) {
+      if (group.pattern.test(text)) for (const name of group.names) selected.add(name);
+    }
+  }
+  return AI_TOOL_ALLOWLIST.filter(tool => selected.has(tool.function.name));
+}
 
 function confirmationComponents(pendingAction) {
   return [new ActionRowBuilder().addComponents(
@@ -266,6 +288,16 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
 
   async function ask({ guild, channel, actorId, prompt, discordMentions = { people: [], channels: [], roles: [] } }) {
     const isGuildOwner = String(actorId) === String(guild.ownerId);
+    let actorMember = null;
+    if (!isGuildOwner) {
+      try {
+        actorMember = await guild.members.fetch({ user: actorId, force: true });
+      } catch {
+        actorMember = null;
+      }
+    }
+    const actorIsPrivileged = isGuildOwner || isAdminMember(actorMember, guild, getGuildConfig, isAdmin);
+    const requestTools = selectAssistantTools(prompt, { privileged: actorIsPrivileged });
     const mentionSummary = [
       ...(discordMentions.people || []).map(item => 'person ' + item.label),
       ...(discordMentions.channels || []).map(item => 'channel ' + item.label),
@@ -327,7 +359,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       let completion;
       try {
         // The tool-routing pass is deterministic so the model cannot freestyle tool arguments.
-        completion = await router.complete(messages, AI_TOOL_ALLOWLIST, { temperature: 0, topP: 1 });
+        completion = await router.complete(messages, requestTools, { temperature: 0, topP: 1 });
       } catch {
         const answer = getLocalizedFallback(clean, 'provider');
         saveHistory(historyKey, [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY), historyScope);

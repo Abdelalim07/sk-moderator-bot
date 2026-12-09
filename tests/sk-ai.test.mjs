@@ -13,7 +13,7 @@ import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter } from '../src/ai/providers.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
-import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal } from '../src/ai/assistant.mjs';
+import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools } from '../src/ai/assistant.mjs';
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
@@ -289,6 +289,20 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
     assert.equal(requestBodies[1].temperature, 1.1);
     assert.equal(requestBodies[1].top_p, 0.95);
   });
+});
+
+test('assistant tool schemas are scoped to public capabilities and privileged request intent', () => {
+  const publicTools = selectAssistantTools('Show me Fleet rooms, server health, and role permissions.', { privileged: false });
+  const publicNames = publicTools.map(tool => tool.function.name);
+  assert.deepEqual(publicNames, ['get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory']);
+  const adminFleet = selectAssistantTools('Show the active Fleet rooms and host a duel.', { privileged: true }).map(tool => tool.function.name);
+  assert.ok(adminFleet.includes('get_fleet_rooms'));
+  assert.ok(adminFleet.includes('fleet_host_duel'));
+  assert.ok(!adminFleet.includes('moderate_member'));
+  const adminRoles = selectAssistantTools('Assign a role and update channel permissions.', { privileged: true }).map(tool => tool.function.name);
+  assert.ok(adminRoles.includes('manage_member_role'));
+  assert.ok(adminRoles.includes('set_channel_access'));
+  assert.ok(!adminRoles.includes('fleet_stop_room'));
 });
 
 test('generic canned model refusals are identified for response-quality recovery', () => {

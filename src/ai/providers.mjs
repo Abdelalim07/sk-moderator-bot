@@ -1,8 +1,10 @@
 import { reserveGroqRequest, reconcileGroqRequest, reserveCloudflareRequest, estimateCloudflareNeurons } from './quota.mjs';
 
-function estimateTokens(messages, maxTokens = 450) {
-  const characters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
-  return Math.ceil(characters / 2) + maxTokens + 800;
+function estimateTokens(messages, tools = [], maxTokens = 450) {
+  const messageCharacters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
+  const toolCharacters = Array.isArray(tools) && tools.length ? JSON.stringify(tools).length : 0;
+  // Conservative multilingual estimate; tool schemas are part of the provider prompt too.
+  return Math.ceil((messageCharacters + toolCharacters) / 2.75) + maxTokens + 400;
 }
 
 function estimateInputTokens(messages) {
@@ -202,7 +204,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch }) {
 
   async function groq(messages, tools, sampling) {
     if (!config.groqKey) throw new Error('Groq API key is not configured.');
-    const reservation = reserveGroqRequest(db, estimateTokens(messages, config.maxOutputTokens), config);
+    const reservation = reserveGroqRequest(db, estimateTokens(messages, tools, config.maxOutputTokens), config);
     if (!reservation.allowed) throw new Error(reservation.reason);
     try {
       const isGptOss = String(config.groqModel).startsWith('openai/gpt-oss-');
