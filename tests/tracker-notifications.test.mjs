@@ -16,7 +16,8 @@ test('tracker destination keeps explicit per-tracker channel and otherwise uses 
   config.tracking.defaultChannelId = '1580179966505787405';
   assert.equal(trackerDestinationChannelId(legacyDefaultTracker, config), '1580179966505787405');
   assert.equal(trackerDestinationChannelId({ channelId: '123456789012345678' }, config), '123456789012345678');
-  assert.equal(trackerDestinationChannelId({}, {}), '');
+  assert.equal(trackerDestinationChannelId({}, {}), '1580179966505787404');
+  assert.equal(trackerDestinationChannelId({ sourceChannelId: '987654321098765432' }, { tracking: { defaultChannelId: '' } }), '1580179966505787404');
 });
 
 test('Join Game accepts only HTTPS links on trusted Starblast or SK serverlist hosts', () => {
