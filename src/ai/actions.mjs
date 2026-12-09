@@ -4,7 +4,7 @@ const pending = new Map();
 const ACTION_ALLOWLIST = new Set([
   'create_text_channel', 'create_channel', 'delete_text_channel', 'delete_channel', 'manage_channel', 'set_channel_access', 'send_channel_message', 'send_direct_message', 'send_role_dm_campaign', 'manage_member_role',
   'create_role', 'edit_role', 'delete_role', 'moderate_member', 'remember_server_fact', 'forget_server_fact',
-  'fleet_room_action', 'fleet_stop_room', 'fleet_host_duel', 'create_code_change_pr', 'rollback_code_change_pr'
+  'fleet_room_action', 'fleet_stop_room', 'fleet_host_duel', 'create_code_change_pr', 'rollback_code_change_pr', 'set_public_chat_access'
 ]);
 
 function digest(value) {
@@ -55,6 +55,7 @@ function describeAction(action, args) {
   if (action === 'forget_server_fact') return 'Delete server memory [' + args.key + ']';
   if (action === 'create_code_change_pr') return 'Create owner-review code PR: ' + args.title + ' (' + (Array.isArray(args.changes) ? args.changes.length : 0) + ' approved files)';
   if (action === 'rollback_code_change_pr') return 'Create rollback PR for merged code PR #' + args.pullNumber + '; no merge will occur automatically';
+  if (action === 'set_public_chat_access') return (args.enabled ? 'Enable' : 'Disable') + ' public AI chat in #' + (args.channelName || 'ai-chat');
   return 'Execute an administrative action';
 }
 

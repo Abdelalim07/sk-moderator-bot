@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ChannelType, PermissionFlagsBits } from 'discord.js';
+import { AuditLogEvent, ChannelType, PermissionFlagsBits } from 'discord.js';
 import { createPendingAction } from './actions.mjs';
 import { resolveRoleOperations, roleHierarchyError, applyRoleOperations, withRoleMutationLock } from '../../discord-bot/role-management.mjs';
 import { createFleetClient } from './fleet.mjs';
@@ -126,11 +126,27 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     type: 'function',
     function: {
       name: 'set_public_chat_access',
-      description: 'Enable or disable unrestricted chat in the configured #ai-chat channel. This changes only the bot access exception, not Discord permission overwrites. Only the actual Discord server owner may use it. Execute only when the verified owner explicitly asks to turn public chat on or off.',
+      description: 'Enable or disable unrestricted AI chat in configured #ai-chat. Allowed for the actual guild owner or native Discord Administrators; admins always confirm, owner confirms unless auto-confirm is ON. Changes bot access only, not Discord overwrites. Use only on explicit request.',
       parameters: {
         type: 'object',
         properties: { enabled: { type: 'boolean', description: 'true enables all server members to chat in #ai-chat without mentioning the bot; false disables that public exception. The actual server owner can still use the channel.' } },
         required: ['enabled'],
+        additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_member_name_change_audit',
+      description: 'Read only server nickname-change audit entries for one named member. Owner/native Discord Administrator only; SK Moderator needs View Audit Log. Defaults to the last 24 hours (“today”), supports 1–168 hours, and returns moderator, old/new nickname, timestamp and reason.',
+      parameters: {
+        type: 'object',
+        properties: {
+          member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Current display name, username, or exact Discord member mention.' },
+          lookback_hours: { type: 'integer', minimum: 1, maximum: 168, description: 'How far back to search; use 24 for today / the last day.' }
+        },
+        required: ['member_name'],
         additionalProperties: false
       }
     }
@@ -520,6 +536,19 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const pullNumber = Number(args.pull_number ?? args.pullNumber);
     if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) throw new Error('Provide a valid merged pull request number.');
     return { args: { pullNumber }, actor, botMember, config };
+  }
+  if (action === 'set_public_chat_access') {
+    if (!serverAdmin) throw new Error('A verified server owner or a member with the native Discord Administrator permission is required to change public AI chat.');
+    if (typeof args.enabled !== 'boolean') throw new Error('Choose whether public chat should be enabled or disabled.');
+    const channelId = String(args.channelId || context.publicChatChannelId || '').trim();
+    if (!/^\d{17,22}$/u.test(channelId)) throw new Error('The configured public AI chat channel ID is missing or invalid. No setting was changed.');
+    let channel = guild.channels?.cache?.get?.(channelId) || null;
+    if (!channel && typeof guild.channels?.fetch === 'function') channel = await guild.channels.fetch(channelId, { force: true }).catch(() => null);
+    const isTextChannel = channel && [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type);
+    if (!channel || String(channel.guildId || channel.guild?.id || '') !== String(guild.id) || !isTextChannel) {
+      throw new Error('The configured public AI chat channel could not be verified in this server. No setting was changed.');
+    }
+    return { args: { enabled: args.enabled, channelId, channelName: String(channel.name || context.publicChatChannelName || 'ai-chat') }, actor, botMember, config };
   }
   if (!serverAdmin && !fleetRoomAction) throw new Error('Administrator access is required for this action.');
 
@@ -1026,30 +1055,51 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
           : 'Owner auto-confirm is OFF. Consequential write actions require a confirmation button before execution.' }
       };
     }
-    if (name === 'set_public_chat_access') {
+    if (name === 'get_member_name_change_audit') {
       const guild = context.guild;
-      if (!guild?.id || String(context.actorId) !== String(guild.ownerId)) {
-        throw new Error('Only the actual Discord server owner can change public AI chat access.');
+      if (!guild?.id || typeof guild.fetchAuditLogs !== 'function') throw new Error('Discord audit-log access is unavailable for this server.');
+      await requireServerAdministrator(guild, context.actorId);
+      const botMember = await guild.members.fetchMe({ force: true });
+      if (!hasPermission(botMember, PermissionFlagsBits.ViewAuditLog)) {
+        throw new Error('SK Moderator is missing the Discord View Audit Log permission. Grant it to the bot, then retry; no audit data was read.');
       }
-      if (typeof args.enabled !== 'boolean') throw new Error('Choose whether public chat should be enabled or disabled.');
-      const channelId = String(publicChatChannelId || '').trim();
-      const channel = guild.channels?.cache?.get?.(channelId)
-        || await guild.channels?.fetch?.(channelId, { force: true }).catch(() => null);
-      const isTextChannel = channel && [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type);
-      if (!channel || String(channel.guildId || channel.guild?.id || '') !== String(guild.id) || !isTextChannel) {
-        throw new Error('The configured public chat channel could not be verified in this server. No setting was changed.');
+      const member = args.memberId
+        ? await guild.members.fetch({ user: String(args.memberId), force: true })
+        : await resolveMemberByName(guild, args.member_name || args.memberName);
+      const lookbackHours = args.lookback_hours === undefined ? 24 : Number(args.lookback_hours);
+      if (!Number.isInteger(lookbackHours) || lookbackHours < 1 || lookbackHours > 168) throw new Error('Audit lookback must be between 1 and 168 hours.');
+      let auditLogs;
+      try {
+        auditLogs = await guild.fetchAuditLogs({ type: AuditLogEvent.MemberUpdate, limit: 100 });
+      } catch {
+        throw new Error('Discord rejected the audit-log request. Confirm SK Moderator has View Audit Log and try again.');
       }
-      if (typeof db?.setAIChannelEnabled !== 'function') throw new Error('Persistent channel access storage is unavailable. No setting was changed.');
-      db.setAIChannelEnabled(guild.id, channelId, args.enabled, context.actorId);
-      db.audit?.({ guildId: guild.id, actorId: context.actorId, action: 'set-public-ai-chat-access', status: 'completed', details: { channelId, enabled: args.enabled } });
+      const entries = collectionValues(auditLogs?.entries);
+      const cutoff = Date.now() - lookbackHours * 60 * 60 * 1000;
+      const matches = entries.filter(entry => {
+        const targetId = String(entry.targetId || entry.target?.id || '');
+        const timestamp = Number(entry.createdTimestamp || entry.createdAt?.getTime?.() || 0);
+        const nicknameChanged = Array.isArray(entry.changes) && entry.changes.some(change => ['nick', 'nickname'].includes(String(change.key || '').toLowerCase()));
+        return targetId === String(member.id) && timestamp >= cutoff && nicknameChanged;
+      }).sort((a, b) => Number(b.createdTimestamp || 0) - Number(a.createdTimestamp || 0)).slice(0, 5);
       return {
-        status: 'executed',
-        ownerDirectExecution: true,
-        result: {
-          message: args.enabled
-            ? 'Public AI chat is enabled in #' + String(channel.name || publicChatChannelName) + '. All server members can chat without mentioning the bot.'
-            : 'Public AI chat is disabled in #' + String(channel.name || publicChatChannelName) + '. Only the server owner and separately authorized AI users can continue using the assistant there.'
-        }
+        found: matches.length > 0,
+        member: member.displayName || member.user?.username || member.user?.tag || member.id,
+        lookbackHours,
+        entriesScanned: entries.length,
+        matches: matches.map(entry => {
+          const change = entry.changes.find(item => ['nick', 'nickname'].includes(String(item.key || '').toLowerCase()));
+          const executorId = String(entry.executorId || entry.executor?.id || '');
+          return {
+            moderator: entry.executor?.tag || entry.executor?.username || entry.executor?.globalName || (executorId ? 'Unknown Discord user' : 'Unknown / unavailable executor'),
+            moderatorMention: executorId ? '<@' + executorId + '>' : null,
+            oldNickname: change?.old ?? null,
+            newNickname: change?.new ?? null,
+            changedAt: new Date(Number(entry.createdTimestamp || entry.createdAt?.getTime?.() || 0)).toISOString(),
+            reason: entry.reason || null
+          };
+        }),
+        note: matches.length ? null : (entries.length >= 100 ? 'No matching nickname change was found in the newest 100 member-update audit entries; older entries may have been truncated.' : 'No matching server nickname change was found in this time window.')
       };
     }
     if (name === 'get_server_overview') {
@@ -1183,7 +1233,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, f
     }
 
     const actionName = name;
-    const actionContext = { ...context, getGuildConfig, isAdmin };
+    const actionContext = { ...context, getGuildConfig, isAdmin, publicChatChannelId, publicChatChannelName };
     const validated = await validateAction(actionContext, actionName, args, db, getFleetClient);
     const isGuildOwner = String(context.actorId) === String(context.guild.ownerId);
     const ownerAutoConfirm = isGuildOwner && db?.getOwnerAutoConfirm?.(context.guild.id) === true;
@@ -1239,6 +1289,14 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
   }
   if (item.action === 'rollback_code_change_pr') {
     return createCodeChangeRollbackPullRequest({ guild, actorId, pullNumber: validated.args.pullNumber });
+  }
+  if (item.action === 'set_public_chat_access') {
+    if (typeof db?.setAIChannelEnabled !== 'function') throw new Error('Persistent channel access storage is unavailable. No setting was changed.');
+    db.setAIChannelEnabled(guild.id, validated.args.channelId, validated.args.enabled, actorId);
+    db.audit?.({ guildId: guild.id, actorId, action: 'set-public-ai-chat-access', status: 'completed', details: { channelId: validated.args.channelId, enabled: validated.args.enabled } });
+    return { message: validated.args.enabled
+      ? 'Public AI chat is enabled in #' + validated.args.channelName + '. All server members can chat there without mentioning the bot.'
+      : 'Public AI chat is disabled in #' + validated.args.channelName + '. Only separately authorized AI users can continue using the assistant there.' };
   }
   if (item.action === 'create_text_channel') {
     const channel = await guild.channels.create({
