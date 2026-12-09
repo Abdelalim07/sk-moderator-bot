@@ -676,7 +676,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const createdPullRequest = outcome.ok ? outcome.result?.pullRequest : null;
     const approvalRequest = outcome.ok ? outcome.result?.approvalRequest : null;
     const pullRequestLine = createdPullRequest?.number
-      ? '\\nPR #' + createdPullRequest.number + ': ' + createdPullRequest.url
+      ? '\nPR #' + createdPullRequest.number + ': ' + createdPullRequest.url
       : '';
     const responseText = approvalRequest
       ? 'Repair PR created and CI passed. Review the GitHub diff before approving. Nothing has been merged or deployed yet.' + pullRequestLine
