@@ -13,6 +13,8 @@ import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { inferRoleDMCampaignIntent } from './campaigns.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
+import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engineering.mjs';
+import { redactRuntimeText } from './error-store.mjs';
 
 const MAX_HISTORY = 16;
 const HISTORY_TTL_MS = 30 * 60_000;
@@ -194,6 +196,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
 
   const db = await openAIDatabase(dataRoot);
   const router = createProviderRouter({ config, db, fetchImpl });
+  const toolExecutionMetrics = createRollingOutcomeMetrics({ capacity: 512 });
   const webResearch = createWebResearch({
     config,
     db,
@@ -207,10 +210,23 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     campaignCooldownMs: config.dmCampaignCooldownMs,
     campaignMaxRecipients: config.dmCampaignMaxRecipients,
     publicChatChannelId: config.publicChatChannelId,
-    publicChatChannelName: config.publicChatChannelName
+    publicChatChannelName: config.publicChatChannelName,
+    providerHealthSnapshot: () => ({
+      ...router.getHealthSnapshot(),
+      toolExecution: toolExecutionMetrics.snapshot()
+    })
   });
   const history = new Map();
-  const requestTimes = new Map();
+  const userRateLimiter = createSlidingWindowCounter({
+    limit: USER_RATE_LIMIT,
+    windowMs: USER_RATE_WINDOW_MS,
+    maxKeys: 2000
+  });
+  const guildRateLimiter = createSlidingWindowCounter({
+    limit: config.guildRequestLimit,
+    windowMs: USER_RATE_WINDOW_MS,
+    maxKeys: 1000
+  });
 
   async function canAccess(guild, actorId, channelId) {
     const access = db.getGuildAIAccess(guild.id);
@@ -264,19 +280,16 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
   }
 
   function rateAllowed(guildId, userId) {
-    const key = String(guildId) + ':' + String(userId);
     const now = Date.now();
-    const prior = (requestTimes.get(key) || []).filter(at => now - at < USER_RATE_WINDOW_MS);
-    if (prior.length >= USER_RATE_LIMIT) {
-      requestTimes.set(key, prior);
+    const userReservation = userRateLimiter.reserve(String(guildId) + ':' + String(userId), 1, now);
+    if (!userReservation.allowed) return false;
+    const guildReservation = guildRateLimiter.reserve(String(guildId), 1, now);
+    if (!guildReservation.allowed) {
+      userRateLimiter.rollback(userReservation);
       return false;
     }
-    prior.push(now);
-    requestTimes.set(key, prior);
-    if (requestTimes.size > 500) {
-      const oldest = [...requestTimes.entries()].sort((a, b) => (a[1].at(-1) || 0) - (b[1].at(-1) || 0));
-      for (const [oldKey] of oldest.slice(0, 100)) requestTimes.delete(oldKey);
-    }
+    userRateLimiter.commit(userReservation);
+    guildRateLimiter.commit(guildReservation);
     return true;
   }
 
@@ -382,8 +395,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       } catch (error) {
         await selfRepair.recordRuntimeError(error, 'ai-provider-request', guild.id);
         const answer = getLocalizedFallback(clean, 'provider');
-        saveHistory(historyKey, [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: answer }].slice(-MAX_HISTORY), historyScope);
-        console.warn('[SK AI] Provider request failed; localized fallback returned.');
+        // A failed provider turn is not conversation content. Keep the last verified
+        // history intact so a later retry does not teach the model that an outage reply
+        // was part of the actual conversation.
         return { content: answer, pendingAction, provider: providerName, degraded: true };
       }
       providerName = completion.provider || providerName;
@@ -463,6 +477,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       messages.push(assistantMessage);
       for (const call of toolCalls.slice(0, 4)) {
         const name = String(call.function?.name || '');
+        const toolStartedAt = performance.now();
         let result;
         try {
           if (pendingAction && !READ_ONLY_TOOLS.has(name)) {
@@ -476,6 +491,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             isAdmin,
             discordMentions
           });
+          toolExecutionMetrics.record(!Boolean(result?.error), Math.max(0, performance.now() - toolStartedAt));
           if (result?.status === 'executed' && result?.result?.message) completedActionMessage = String(result.result.message).slice(0, 700);
           if (result?.pendingAction) {
             pendingAction = result.pendingAction;
@@ -488,6 +504,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             });
           }
         } catch (error) {
+          toolExecutionMetrics.record(false, Math.max(0, performance.now() - toolStartedAt));
           await selfRepair.recordRuntimeError(error, 'ai-tool-' + name, guild.id);
           result = { error: String(error.message || 'Tool execution failed.').slice(0, 300) };
         }
@@ -563,25 +580,33 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     if (!(await canAccess(guild, message.author.id, channelId))) return true;
     const discordMentions = isDirectMessage ? { people: [], channels: [], roles: [] } : await collectDiscordMentions(message, client.user.id);
     const prompt = resolveDiscordMentionText(message.content, discordMentions, client.user.id);
+    let result;
     try {
-      const result = await ask({
+      result = await ask({
         guild,
         channel: message.channel,
         actorId: message.author.id,
         prompt,
         discordMentions
       });
+    } catch (error) {
+      await selfRepair.recordRuntimeError(error, 'ai-message-handler', guild.id);
+      result = {
+        content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
+        pendingAction: null
+      };
+    }
+    // Send exactly once. A failed Discord acknowledgement/delivery must never trigger
+    // a second reply attempt, because the first request may already have reached Discord.
+    try {
       await message.reply({
         content: responseContent(result),
         components: result.pendingAction ? confirmationComponents(result.pendingAction) : [],
         allowedMentions: { parse: [] }
       });
     } catch (error) {
-      await selfRepair.recordRuntimeError(error, 'ai-message-handler', guild.id);
-      await message.reply({
-        content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
-        allowedMentions: { parse: [] }
-      }).catch(() => {});
+      await selfRepair.recordRuntimeError(error, 'ai-message-delivery', guild.id);
+      console.warn('[SK AI] Discord message delivery failed; no duplicate reply was attempted:', redactRuntimeText(error?.message || 'Discord message delivery failed', 180));
     }
     return true;
   }
@@ -716,6 +741,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     if (interaction.commandName !== 'ai') return false;
 
     await interaction.deferReply({ ephemeral: true });
+    let payload;
     try {
       const prompt = interaction.options.getString('prompt');
       const result = await ask({
@@ -724,16 +750,24 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         actorId: interaction.user.id,
         prompt
       });
-      await interaction.editReply({
+      payload = {
         content: responseContent(result),
         components: result.pendingAction ? confirmationComponents(result.pendingAction) : [],
         allowedMentions: { parse: [] }
-      });
+      };
     } catch (error) {
-      await interaction.editReply({
+      await selfRepair.recordRuntimeError(error, 'ai-slash-handler', interaction.guild.id);
+      payload = {
         content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
         allowedMentions: { parse: [] }
-      });
+      };
+    }
+    try {
+      await interaction.editReply(payload);
+    } catch (error) {
+      // Do not attempt a second editReply: the original edit can have succeeded remotely.
+      await selfRepair.recordRuntimeError(error, 'ai-slash-delivery', interaction.guild.id);
+      console.warn('[SK AI] Slash response delivery failed; no duplicate edit was attempted:', redactRuntimeText(error?.message || 'Discord slash response delivery failed', 180));
     }
     return true;
   }
@@ -745,7 +779,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     recordRuntimeError: selfRepair.recordRuntimeError,
     close() {
       history.clear();
-      requestTimes.clear();
+      toolExecutionMetrics.clear();
+      userRateLimiter.clear();
+      guildRateLimiter.clear();
       selfRepair.close();
       db.close();
     }

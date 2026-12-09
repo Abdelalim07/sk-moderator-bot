@@ -72,47 +72,47 @@ export const AI_DEFAULT_INSTRUCTIONS = SYSTEM_INSTRUCTION;
 
 const FALLBACKS = Object.freeze({
   en: Object.freeze({
-    provider: ['ngl, the connection just threw the match. try that again in a moment', 'hold up, the signal got farmed. give it another shot'],
+    provider: ['all configured AI providers failed. no action was executed; try again shortly.'],
     blocked: ['not touching that one. bring me a cleaner play', 'nah, that request is getting benched'],
     empty: ['the model returned absolutely nothing. even a bot can have a skill issue', 'blank response. spectacular contribution from the servers'],
     summary: ['the tools returned a result, but the summary failed. check the action status before assuming anything happened', 'i got the tool result, but the recap dropped. no extra action was taken']
   }),
   ru: Object.freeze({
-    provider: ['чел, соединение сдохло в самый нужный момент. попробуй ещё раз', 'сервера не вывезли этот раунд. повтори чуть позже'],
+    provider: ['все настроенные AI-провайдеры сейчас недоступны. никаких действий не выполнено; попробуй позже'],
     blocked: ['не, с таким запросом мимо. давай нормальный вариант', 'этот мув отправляется на скамейку'],
     empty: ['модель вернула пустоту. мощный перформанс', 'ответа нет, серверы решили постоять афк'],
     summary: ['инструмент вернул результат, но краткий отчёт не собрался. проверь статус действия', 'результат есть, а пересказ отвалился. ничего дополнительно не выполнялось']
   }),
   tr: Object.freeze({
-    provider: ['kanka bağlantı maçı sattı. birazdan tekrar dene', 'sunucular bu roundu çıkaramadı. bi daha dene'],
+    provider: ['tüm yapılandırılmış AI sağlayıcıları şu anda yanıt vermiyor. hiçbir işlem yapılmadı; biraz sonra tekrar dene'],
     blocked: ['yok kanka, bu istek yedek kulübesine', 'bu hamle olmadı, daha temiz bir şey dene'],
     empty: ['model bomboş döndü. harbi katkı sağladı', 'cevap yok, sunucular afk olmuş'],
     summary: ['araç sonuç verdi ama özet çıkmadı. işlem durumunu kontrol et', 'sonuç geldi ama anlatım çöktü. ekstra işlem yapılmadı']
   }),
   ar: Object.freeze({
-    provider: ['يا اسطى الاتصال باع الماتش. جرّب كمان شوية', 'السيرفرات نامت في نص الراوند. جرّب تاني'],
+    provider: ['كل مزوّدي الذكاء الاصطناعي فشلوا دلوقتي. مفيش أي إجراء اتنفّذ؛ جرّب كمان شوية'],
     blocked: ['لا يا عم، الطلب ده مش هيمشي. هات طلب أنضف', 'الحركة دي على الدكة، جرّب غيرها'],
     empty: ['الموديل رجّع فاضي خالص. مساهمة عظيمة', 'مفيش رد، السيرفرات قررت تعمل afk'],
     summary: ['الأداة رجّعت نتيجة بس الملخص وقع. راجع حالة العملية قبل ما تعتبرها تمت', 'النتيجة وصلت والشرح فصل. مفيش أي إجراء إضافي اتنفذ']
   }),
   fr: Object.freeze({
-    provider: ['mec, la connexion vient de throw le match. réessaie dans un instant', 'les serveurs ont lâché le round. retente un peu après'],
+    provider: ['tous les fournisseurs IA configurés ont échoué. aucune action n’a été effectuée ; réessaie bientôt'],
     blocked: ['non, cette demande reste sur le banc. tente un truc plus clean', 'ce move ne passe pas, frérot'],
     empty: ['le modèle a renvoyé du vide. belle performance', 'aucune réponse, les serveurs sont partis afk'],
     summary: ['les outils ont renvoyé un résultat, mais le résumé a échoué. vérifie le statut avant de conclure', 'résultat reçu, résumé planté. aucune action supplémentaire n’a été lancée']
   }),
-  es: Object.freeze({ provider: ['bro, la conexión se cayó justo en la partida. prueba otra vez', 'los servidores se fueron AFK. inténtalo de nuevo'], blocked: ['nah, esa petición se queda en el banquillo', 'esa jugada no pasa, prueba algo más limpio'], empty: ['el modelo no devolvió nada. tremendo aporte', 'respuesta vacía, servidores en modo AFK'], summary: ['hubo resultado, pero falló el resumen. revisa el estado antes de darlo por hecho'] }),
-  pt: Object.freeze({ provider: ['mano, a conexão entregou a partida. tenta de novo daqui a pouco', 'os servidores ficaram AFK. tenta mais uma vez'], blocked: ['essa ideia vai pro banco, tenta outra', 'nah, manda um pedido mais de boa'], empty: ['o modelo voltou vazio. bela contribuição', 'sem resposta, servidor tiltou'], summary: ['a ferramenta retornou algo, mas o resumo falhou. confira o status antes de assumir que deu certo'] }),
-  de: Object.freeze({ provider: ['bro, die Verbindung hat gerade das Match verkauft. Versuch es gleich nochmal', 'die Server sind AFK gegangen. Versuch es später erneut'], blocked: ['nee, der Move bleibt auf der Ersatzbank', 'damit kommst du nicht durch, versuch es sauberer'], empty: ['das Modell hat nichts geliefert. starke Leistung', 'leere Antwort, die Server sind wohl AFK'], summary: ['das Tool lieferte ein Ergebnis, aber die Zusammenfassung schlug fehl. prüfe zuerst den Status'] }),
-  hi: Object.freeze({ provider: ['भाई, कनेक्शन ने मैच के बीच में धोखा दे दिया। थोड़ी देर बाद फिर try कर', 'सर्वर AFK हो गए, एक बार फिर कोशिश कर'], blocked: ['नहीं भाई, ये request bench पर रहेगी', 'कुछ साफ़-सुथरा try कर'], empty: ['मॉडल ने कुछ भी नहीं लौटाया, कमाल है', 'खाली जवाब, सर्वर AFK हैं'], summary: ['टूल का नतीजा आया, लेकिन सारांश नहीं बना। कार्रवाई मानने से पहले status देख'] }),
-  ur: Object.freeze({ provider: ['بھائی، کنکشن نے میچ کے بیچ میں دھوکا دے دیا۔ تھوڑی دیر بعد دوبارہ کوشش کرو', 'سرور AFK ہو گئے، پھر سے try کرو'], blocked: ['نہیں بھائی، یہ درخواست بینچ پر رہے گی', 'کوئی صاف سا طریقہ آزماؤ'], empty: ['ماڈل نے کچھ بھی واپس نہیں کیا، کمال ہے', 'خالی جواب، سرور AFK ہیں'], summary: ['ٹول نے نتیجہ دیا مگر خلاصہ نہیں بنا۔ کامیابی ماننے سے پہلے اسٹیٹس دیکھو'] }),
-  bn: Object.freeze({ provider: ['ভাই, ম্যাচের মাঝখানে কানেকশনটাই ধোঁকা দিল। একটু পরে আবার চেষ্টা কর', 'সার্ভার AFK হয়ে গেছে, আবার চেষ্টা কর'], blocked: ['না ভাই, এই রিকোয়েস্ট বেঞ্চে থাক', 'আরেকটু পরিষ্কার কিছু চেষ্টা কর'], empty: ['মডেল একদম ফাঁকা ফিরিয়েছে, বাহ', 'কোনো উত্তর নেই, সার্ভার AFK'], summary: ['টুল ফল দিয়েছে, কিন্তু সারাংশ তৈরি হয়নি। সফল ধরে নেওয়ার আগে স্ট্যাটাস দেখো'] }),
-  id: Object.freeze({ provider: ['bro, koneksinya ngejual match. coba lagi sebentar', 'server-nya AFK, coba ulang nanti'], blocked: ['nggak, request ini duduk di bangku dulu', 'coba cara yang lebih bersih'], empty: ['model-nya balik kosong. mantap sekali', 'nggak ada jawaban, server lagi AFK'], summary: ['tool mengembalikan hasil, tapi ringkasannya gagal. cek status sebelum menganggapnya berhasil'] }),
-  it: Object.freeze({ provider: ['bro, la connessione ha mollato il match. riprova tra poco', 'i server sono andati AFK. riprova più tardi'], blocked: ['no, questa richiesta resta in panchina', 'prova una mossa più pulita'], empty: ['il modello non ha restituito nulla. ottimo lavoro', 'nessuna risposta, server AFK'], summary: ['lo strumento ha restituito un risultato, ma il riepilogo è fallito. controlla lo stato'] }),
-  pl: Object.freeze({ provider: ['stary, połączenie sprzedało ten mecz. spróbuj za chwilę', 'serwery poszły AFK. spróbuj ponownie'], blocked: ['nie, ten pomysł ląduje na ławce', 'spróbuj czegoś bardziej sensownego'], empty: ['model nie zwrócił niczego. piękny występ', 'brak odpowiedzi, serwery AFK'], summary: ['narzędzie zwróciło wynik, ale podsumowanie się nie udało. sprawdź status'] }),
-  ja: Object.freeze({ provider: ['接続が試合中に落ちたみたい。少ししてからもう一度試して', 'サーバーがAFKになった。もう一回どうぞ'], blocked: ['そのリクエストはベンチ行き。別の案でどうぞ', 'その頼み方は通らないよ'], empty: ['モデルが何も返さなかった。見事だね', '返答なし。サーバーはAFK中'], summary: ['ツールの結果はあるけど要約に失敗した。成功と決めつける前に状態を確認して'] }),
-  ko: Object.freeze({ provider: ['연결이 경기 도중에 터졌어. 잠깐 뒤에 다시 해봐', '서버가 AFK가 됐네. 다시 시도해'], blocked: ['그 요청은 벤치행이야. 다른 방법으로 와', '그건 안 돼, 좀 더 깔끔하게 해봐'], empty: ['모델이 아무것도 안 돌려줬네. 대단하다', '응답 없음, 서버가 AFK 중'], summary: ['도구 결과는 왔지만 요약에 실패했어. 성공으로 간주하기 전에 상태를 확인해'] }),
-  zh: Object.freeze({ provider: ['连接在比赛中掉线了，稍后再试一次', '服务器 AFK 了，过会儿再来'], blocked: ['这个请求先坐冷板凳，换个方式吧', '这个操作不行，换个更稳妥的请求'], empty: ['模型什么也没返回，真是精彩', '没有回复，服务器正在 AFK'], summary: ['工具返回了结果，但摘要生成失败。确认状态后再判断是否成功'] })
+  es: Object.freeze({ provider: ['fallaron todos los proveedores de IA configurados. no se realizó ninguna acción; inténtalo más tarde'], blocked: ['nah, esa petición se queda en el banquillo', 'esa jugada no pasa, prueba algo más limpio'], empty: ['el modelo no devolvió nada. tremendo aporte', 'respuesta vacía, servidores en modo AFK'], summary: ['hubo resultado, pero falló el resumen. revisa el estado antes de darlo por hecho'] }),
+  pt: Object.freeze({ provider: ['todos os provedores de IA configurados falharam. nenhuma ação foi executada; tente novamente em instantes'], blocked: ['essa ideia vai pro banco, tenta outra', 'nah, manda um pedido mais de boa'], empty: ['o modelo voltou vazio. bela contribuição', 'sem resposta, servidor tiltou'], summary: ['a ferramenta retornou algo, mas o resumo falhou. confira o status antes de assumir que deu certo'] }),
+  de: Object.freeze({ provider: ['alle konfigurierten KI-Anbieter sind fehlgeschlagen. es wurde keine Aktion ausgeführt; versuch es später erneut'], blocked: ['nee, der Move bleibt auf der Ersatzbank', 'damit kommst du nicht durch, versuch es sauberer'], empty: ['das Modell hat nichts geliefert. starke Leistung', 'leere Antwort, die Server sind wohl AFK'], summary: ['das Tool lieferte ein Ergebnis, aber die Zusammenfassung schlug fehl. prüfe zuerst den Status'] }),
+  hi: Object.freeze({ provider: ['सभी कॉन्फ़िगर किए गए AI प्रदाता विफल हुए। कोई कार्रवाई नहीं की गई; थोड़ी देर बाद फिर कोशिश करें'], blocked: ['नहीं भाई, ये request bench पर रहेगी', 'कुछ साफ़-सुथरा try कर'], empty: ['मॉडल ने कुछ भी नहीं लौटाया, कमाल है', 'खाली जवाब, सर्वर AFK हैं'], summary: ['टूल का नतीजा आया, लेकिन सारांश नहीं बना। कार्रवाई मानने से पहले status देख'] }),
+  ur: Object.freeze({ provider: ['تمام configured AI providers ناکام ہوئے۔ کوئی کارروائی نہیں کی گئی؛ کچھ دیر بعد دوبارہ کوشش کریں'], blocked: ['نہیں بھائی، یہ درخواست بینچ پر رہے گی', 'کوئی صاف سا طریقہ آزماؤ'], empty: ['ماڈل نے کچھ بھی واپس نہیں کیا، کمال ہے', 'خالی جواب، سرور AFK ہیں'], summary: ['ٹول نے نتیجہ دیا مگر خلاصہ نہیں بنا۔ کامیابی ماننے سے پہلے اسٹیٹس دیکھو'] }),
+  bn: Object.freeze({ provider: ['সব কনফিগার করা AI প্রোভাইডার ব্যর্থ হয়েছে। কোনো কাজ করা হয়নি; একটু পরে আবার চেষ্টা করো'], blocked: ['না ভাই, এই রিকোয়েস্ট বেঞ্চে থাক', 'আরেকটু পরিষ্কার কিছু চেষ্টা কর'], empty: ['মডেল একদম ফাঁকা ফিরিয়েছে, বাহ', 'কোনো উত্তর নেই, সার্ভার AFK'], summary: ['টুল ফল দিয়েছে, কিন্তু সারাংশ তৈরি হয়নি। সফল ধরে নেওয়ার আগে স্ট্যাটাস দেখো'] }),
+  id: Object.freeze({ provider: ['semua penyedia AI yang dikonfigurasi gagal. tidak ada tindakan yang dijalankan; coba lagi sebentar'], blocked: ['nggak, request ini duduk di bangku dulu', 'coba cara yang lebih bersih'], empty: ['model-nya balik kosong. mantap sekali', 'nggak ada jawaban, server lagi AFK'], summary: ['tool mengembalikan hasil, tapi ringkasannya gagal. cek status sebelum menganggapnya berhasil'] }),
+  it: Object.freeze({ provider: ['tutti i provider AI configurati hanno fallito. non è stata eseguita alcuna azione; riprova tra poco'], blocked: ['no, questa richiesta resta in panchina', 'prova una mossa più pulita'], empty: ['il modello non ha restituito nulla. ottimo lavoro', 'nessuna risposta, server AFK'], summary: ['lo strumento ha restituito un risultato, ma il riepilogo è fallito. controlla lo stato'] }),
+  pl: Object.freeze({ provider: ['wszyscy skonfigurowani dostawcy AI zawiedli. nie wykonano żadnego działania; spróbuj ponownie później'], blocked: ['nie, ten pomysł ląduje na ławce', 'spróbuj czegoś bardziej sensownego'], empty: ['model nie zwrócił niczego. piękny występ', 'brak odpowiedzi, serwery AFK'], summary: ['narzędzie zwróciło wynik, ale podsumowanie się nie udało. sprawdź status'] }),
+  ja: Object.freeze({ provider: ['設定済みのAIプロバイダーがすべて失敗しました。操作は実行されていません。少ししてから再試行してください'], blocked: ['そのリクエストはベンチ行き。別の案でどうぞ', 'その頼み方は通らないよ'], empty: ['モデルが何も返さなかった。見事だね', '返答なし。サーバーはAFK中'], summary: ['ツールの結果はあるけど要約に失敗した。成功と決めつける前に状態を確認して'] }),
+  ko: Object.freeze({ provider: ['설정된 AI 제공업체가 모두 실패했어. 실행된 작업은 없어. 잠시 후 다시 시도해'], blocked: ['그 요청은 벤치행이야. 다른 방법으로 와', '그건 안 돼, 좀 더 깔끔하게 해봐'], empty: ['모델이 아무것도 안 돌려줬네. 대단하다', '응답 없음, 서버가 AFK 중'], summary: ['도구 결과는 왔지만 요약에 실패했어. 성공으로 간주하기 전에 상태를 확인해'] }),
+  zh: Object.freeze({ provider: ['所有已配置的 AI 服务提供方均请求失败，未执行任何操作；请稍后重试'], blocked: ['这个请求先坐冷板凳，换个方式吧', '这个操作不行，换个更稳妥的请求'], empty: ['模型什么也没返回，真是精彩', '没有回复，服务器正在 AFK'], summary: ['工具返回了结果，但摘要生成失败。确认状态后再判断是否成功'] })
 });
 
 const FRENCH_HINTS = /\b(?:bonjour|salut|merci|pourquoi|comment|joueur|équipe|éclaté|frérot|t['’]es|vous|mais|avec|sans|pas|quoi|carrément|grave)\b/iu;
@@ -175,10 +175,32 @@ export function getAIConfig(env = process.env) {
     : 'discord_presence';
   const cooldownCandidate = Number(env.SK_AI_DM_CAMPAIGN_COOLDOWN_MS || 600000);
   const maxRecipientsCandidate = Number(env.SK_AI_DM_CAMPAIGN_MAX_RECIPIENTS || 500);
+  const guildRequestLimitCandidate = Number(env.SK_AI_GUILD_REQUEST_LIMIT || 120);
   const publicChatChannelId = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_ID || AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT).trim();
   const publicChatChannelName = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_NAME || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT).trim();
   const anthropicCapCandidate = Number(env.SK_AI_ANTHROPIC_MONTHLY_CAP_USD ?? 5);
   const anthropicMonthlyCapUsd = Number.isFinite(anthropicCapCandidate) ? Math.min(100, Math.max(0, anthropicCapCandidate)) : 5;
+  const providerWeightDefaults = { availability: 0.30, recentSuccess: 0.35, latency: 0.20, quotaEfficiency: 0.15 };
+  const providerWeightCandidates = {
+    availability: Number(env.SK_AI_PROVIDER_WEIGHT_AVAILABILITY ?? providerWeightDefaults.availability),
+    recentSuccess: Number(env.SK_AI_PROVIDER_WEIGHT_RECENT_SUCCESS ?? providerWeightDefaults.recentSuccess),
+    latency: Number(env.SK_AI_PROVIDER_WEIGHT_LATENCY ?? providerWeightDefaults.latency),
+    quotaEfficiency: Number(env.SK_AI_PROVIDER_WEIGHT_QUOTA ?? providerWeightDefaults.quotaEfficiency)
+  };
+  const providerWeightTotal = Object.values(providerWeightCandidates).reduce((sum, value) => sum + value, 0);
+  const providerScoreWeights = Object.values(providerWeightCandidates).every(value => Number.isFinite(value) && value >= 0) &&
+    Math.abs(providerWeightTotal - 1) <= 0.000001 ? providerWeightCandidates : providerWeightDefaults;
+  const boundedInteger = (value, fallback, minimum, maximum) =>
+    Number.isFinite(value) ? Math.min(maximum, Math.max(minimum, Math.trunc(value))) : fallback;
+  const providerLatencyTargetMs = boundedInteger(Number(env.SK_AI_PROVIDER_LATENCY_TARGET_MS ?? 12000), 12000, 100, 120000);
+  const providerCircuitFailureThreshold = boundedInteger(Number(env.SK_AI_PROVIDER_CIRCUIT_FAILURE_THRESHOLD ?? 3), 3, 1, 20);
+  const providerCircuitCooldownMs = boundedInteger(Number(env.SK_AI_PROVIDER_CIRCUIT_COOLDOWN_MS ?? 15000), 15000, 1000, 120000);
+  const providerCircuitMaxCooldownMs = boundedInteger(Number(env.SK_AI_PROVIDER_CIRCUIT_MAX_COOLDOWN_MS ?? 120000), 120000, providerCircuitCooldownMs, 600000);
+  const providerBucketCapacity = boundedInteger(Number(env.SK_AI_PROVIDER_BUCKET_CAPACITY ?? 4), 4, 1, 64);
+  const providerBucketRefillPerSecond = Number(env.SK_AI_PROVIDER_BUCKET_REFILL_PER_SECOND ?? 2);
+  const safeProviderBucketRefillPerSecond = Number.isFinite(providerBucketRefillPerSecond)
+    ? Math.min(20, Math.max(0.05, providerBucketRefillPerSecond))
+    : 2;
   return {
     enabled: isAIEnabled(env),
     ownerDmEnabled: String(env.SK_AI_OWNER_DM_ENABLED || 'true').toLowerCase() === 'true',
@@ -187,6 +209,14 @@ export function getAIConfig(env = process.env) {
     dmActiveFallback,
     dmCampaignCooldownMs: Number.isFinite(cooldownCandidate) ? Math.min(86_400_000, Math.max(60_000, Math.trunc(cooldownCandidate))) : 600_000,
     dmCampaignMaxRecipients: Number.isFinite(maxRecipientsCandidate) ? Math.min(1000, Math.max(1, Math.trunc(maxRecipientsCandidate))) : 500,
+    guildRequestLimit: Number.isFinite(guildRequestLimitCandidate) ? Math.min(1000, Math.max(10, Math.trunc(guildRequestLimitCandidate))) : 120,
+    providerScoreWeights,
+    providerLatencyTargetMs,
+    providerCircuitFailureThreshold,
+    providerCircuitCooldownMs,
+    providerCircuitMaxCooldownMs,
+    providerBucketCapacity,
+    providerBucketRefillPerSecond: safeProviderBucketRefillPerSecond,
     groqKey: String(env.SK_AI_GROQ_ZDR_CONFIRMED || '').toLowerCase() === 'true' ? String(env.GROQ_API_KEY || '').trim() : '',
     groqModel: String(env.SK_AI_GROQ_MODEL || 'openai/gpt-oss-120b').trim(),
     cloudflareAccountId: String(env.CLOUDFLARE_ACCOUNT_ID || '').trim(),

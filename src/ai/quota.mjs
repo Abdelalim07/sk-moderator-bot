@@ -72,6 +72,20 @@ export function reconcileAnthropicRequest(db, reservation, usage) {
   return true;
 }
 
+export function releaseGroqRequest(db, reservation) {
+  const entry = reservation?.windowEntry;
+  if (!entry || !db || (typeof db !== 'object' && typeof db !== 'function')) return false;
+  const window = groqWindowsByDatabase.get(db);
+  if (!Array.isArray(window)) return false;
+  const index = window.indexOf(entry);
+  if (index < 0) return false;
+  // A request attempt that failed without usage data must not consume the local
+  // rolling TPM reservation for the next retry. The daily request counter remains,
+  // because the request was already sent to the provider.
+  window.splice(index, 1);
+  return true;
+}
+
 export function reconcileGroqRequest(reservation, usage) {
   const entry = reservation?.windowEntry;
   if (!entry || !usage || typeof usage !== 'object') return false;

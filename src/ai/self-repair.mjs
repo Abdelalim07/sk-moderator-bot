@@ -517,7 +517,7 @@ export function createSelfRepairService({
     try {
       const record = store.recordError(error, { source, guildId });
       const guilds = guildId
-        ? [client.guilds.cache.get(String(guildId))].filter(Boolean)
+        ? [client.guilds?.cache?.get?.(String(guildId))].filter(Boolean)
         : [...(client.guilds?.cache?.values?.() || [])];
       for (const guild of guilds) {
         if (record.occurrenceCount < SELF_REPAIR_REPEAT_THRESHOLD ||

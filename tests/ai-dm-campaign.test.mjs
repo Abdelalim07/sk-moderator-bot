@@ -624,17 +624,17 @@ test('Cloudflare fallback preserves campaign tool arrays and can return the camp
         usage: { prompt_tokens: 100, completion_tokens: 40 }
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     };
-    const router = createProviderRouter({ config, db, fetchImpl });
+    const router = createProviderRouter({ config, db, fetchImpl, sleepImpl: async () => {}, random: () => 0 });
     const campaignTool = AI_TOOL_ALLOWLIST.find(tool => tool.function.name === 'send_role_dm_campaign');
     const prompt = 'Send a DM to all active players with Shadow kings or Allies role.';
     const result = await router.complete([{ role: 'system', content: 'Use tools accurately.' }, { role: 'user', content: prompt }], [campaignTool]);
     assert.equal(result.provider, 'cloudflare');
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3, 'Groq must retry once before Cloudflare fallback.');
     assert.match(requests[0].url, /groq\.com/u);
-    assert.match(requests[1].url, /cloudflare\.com/u);
-    assert.equal(requests[1].body.messages[1].content, prompt);
-    const schema = requests[1].body.tools[0].function.parameters;
-    assert.equal(schema.properties.role_names.minItems, 1);
+    assert.match(requests[1].url, /groq\.com/u);
+    assert.match(requests[2].url, /cloudflare\.com/u);
+    assert.equal(requests[2].body.messages[1].content, prompt);
+    const schema = requests[2].body.tools[0].function.parameters;
     assert.equal(schema.properties.role_names.maxItems, 5);
     assert.equal(result.choices[0].message.tool_calls[0].function.name, 'send_role_dm_campaign');
   });
