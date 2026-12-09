@@ -320,6 +320,7 @@ async function poll() {
   } catch (error) {
     const state = getState();
     const previousError = state.telemetry?.skLastError || null;
+    void runtime?.onError?.(error, 'tracker-poll');
     state.telemetry = { ...(state.telemetry || {}), skLastError: error.message };
     incrementCounter('tracker.poll_errors');
     const now = Date.now();
