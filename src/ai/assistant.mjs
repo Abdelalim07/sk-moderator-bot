@@ -18,7 +18,7 @@ import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engin
 import { redactRuntimeText } from './error-store.mjs';
 import { recordTiming, incrementCounter } from '../../discord-bot/performance.mjs';
 
-const MAX_HISTORY = 16;
+const MAX_HISTORY = 8;
 const HISTORY_TTL_MS = 30 * 60_000;
 const USER_RATE_LIMIT = 5;
 const USER_RATE_WINDOW_MS = 60_000;
@@ -549,10 +549,15 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const runCheck = async (name, operation) => {
       const started = performance.now();
       try {
-        await Promise.race([
-          operation(),
-          new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error('Check timed out after 10 seconds.'), { code: 'ERR_AI_DOCTOR_TIMEOUT' })), 10_000))
-        ]);
+        let timer;
+        try {
+          await Promise.race([
+            operation(),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('Check timed out after 10 seconds.'), { code: 'ERR_AI_DOCTOR_TIMEOUT' })), 10_000); })
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
         return { name, status: 'PASS', latencyMs: Math.round(performance.now() - started), errorCode: null };
       } catch (error) {
         const code = error?.code ?? error?.status ?? error?.rawError?.code ?? null;
@@ -585,7 +590,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         if (!result?.ok) throw Object.assign(new Error('SQLite health check failed.'), { code: 'ERR_SQLITE_HEALTH' });
       })
     ]);
-    return { passed: checks.filter(item => item.status === 'PASS').length, total: checks.length, checks };
+    const passed = checks.filter(item => item.status === 'PASS').length;
+    return { status: passed === checks.length ? 'PASS' : 'FAIL', passed, total: checks.length, checks };
   }
 
   async function handleMessage(message) {
@@ -717,21 +723,37 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         }
         return { ok: true, context: { guild } };
       },
-      execute: async item => executeConfirmedAction({
-        guild: interaction.guild,
-        actorId: interaction.user.id,
-        item,
-        getGuildConfig,
-        isAdmin,
-        db,
-        campaignActiveFallback: config.dmActiveFallback,
-        campaignCooldownMs: config.dmCampaignCooldownMs,
-        campaignMaxRecipients: config.dmCampaignMaxRecipients,
-        selfRepair
-      })
+      execute: async item => {
+        const executed = await executeConfirmedAction({
+          guild: interaction.guild,
+          actorId: interaction.user.id,
+          item,
+          getGuildConfig,
+          isAdmin,
+          db,
+          campaignActiveFallback: config.dmActiveFallback,
+          campaignCooldownMs: config.dmCampaignCooldownMs,
+          campaignMaxRecipients: config.dmCampaignMaxRecipients,
+          selfRepair
+        });
+        await verifyExecutedAction({
+          guild: interaction.guild,
+          actorId: interaction.user.id,
+          item: { ...item, actorId: interaction.user.id, requesterId: interaction.user.id },
+          result: executed,
+          db,
+          publicChatChannelId: config.publicChatChannelId,
+          fleetClientFactory: createFleetClient
+        });
+        return executed;
+      }
       });
     } catch (error) {
-      outcome = { ok: false, reason: String(error.message || 'The action failed during execution.').slice(0, 300) };
+      outcome = {
+        ok: false,
+        reason: String(error.message || 'The action failed during execution.').slice(0, 300),
+        errorCode: error?.code ?? error?.rawError?.code ?? null
+      };
     }
 
     db.audit({
@@ -748,7 +770,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       : '';
     const responseText = approvalRequest
       ? 'Repair PR created and CI passed. Review the GitHub diff; the bot will not merge or deploy it.' + pullRequestLine
-      : (outcome.ok ? 'Done — ' + (outcome.result?.message || 'the action was completed and verified.') : 'Not done — ' + outcome.reason) + pullRequestLine;
+      : outcome.errorCode === 'ERR_POST_ACTION_VERIFICATION_FAILED'
+        ? 'Not verified — the action may have applied; do not retry until its state is checked. ' + outcome.reason + pullRequestLine
+        : (outcome.ok ? 'Done — ' + (outcome.result?.message || 'the action was completed and verified.') : 'Not done — ' + outcome.reason + (outcome.errorCode ? ' (code ' + outcome.errorCode + ')' : '')) + pullRequestLine;
     await interaction.editReply({
       content: responseText,
       allowedMentions: { parse: [] },
@@ -766,6 +790,17 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     }
     if (!interaction.isChatInputCommand?.() || !interaction.guild) return false;
     if (interaction.commandName === 'ai-settings') return handleSettings(interaction);
+    if (interaction.commandName === 'ai-doctor') {
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        const result = await runAIDoctor(interaction.guild, interaction.user.id);
+        const lines = result.checks.map(item => item.status + ' · ' + item.name + ' · ' + item.latencyMs + 'ms' + (item.errorCode ? ' · ' + item.errorCode : ''));
+        await interaction.editReply({ content: 'AI doctor: ' + result.status + ' (' + result.passed + '/' + result.total + ')\\n' + lines.join('\\n'), allowedMentions: { parse: [] } });
+      } catch (error) {
+        await interaction.editReply({ content: 'AI doctor: FAIL — ' + String(error.message || 'diagnostic failed').slice(0, 300) + (error?.code ? ' (' + error.code + ')' : ''), allowedMentions: { parse: [] } });
+      }
+      return true;
+    }
     if (interaction.commandName === 'ai-access') {
       await interaction.deferReply({ ephemeral: true });
       try {
