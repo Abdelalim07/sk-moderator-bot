@@ -759,7 +759,7 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
   try {
     const requests = [];
     assistant = await createAIAssistant({
-      client: { user: { id: 'bot-provider-retry' } },
+      client: { user: { id: '12345678901234568' } },
       dataRoot: directory,
       getGuildConfig: () => ({}),
       isAdmin: () => false,
@@ -780,13 +780,13 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
       }
     });
     let replyContent = '';
-    const guild = { id: 'guild-provider-retry', ownerId: 'owner-provider-retry', members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) } };
+    const guild = { id: 'guild-provider-retry', ownerId: 'member-provider-retry', members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) } };
     await assistant.handleMessage({
       guild,
       author: { id: 'member-provider-retry', bot: false },
       channel: { id: '1579967386025468025' },
-      mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
-      content: 'Can you explain how the server tracking works?',
+      mentions: { users: { has: id => id === '12345678901234568', values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+      content: '<@12345678901234568> Can you explain how the server tracking works?',
       reply: async payload => { replyContent = payload.content; }
     });
     assert.match(replyContent, /server context is available/u);
@@ -1858,10 +1858,11 @@ test('Fleet AI client uses the existing authenticated API and confirmation-bound
   assert.equal(requests[1].options.method, 'DELETE');
 });
 
-test('public AI chat channel access defaults on and persists a server-owner toggle in SQLite', async () => {
+test('public AI chat channel defaults OFF and persists a server-owner toggle in SQLite', async () => {
   await withDatabase(async db => {
     const guildId = 'guild-public-chat';
     const channelId = '1579967386025468025';
+    assert.equal(db.getAIChannelAccess(guildId, channelId), false);
     assert.equal(db.getAIChannelAccess(guildId, channelId, true), true);
     assert.equal(db.getAIChannelAccess(guildId, channelId, false), false);
     db.setAIChannelEnabled(guildId, channelId, false, 'owner-public-chat');
@@ -2182,7 +2183,7 @@ test('blocked, empty, and unavailable provider responses use short localized fal
     let mode = 'network';
     const replies = [];
     assistant = await createAIAssistant({
-      client: { user: { id: 'bot-fallback-test' } },
+      client: { user: { id: '12345678901234569' } },
       dataRoot: directory,
       getGuildConfig: () => ({ prefix: '!' }),
       isAdmin: () => false,
@@ -2214,8 +2215,8 @@ test('blocked, empty, and unavailable provider responses use short localized fal
         guild,
         author: { id: userId, bot: false },
         channel: { id: '1579967386025468025' },
-        mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
-        content,
+        mentions: { users: { has: id => id === '12345678901234569', values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+        content: '<@12345678901234569> ' + content,
         reply: async payload => { replyContent = payload.content; replies.push(replyContent); }
       };
       assert.equal(await assistant.handleMessage(message), true);
@@ -2223,16 +2224,16 @@ test('blocked, empty, and unavailable provider responses use short localized fal
     };
 
     mode = 'network';
-    const networkFallback = await send('member-fallback-ar', 'يا اسطى الاتصال فصل');
+    const networkFallback = await send('guild-fallback-owner', 'يا اسطى الاتصال فصل');
     assert.match(networkFallback, /مزوّدي الذكاء الاصطناعي|مفيش أي إجراء اتنفّذ/u);
     assert.doesNotMatch(networkFallback, /private upstream detail|503/u);
 
     mode = 'blocked';
-    const blockedFallback = await send('member-fallback-ru', 'ты вообще не вывез');
+    const blockedFallback = await send('guild-fallback-owner', 'ты вообще не вывез');
     assert.match(blockedFallback, /не|этот/u);
 
     mode = 'empty';
-    const emptyFallback = await send('member-fallback-fr', 'salut frérot');
+    const emptyFallback = await send('guild-fallback-owner', 'salut frérot');
     assert.match(emptyFallback, /les serveurs|retente|réessaie/u);
     assert.equal(replies.length, 3);
   } finally {
@@ -2319,7 +2320,7 @@ test('only the actual SK guild owner can use private bot chat in DMs', async () 
   }
 });
 
-test('every member can chat in the configured ai-chat channel without mentioning the bot', async () => {
+test('configured ai-chat requires a mention by default, including from the owner; explicit opt-in still works', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-public-chat-test-'));
   const previousEnv = {
     enabled: process.env.SK_AI_ENABLED,
@@ -2335,9 +2336,13 @@ test('every member can chat in the configured ai-chat channel without mentioning
   process.env.CLOUDFLARE_API_TOKEN = 'mock-cloudflare-token';
   let assistant;
   try {
+    const channelId = '1579967386025468025';
+    const ownerId = 'actual-owner-public-chat';
     const requests = [];
+    let replyCount = 0;
+    let replyContent = '';
     assistant = await createAIAssistant({
-      client: { user: { id: 'bot-public-chat' } },
+      client: { user: { id: '12345678901234567' } },
       dataRoot: directory,
       getGuildConfig: () => ({ prefix: '!', aliases: { clear: ['Cls'] } }),
       isAdmin: () => false,
@@ -2348,25 +2353,50 @@ test('every member can chat in the configured ai-chat channel without mentioning
     });
     const guild = {
       id: 'guild-public-chat-test',
-      ownerId: 'actual-owner-public-chat',
+      ownerId,
       members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) }
     };
-    await assistant.manageAccess({ guild: {
-      id: 'guild-public-chat-test',
-      ownerId: 'actual-owner-public-chat',
-      members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) }
-    }, actorId: 'actual-owner-public-chat', action: 'off' });
-    let replyCount = 0;
-    let replyContent = '';
-    const message = {
+    await assistant.manageAccess({
+      guild: {
+        id: guild.id,
+        ownerId,
+        members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false } }) }
+      },
+      actorId: ownerId,
+      action: 'off'
+    });
+    const makeMessage = ({ authorId, content, mentioned = false, channel = channelId }) => ({
       guild,
-      author: { id: 'ordinary-member-public-chat', bot: false },
-      channel: { id: '1579967386025468025' },
-      mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
-      content: 'Can you help me with Starblast?',
+      author: { id: authorId, bot: false },
+      channel: { id: channel },
+      mentions: {
+        users: { has: id => mentioned && id === '12345678901234567', values: () => [][Symbol.iterator]() },
+        members: new Map(), channels: new Map(), roles: new Map()
+      },
+      content,
       reply: async payload => { replyCount += 1; replyContent = payload.content; }
-    };
-    assert.equal(await assistant.handleMessage(message), true);
+    });
+
+    const ordinaryMessage = makeMessage({ authorId: 'ordinary-member-public-chat', content: 'Can you help me with Starblast?' });
+    const ownerMessage = makeMessage({ authorId: ownerId, content: 'I am just chatting here.' });
+    assert.equal(await assistant.handleMessage(ordinaryMessage), false);
+    assert.equal(await assistant.handleMessage(ownerMessage), false, 'the owner receives no automatic reply while public chat is off.');
+    assert.equal(replyCount, 0);
+    assert.equal(requests.length, 0);
+
+    const db = await openAIDatabase(directory);
+    try {
+      assert.equal(db.getAIChannelAccess(guild.id, channelId), false, 'the configured ai-chat channel is closed by default.');
+    } finally {
+      db.close();
+    }
+
+    const mentionedOwner = makeMessage({
+      authorId: ownerId,
+      content: '<@12345678901234567> Can you help me with Starblast?',
+      mentioned: true
+    });
+    assert.equal(await assistant.handleMessage(mentionedOwner), true);
     assert.equal(replyCount, 1);
     assert.equal(replyContent, 'Hello from SK AI.');
     assert.equal(requests.length, 1);
@@ -2374,21 +2404,25 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.match(requests[0].messages[0].content, /You are SK Moderator/u);
     assert.equal(requests[0].temperature, 0);
     assert.equal(requests[0].top_p, 1);
-    assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
     assert.equal(requests[0].tools, undefined, 'free-form chat is tool-free; administrative actions use deterministic intent routing.');
     assert.equal(requests[0].reasoning_effort, 'medium');
-    const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
-    assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
+    assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?', 'the bot mention is stripped before sending the prompt to the model.');
+
+    assert.equal(await assistant.handleMessage(makeMessage({ authorId: ownerId, content: '!help' })), false);
+    assert.equal(await assistant.handleMessage(makeMessage({ authorId: ownerId, content: 'Cls 20' })), false);
+    assert.equal(await assistant.handleMessage(makeMessage({ authorId: ownerId, content: 'Outside chat', channel: 'another-channel' })), false);
     assert.equal(replyCount, 1);
     assert.equal(requests.length, 1);
-    const outsideChannel = { ...message, channel: { id: 'another-channel' }, reply: async () => { replyCount += 1; } };
-    assert.equal(await assistant.handleMessage(outsideChannel), false);
-    assert.equal(replyCount, 1);
-    const commandMessage = { ...message, content: '!help', reply: async () => { replyCount += 1; } };
-    assert.equal(await assistant.handleMessage(commandMessage), false);
-    const aliasMessage = { ...message, content: 'Cls 20', reply: async () => { replyCount += 1; } };
-    assert.equal(await assistant.handleMessage(aliasMessage), false);
-    assert.equal(replyCount, 1);
+
+    const optInDb = await openAIDatabase(directory);
+    try {
+      optInDb.setAIChannelEnabled(guild.id, channelId, true, ownerId);
+    } finally {
+      optInDb.close();
+    }
+    assert.equal(await assistant.handleMessage(ordinaryMessage), true, 'unprompted member chat works only after explicit opt-in.');
+    assert.equal(replyCount, 2);
+    assert.equal(requests.length, 2);
   } finally {
     assistant?.close();
     for (const [key, value] of Object.entries({
@@ -2397,9 +2431,7 @@ test('every member can chat in the configured ai-chat channel without mentioning
       GROQ_API_KEY: previousEnv.groqKey,
       CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
       CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
-    })) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
+    })) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -2440,7 +2472,7 @@ test('provider outages preserve the last verified conversation and Discord repli
     };
     const guild = {
       id: 'guild-provider-history',
-      ownerId: 'owner-provider-history',
+      ownerId: 'member-provider-history',
       members: { fetch: async ({ user }) => ({
         id: String(user),
         permissions: { has: () => false },
@@ -2448,7 +2480,7 @@ test('provider outages preserve the last verified conversation and Discord repli
       }) }
     };
     assistant = await createAIAssistant({
-      client: { user: { id: 'bot-provider-history' } },
+      client: { user: { id: '12345678901234570' } },
       dataRoot: directory,
       getGuildConfig: () => ({ prefix: '!' }),
       isAdmin: () => false,
@@ -2458,8 +2490,8 @@ test('provider outages preserve the last verified conversation and Discord repli
       guild,
       author: { id: 'member-provider-history', bot: false },
       channel: { id: '1579967386025468025' },
-      mentions: { users: { has: () => false, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
-      content,
+      mentions: { users: { has: id => id === '12345678901234570', values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+      content: '<@12345678901234570> ' + content,
       reply
     });
 

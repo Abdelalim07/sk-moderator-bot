@@ -8,7 +8,7 @@ Ask a question or request a task in natural language. Replies are ephemeral for 
 
 ## Mention
 
-In the configured #ai-chat channel (ID 1579967386025468025 by default), every server member can send ordinary messages and receive replies without mentioning the bot. In other channels, mention the bot. Prefix commands are passed through to the normal bot command handler and are not treated as chat prompts. The actual Discord server owner can say “turn public chat off” or “turn public chat on”; this changes only the bot's public-chat exception and is persisted in SQLite.
+In the configured #ai-chat channel (ID 1579967386025468025 by default), automatic replies are OFF by default for everyone, including the server owner. Mention the bot to start a conversation. Prefix commands are passed through to the normal bot command handler and are not treated as chat prompts. The actual Discord server owner can explicitly opt all members into unprompted replies with "turn public chat on" (while mentioning the bot); "turn public chat off" restores mention-required behavior for everyone. This setting is persisted in SQLite.
 
 ## /ai-settings
 

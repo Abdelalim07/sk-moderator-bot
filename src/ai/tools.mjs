@@ -126,10 +126,10 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     type: 'function',
     function: {
       name: 'set_public_chat_access',
-      description: 'Enable or disable unrestricted AI chat in configured #ai-chat. Allowed for the actual guild owner or native Discord Administrators; admins always confirm, owner confirms unless auto-confirm is ON. Changes bot access only, not Discord overwrites. Use only on explicit request.',
+      description: 'Explicitly enable or disable unprompted AI auto-replies in configured #ai-chat. Disabled by default for everyone, including the actual guild owner. When disabled, the owner can still use the bot by mentioning it. Enabling is an explicit opt-in for all members; only the actual guild owner or native Discord Administrators may change it, with confirmation rules enforced separately. Does not change Discord overwrites.',
       parameters: {
         type: 'object',
-        properties: { enabled: { type: 'boolean', description: 'true enables all server members to chat in #ai-chat without mentioning the bot; false disables that public exception. The actual server owner can still use the channel.' } },
+        properties: { enabled: { type: 'boolean', description: 'true explicitly opts all server members into unprompted replies in #ai-chat; false requires everyone, including the server owner, to mention the bot before the assistant responds.' } },
         required: ['enabled'],
         additionalProperties: false
       }
