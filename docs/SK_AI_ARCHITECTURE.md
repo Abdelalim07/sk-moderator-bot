@@ -17,7 +17,7 @@ SK AI is an optional module isolated under src/ai/. It is disabled unless SK_AI_
 
 ## Storage
 
-SQLite is stored at BOT_DATA_DIR/sk-ai.sqlite. The existing Railway service mounts its existing persistent volume at /app/data and BOT_DATA_DIR is already /app/data. No new Railway service or volume is created.
+The application now uses a shared SQLite database at BOT_DATA_DIR/sk-moderator.sqlite. The existing Railway service mounts its existing persistent volume at /app/data and BOT_DATA_DIR is already /app/data. The previous sk-ai.sqlite and sk-ai-repair.sqlite files are migration sources; they are read and copied transactionally into the shared database and are not deleted. state.json remains a compatibility mirror while the SQLite snapshot store is authoritative for bot state.
 
 Tables:
 - ai_guild_settings: server-level instructions only.
@@ -25,6 +25,10 @@ Tables:
 - ai_search_documents + ai_search_documents_fts: derived local full-text index over approved memory, server rules, cached Fleet room summaries, and metadata for channels the requesting user can currently view. Existing memory/rules remain the source of truth; FTS rows are rebuildable.
 - ai_server_memory: up to 100 server-wide facts per guild, with no member-profile fields.
 - ai_usage: provider quota counters.
+- ai_provider_health: bounded provider health and circuit-breaker snapshot used to restore recovery state after restart.
+- ai_quota_reservations: expiring provider TPM/window reservations shared across SQLite connections.
+- ai_jobs: idempotent durable repair/recovery jobs with attempts, leases, retry times and terminal states.
+- app_data_migrations: applied legacy-database migration markers.
 - ai_audit: administrative action audit records, retained for 30 days.
 - ai_dm_campaigns: idempotency reservations, role scope, actor, activity-source label, status, aggregate sent/skipped/failed counts, retained for 30 days. No DM bodies or per-member delivery rows are stored.
 
@@ -41,6 +45,52 @@ Conversation context is persisted for a bounded 30-minute TTL and is keyed by gu
 
 Provider details and limits are documented in SK_AI_PROVIDERS.md.
 
+## Durable state, recovery and self-repair (follow-up engineering phase)
+
+### Shared database and migration
+
+The canonical database is `BOT_DATA_DIR/sk-moderator.sqlite`. It is opened with SQLite WAL, foreign-key enforcement, `synchronous=FULL`, and a 10-second busy timeout. Existing `sk-ai.sqlite` and `sk-ai-repair.sqlite` files are migration inputs. Migrations are recorded in `app_data_migrations`, run transactionally, and use `INSERT OR IGNORE` so retries do not duplicate rows. Legacy source databases are deliberately retained for manual rollback/forensics; deleting them is not part of startup.
+
+The canonical DB also owns provider health snapshots, bounded TPM reservations, durable repair jobs and app-state snapshots. The JSON `state.json` file remains a compatibility mirror while consumers are migrated. It is no longer the authoritative snapshot source after a successful SQLite commit.
+
+### Checksummed application snapshots
+
+`discord-bot/state-store.mjs` stores versioned snapshots in `app_state_snapshots`. Each revision contains a schema version, serialized state, SHA-256 checksum and UTC creation time. A write uses `BEGIN IMMEDIATE`, allocates the next revision and prunes history to the newest eight revisions before commit. Startup validates recent revisions in descending order and restores the newest supported snapshot whose checksum matches. A damaged newest revision is not silently treated as an empty bot state.
+
+If SQLite snapshots are unavailable, the loader attempts the old JSON primary, backup and temporary file in that order. A corrupt primary JSON file is renamed to a timestamped `.corrupt-*` file; if a valid backup or temporary file is found, the loader recovers from it. If no valid source exists, startup fails closed rather than overwriting the only remaining evidence with defaults.
+
+### Durable quota reservation semantics
+
+Groq TPM uses expiring durable reservation rows keyed by provider and metric. Concurrent process connections reserve capacity inside SQLite write transactions, so they cannot independently spend the same remaining headroom. Successful usage reconciles the estimate to reported usage. A definitive provider HTTP rejection without usage releases the rolling TPM reservation so the bounded retry can proceed, while the daily request counter remains because the outbound attempt reached the endpoint. A timeout or network failure without a definitive HTTP response retains the rolling reservation until expiry: the remote provider may have processed the request even if the client did not receive the response.
+
+Cloudflare daily Neuron admission and Anthropic monthly spend admission use atomic read/check/update transactions. Cloudflare replaces estimated Neurons with reported usage after a valid response; a definitive HTTP rejection without usage releases the local estimate. These are conservative local admission controls, not vendor-side atomic quota reservations.
+
+### Persistent provider recovery
+
+Provider health snapshots are written to `ai_provider_health` after state changes and restored during router construction. The bounded snapshot contains circuit state, counts, EWMAs, sampled latencies, status distribution, incident summaries and cooldown timestamps. Ephemeral HALF_OPEN probe ownership is never persisted as a live lease. On restart, an old probe is treated as abandoned; an expired OPEN circuit restores into HALF_OPEN and can issue one new controlled probe. Authentication and unsupported-model hard blocks remain ineligible until configuration/process intervention rather than being “healed” by restart.
+
+### Durable repair jobs
+
+`ai_jobs` is an idempotent, bounded-payload job table with explicit `queued`, `running`, `retry_wait`, `completed`, and `dead` states, max-attempt limits, availability timestamps and expiring worker leases. Claims are serialized using `BEGIN IMMEDIATE`. Expired leases can be reclaimed after a crash. Retries use capped exponential delay with jitter, and terminal jobs are marked dead after configured attempts. The current background worker is deliberately scoped to deferred Self-repair generation; this is not yet a general-purpose scheduler for every subsystem.
+
+When configured AI providers are blocked by local quota/capacity, the repair command classifies this as a retryable capacity incident (not a code defect) and enqueues a durable repair job instead of exposing provider internals as a Self-repair exception. The response tells the owner that the request is queued, and no patch or Discord write has executed yet. A later eligible provider can generate the proposed patch and notify the owner.
+
+### Self-repair trust boundary
+
+Self-repair source and development PRs now use `feat/ai-agent-v2` as their base. Generated repair branches use the `repair/*` namespace and read source/test files from the same feature branch. The bot can prepare a patch, open a PR, wait for exact-head CI, and record that the owner reviewed it. The Discord “Mark Reviewed” action only records review; it cannot merge, deploy, restart Railway or alter production. All merge and deployment decisions remain manual owner actions. This is a deliberate safety invariant.
+
+AI-generated code remains untrusted until it passes source-path allowlists, credential scanning, regression CI and human review. The self-repair generator still relies on the configured AI router to write a code patch; the durable queue allows it to wait until capacity returns, but it is not a fully independent code synthesis engine.
+
+### Telemetry coverage and resource bounds
+
+The runtime performance snapshot now reports a process boot UUID and boot timestamp, RSS/heap/external memory, CPU user/system time, interval-normalized CPU utilization, logical core count, event-loop mean/P50/P95/P99/max delay, and P50/P95/P99/max latency for approved low-cardinality operation labels. AI provider requests, AI tool execution and role-DM campaign paths record durations; existing command, interaction, Fleet, storage and tracker labels remain bounded by explicit allowlists. CPU percentage is null until a second sample exists; cumulative CPU milliseconds are never mislabeled as utilization.
+
+These performance histograms are process-local and reset on restart. Provider health is persisted, but not every event/latency histogram is currently checkpointed. Some subsystems (for example every moderation action, every Discord gateway event and every scheduled task) do not yet emit complete RED/USE measurements. This follow-up does not claim complete whole-bot observability.
+
+### Remaining validation boundary
+
+Deterministic tests cover snapshot corruption fallback, migration preservation, multiple SQLite connections competing for quota reservations, circuit restoration and abandoned probes, durable job idempotence/leases/recovery, PR-only Self-repair and bounded percentile telemetry. These tests do not prove real vendor quota behavior, live provider connectivity/authentication, Discord gateway resilience, multi-host distributed locking, sustained production load or Railway recovery. Stress/soak and real-service integration remain separate required release gates.
+
 ## PROF reliability and mathematical controls
 
 The AI request path now shares a bounded engineering layer in `src/ai/engineering.mjs`. These controls are deliberately in-process and do not replace the existing SQLite quota reservations, Discord permission checks, requester-bound confirmations, or Fleet idempotency keys.
@@ -55,9 +105,9 @@ Eligible ordinary-turn providers are ranked with:
 
 where the default weights are 0.30, 0.35, 0.20, and 0.15 (sum = 1). Availability is successes / observed attempts; recent success and latency use EWMA with alpha 0.25; latency score is `1 - clamp(EWMA_latency / latency_target, 0, 1)`; quota efficiency combines remaining daily headroom and a provider cost-efficiency factor. Stable input order breaks exact ties, so Groq remains the initial primary until observations justify a change. Hard-turn Anthropic preference is preserved and does not compete with the free-provider ranking.
 
-Provider calls retain the existing bounded retry policy, jitter, and Retry-After handling. A separate token bucket (default capacity 4; refill 2 requests/second) bounds each provider's outbound attempt rate. Reservations are rolled back before outbound quota is consumed; after the request starts, they are committed conservatively because the remote service may have processed a request whose response was lost.
+Provider calls retain the existing bounded retry policy, jitter, and Retry-After handling. A separate token bucket (default capacity 4; refill 2 requests/second) bounds each provider's outbound attempt rate. Durable quota reservations distinguish definitive HTTP rejections from ambiguous transport failures: an explicit HTTP response without usage can release the rolling TPM estimate for a bounded retry, while a timeout/network failure retains its estimate until expiry because the remote service may have processed the request.
 
-Each provider has a `CLOSED → OPEN → HALF_OPEN` circuit. Repeated transient failures open it; cooldown grows exponentially and is capped. Only one recovery probe is admitted while half-open. A successful probe closes the circuit and clears its failure streak. Authentication and clearly unsupported model failures are hard-ineligible for the current process; ordinary request-schema 400 responses are diagnosed but are not automatically treated as permanent model failures. A process restart reloads configuration and starts fresh health observations.
+Each provider has a `CLOSED → OPEN → HALF_OPEN` circuit. Repeated transient failures open it; cooldown grows exponentially and is capped. Only one recovery probe is admitted while half-open. A successful probe closes the circuit and clears its failure streak. Authentication and clearly unsupported model failures are hard-ineligible until configuration/process intervention; ordinary request-schema 400 responses are diagnosed but are not automatically treated as permanent model failures. The latest bounded circuit/health snapshot is stored in SQLite and restored after restart; an in-flight HALF_OPEN probe lease is deliberately discarded and reissued.
 
 ### Reliability observations and anomaly detection
 
@@ -93,7 +143,7 @@ The provider score weights and thresholds can be set with `SK_AI_PROVIDER_WEIGHT
 
 ### Scope and verification boundary
 
-The existing quota database, authorization, moderation, campaign, tracking, Fleet, dashboard, self-repair, and localization paths were left in place; this change does not claim a full rewrite of every subsystem. Health observations and sliding-window request counters are process-local and reset on restart; persisted provider quotas and application state remain in SQLite. Unit tests use deterministic clocks and mocked providers. They do not establish live Groq/Cloudflare/Anthropic availability, real provider authentication, real Discord behavior, or production reliability.
+The existing command, authorization, moderation, campaign, tracking, Fleet, dashboard, and localization APIs were preserved rather than rewritten wholesale. Provider circuit/health summaries, quotas, repair requests, jobs and app-state snapshots persist in SQLite. The member/guild request sliding windows, runtime latency histograms and event-loop samples remain process-local and reset on restart. Unit tests use deterministic clocks and mocked providers. They do not establish live Groq/Cloudflare/Anthropic availability, real provider authentication, real Discord behavior, multi-host coordination, or production reliability.
 
 ## Tool outcome telemetry
 

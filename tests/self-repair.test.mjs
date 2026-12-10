@@ -9,6 +9,7 @@ import {
   redactRuntimeText,
 } from '../src/ai/error-store.mjs';
 import { createSelfRepairService, validateSelfRepairProposal } from '../src/ai/self-repair.mjs';
+import { openAIDatabase } from '../src/ai/database.mjs';
 
 test('runtime error store redacts secrets, groups repeated fingerprints and applies owner alert cooldown', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-self-repair-store-'));
@@ -70,7 +71,7 @@ test('Self-repair proposal rejects protected paths, credentials and missing regr
   }), /regression test/i);
 });
 
-test('owner development creates a fix/* PR to master, waits for green CI, and merges only after owner approval', async () => {
+test('owner development creates a repair/* PR to feat/ai-agent-v2, verifies CI, and never merges or deploys', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-self-repair-flow-'));
   const guild = { id: '123456789012345678', ownerId: '987654321098765432' };
   const baseSha = 'a'.repeat(40);
@@ -104,7 +105,7 @@ test('owner development creates a fix/* PR to master, waits for green CI, and me
     const pathname = parsed.pathname.replace('/repos/Abdelalim07/sk-moderator-bot', '');
     const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
     if (pathname === '/pulls' && method === 'GET') return json([]);
-    if (pathname === '/git/ref/heads/master' && method === 'GET') return json({ object: { sha: baseSha } });
+    if (pathname === '/git/ref/heads/feat%2Fai-agent-v2' && method === 'GET') return json({ object: { sha: baseSha } });
     if (pathname === '/git/refs' && method === 'POST') {
       const body = JSON.parse(init.body);
       branchName = body.ref.replace('refs/heads/', '');
@@ -126,7 +127,7 @@ test('owner development creates a fix/* PR to master, waits for green CI, and me
       return json({
         number: prNumber,
         html_url: 'https://github.com/Abdelalim07/sk-moderator-bot/pull/47',
-        base: { ref: 'master' },
+        base: { ref: 'feat/ai-agent-v2' },
         head: { ref: branchName, sha: headSha, repo: { full_name: 'Abdelalim07/sk-moderator-bot' } }
       });
     }
@@ -145,7 +146,7 @@ test('owner development creates a fix/* PR to master, waits for green CI, and me
     }
     if (pathname === '/pulls/' + prNumber && method === 'GET') {
       return json({
-        state: 'open', base: { ref: 'master' },
+        state: 'open', base: { ref: 'feat/ai-agent-v2' },
         head: { ref: branchName, sha: headSha, repo: { full_name: 'Abdelalim07/sk-moderator-bot' } }
       });
     }
@@ -177,10 +178,10 @@ test('owner development creates a fix/* PR to master, waits for green CI, and me
       actorId: guild.ownerId,
       input: { request: 'Improve AI response fallback handling and add regression coverage.' }
     });
-    assert.equal(result.pullRequest.base, 'master');
-    assert.match(result.pullRequest.head, /^fix\//u);
-    assert.equal(createdPR.base, 'master');
-    assert.match(branchName, /^fix\//u);
+    assert.equal(result.pullRequest.base, 'feat/ai-agent-v2');
+    assert.match(result.pullRequest.head, /^repair\//u);
+    assert.equal(createdPR.base, 'feat/ai-agent-v2');
+    assert.match(branchName, /^repair\//u);
     assert.equal(result.ci.workflow.conclusion, 'success');
     assert.equal(mergeCalls, 0, 'creating a PR and passing CI must not merge automatically');
 
@@ -193,9 +194,9 @@ test('owner development creates a fix/* PR to master, waits for green CI, and me
       deferReply: async () => {},
       editReply: async payload => replies.push(payload)
     });
-    assert.equal(mergeCalls, 1);
-    assert.match(replies.at(-1).content, /verified/i);
-    assert.match(replies.at(-1).content, new RegExp(mergeSha));
+    assert.equal(mergeCalls, 0, 'owner review must never invoke the GitHub merge endpoint');
+    assert.match(replies.at(-1).content, /no merge or deployment was performed/i);
+    assert.match(replies.at(-1).content, /pull\/47/u);
   } finally {
     service.close();
     await rm(directory, { recursive: true, force: true });

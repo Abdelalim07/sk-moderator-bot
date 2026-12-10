@@ -212,8 +212,42 @@ test('provider router skips an open circuit and serves fallback without another 
     },
     setUsage(provider, metric, period, amount) {
       usage.set([provider, metric, period].join(':'), amount);
+    },
+    reserveUsageLimit(provider, metric, period, amount, limit) {
+      const used = this.getUsage(provider, metric, period);
+      if (used + amount > limit) return { allowed: false, used, limit };
+      this.setUsage(provider, metric, period, used + amount);
+      return { allowed: true, used: used + amount, limit };
+    },
+    reconcileUsageReservation(provider, metric, period, reserved, actual) {
+      const next = Math.max(0, this.getUsage(provider, metric, period) - reserved + actual);
+      this.setUsage(provider, metric, period, next);
+      return next;
+    },
+    reserveQuotaWindow({ provider, metric, amount, limit, windowMs, now = Date.now() }) {
+      for (const [id, item] of pending) if (item.expiresAt <= now) pending.delete(id);
+      const active = [...pending.values()].filter(item => item.provider === provider && item.metric === metric);
+      const used = active.reduce((sum, item) => sum + item.amount, 0);
+      if (used + amount > limit) {
+        return { allowed: false, used, limit, retryAt: Math.min(...active.map(item => item.expiresAt), now + windowMs) };
+      }
+      const id = String(++reservationSequence);
+      const expiresAt = now + windowMs;
+      pending.set(id, { provider, metric, amount, expiresAt });
+      return { allowed: true, id, amount, used: used + amount, limit, expiresAt };
+    },
+    reconcileQuotaWindow(id, amount) {
+      const item = pending.get(String(id));
+      if (!item) return false;
+      item.amount = amount;
+      return true;
+    },
+    releaseQuotaWindow(id) {
+      return pending.delete(String(id));
     }
   };
+  const pending = new Map();
+  let reservationSequence = 0;
   const config = {
     groqKey: 'test-groq-key',
     groqModel: 'openai/gpt-oss-120b',

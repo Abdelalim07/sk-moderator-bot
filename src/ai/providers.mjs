@@ -107,7 +107,8 @@ function classifyProviderError(error) {
     return { category: 'malformed_response', retryable: true };
   }
   if (code === 'ERR_PROVIDER_OUTPUT_LIMIT') return { category: 'output_limit', retryable: false };
-  if (/quota|safety threshold|monthly spend cap|not configured|disabled because|limit reached/iu.test(message)) {
+  if (code === 'ERR_PROVIDER_QUOTA_EXHAUSTED' ||
+      /quota|capacity.{0,40}(?:exhausted|temporarily unavailable)|safety threshold|monthly spend cap|not configured|disabled because|limit reached/iu.test(message)) {
     return { category: 'local_quota_or_configuration', retryable: false };
   }
   if (name === 'TimeoutError' || name === 'AbortError' || ['ETIMEDOUT', 'ECONNABORTED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(code)) {
@@ -485,13 +486,31 @@ function normalizeAnthropicCompletion(data) {
 }
 
 export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl = wait, random = Math.random }) {
+  const persistedProviderHealth = typeof db.getProviderHealthSnapshot === 'function'
+    ? db.getProviderHealthSnapshot() : null;
+  let lastHealthPersistAt = 0;
+  let lastCircuitFingerprint = JSON.stringify(Object.entries(persistedProviderHealth?.providers || {})
+    .map(([name, item]) => [name, item.circuit, item.hardBlockedReason]));
   const providerHealth = createProviderHealth({
     weights: config.providerScoreWeights,
     latencyTargetMs: config.providerLatencyTargetMs,
     failureThreshold: config.providerCircuitFailureThreshold,
     cooldownMs: config.providerCircuitCooldownMs,
-    maxCooldownMs: config.providerCircuitMaxCooldownMs
+    maxCooldownMs: config.providerCircuitMaxCooldownMs,
+    onChange: snapshot => {
+      if (typeof db.setProviderHealthSnapshot !== 'function') return;
+      const fingerprint = JSON.stringify(Object.entries(snapshot.providers || {})
+        .map(([name, item]) => [name, item.circuit, item.hardBlockedReason]));
+      const now = Date.now();
+      const circuitTransition = fingerprint !== lastCircuitFingerprint;
+      if (circuitTransition || now - lastHealthPersistAt >= 1_000) {
+        db.setProviderHealthSnapshot(snapshot);
+        lastHealthPersistAt = now;
+        lastCircuitFingerprint = fingerprint;
+      }
+    }
   });
+  providerHealth.restore(persistedProviderHealth);
   const providerBuckets = new Map(['anthropic', 'groq', 'cloudflare'].map(provider => [
     provider,
     createTokenBucket({
@@ -533,7 +552,9 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     const reservation = reserveAnthropicRequest(db, estimatedInputTokens, config.maxOutputTokens, config);
     if (!reservation.allowed) {
       providerSlot.rollback();
-      throw new Error(reservation.reason);
+      throw Object.assign(new Error(reservation.reason), {
+        code: 'ERR_PROVIDER_QUOTA_EXHAUSTED', category: reservation.category || 'quota_exhausted', retryAt: reservation.retryAt || null
+      });
     }
 
     const body = {
@@ -567,7 +588,9 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     const reservation = reserveGroqRequest(db, estimateTokens(messages, tools, config.maxOutputTokens), config);
     if (!reservation.allowed) {
       providerSlot.rollback();
-      throw new Error(reservation.reason);
+      throw Object.assign(new Error(reservation.reason), {
+        code: 'ERR_PROVIDER_QUOTA_EXHAUSTED', category: reservation.category || 'quota_exhausted', retryAt: reservation.retryAt || null
+      });
     }
     try {
       const isGptOss = String(config.groqModel).startsWith('openai/gpt-oss-');
@@ -589,14 +612,21 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         ...sampling
       }, config.requestTimeoutMs);
       providerSlot.commit();
-      reconcileGroqRequest(reservation, result.usage);
+      reconcileGroqRequest(reservation, result.usage, db);
       saveGroqRateLimits(db, result._rateLimits);
       return result;
     } catch (error) {
       providerSlot.commit();
       saveGroqRateLimits(db, error.rateLimits);
-      const usageWasReported = reconcileGroqRequest(reservation, error?.providerBody?.usage || error?.usage);
-      if (!usageWasReported) releaseGroqRequest(db, reservation);
+      const usageWasReported = reconcileGroqRequest(reservation, error?.providerBody?.usage || error?.usage, db);
+      if (!usageWasReported && error?.providerBody !== undefined && Number.isInteger(Number(error?.status)) && Number(error.status) >= 400) {
+        // A definitive HTTP rejection is not an ambiguous transport outcome. Release only
+        // the rolling TPM reservation so bounded HTTP retries can reserve again; retain the
+        // daily request count because the outbound attempt reached the provider endpoint.
+        releaseGroqRequest(db, reservation);
+      }
+      // Timeouts/network errors without a definitive HTTP response keep their reservation:
+      // the remote provider may have processed the request even though our response was lost.
       throw error;
     }
   }
@@ -608,7 +638,9 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     const reservation = reserveCloudflareRequest(db, estimatedInputTokens, config.maxOutputTokens, config);
     if (!reservation.allowed) {
       providerSlot.rollback();
-      throw new Error(reservation.reason);
+      throw Object.assign(new Error(reservation.reason), {
+        code: 'ERR_PROVIDER_QUOTA_EXHAUSTED', category: reservation.category || 'quota_exhausted', retryAt: reservation.retryAt || null
+      });
     }
     let data;
     try {
@@ -626,6 +658,9 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       providerSlot.commit();
     } catch (error) {
       providerSlot.commit();
+      if (error?.providerBody !== undefined && !error?.providerBody?.usage && !error?.usage) {
+        db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, 0);
+      }
       throw error;
     }
     const usage = data.usage || {};
@@ -633,8 +668,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     const outputTokens = Number(usage.completion_tokens ?? usage.output_tokens);
     if (Number.isFinite(inputTokens) && Number.isFinite(outputTokens)) {
       const actualNeurons = estimateCloudflareNeurons(inputTokens, outputTokens, config);
-      const current = db.getUsage('cloudflare', 'neurons', reservation.period);
-      db.setUsage('cloudflare', 'neurons', reservation.period, Math.max(0, current - reservation.reservedNeurons + actualNeurons));
+      db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, actualNeurons);
     }
     return data;
   }
@@ -647,6 +681,16 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       const failures = [];
       const recordFailure = (provider, error) => {
         const details = providerFailureDetails(provider, error, Number(error?.attempts) || 1);
+        if (details.category === 'local_quota_or_configuration' || error?.code === 'ERR_PROVIDER_LOCAL_RATE_LIMIT' || error?.code === 'ERR_PROVIDER_QUOTA_EXHAUSTED') {
+          failures.push({
+            ...details,
+            category: 'quota_exhausted',
+            code: 'CAPACITY_EXHAUSTED',
+            message: 'Provider capacity is temporarily unavailable.',
+            retryAt: Number.isFinite(Number(error?.retryAt)) ? Number(error.retryAt) : null
+          });
+          return;
+        }
         failures.push(details);
         console.warn('[SK AI] Provider request failed:', JSON.stringify(details));
       };
@@ -744,13 +788,18 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         : (excludedProviders.size ? 'No alternate AI provider is available.' : 'No configured AI provider is eligible.'));
       aggregate.code = 'ERR_ALL_PROVIDERS_FAILED';
       aggregate.providerFailures = failures;
-      aggregate.failureCategory = failures.length && failures.every(item => item.category === 'authentication')
-        ? 'authentication'
-        : failures.length && failures.every(item => item.category === 'rate_limit')
-          ? 'rate_limit'
-          : failures.some(item => item.category === 'timeout' || item.category === 'network')
-            ? 'connectivity'
-            : 'provider_unavailable';
+      aggregate.failureCategory = failures.length && failures.every(item => item.category === 'quota_exhausted')
+        ? 'quota_exhausted'
+        : failures.length && failures.every(item => item.category === 'authentication')
+          ? 'authentication'
+          : failures.length && failures.every(item => item.category === 'rate_limit')
+            ? 'rate_limit'
+            : failures.some(item => item.category === 'timeout' || item.category === 'network')
+              ? 'connectivity'
+              : 'provider_unavailable';
+      const retryTimes = failures.map(item => Number(item.retryAt)).filter(value => Number.isFinite(value) && value > Date.now());
+      if (retryTimes.length) aggregate.retryAt = Math.min(...retryTimes);
+      aggregate.userSafe = true;
       throw aggregate;
     },
     async classifyUntrusted(text) {

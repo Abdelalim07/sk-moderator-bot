@@ -1,15 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 import { createSelfRepairStore, redactRuntimeText, SELF_REPAIR_REPEAT_THRESHOLD } from './error-store.mjs';
+import { createRecoveryEngine, classifyRecoveryFailure } from './recovery.mjs';
 
 const REPOSITORY = 'Abdelalim07/sk-moderator-bot';
-const BASE_BRANCH = 'master';
+const BASE_BRANCH = 'feat/ai-agent-v2';
 const API = 'https://api.github.com';
-const DEFAULT_HEALTH_URL = 'https://sk-moderator-bot-production.up.railway.app/health';
 const CI_TIMEOUT_MS = 8 * 60 * 1000;
 const CI_POLL_MS = 10 * 1000;
-const DEPLOY_TIMEOUT_MS = 10 * 60 * 1000;
-const DEPLOY_POLL_MS = 10 * 1000;
 
 const BLOCKED_PATHS = new Set([
   'src/ai/actions.mjs', 'src/ai/assistant.mjs', 'src/ai/tools.mjs',
@@ -147,7 +145,7 @@ function chooseOwnerSourcePaths(request) {
 }
 function approvalRow(id) {
   return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('sk-repair-approve:' + id).setLabel('Approve & Deploy').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('sk-repair-approve:' + id).setLabel('Mark Reviewed').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('sk-repair-reject:' + id).setLabel('Reject').setStyle(ButtonStyle.Danger)
   )];
 }
@@ -155,18 +153,46 @@ function privateOptions(interaction) {
   return interaction.inGuild?.() ? { ephemeral: true } : {};
 }
 
+function selfRepairUserMessage(error) {
+  const classification = classifyRecoveryFailure(error);
+  if (classification.category === 'capacity_exhausted') {
+    return 'AI capacity is temporarily unavailable. The repair request will be queued when durable recovery is available. No code or Discord action was executed.';
+  }
+  const message = String(error?.message || '');
+  if (/SK_GITHUB_TOKEN is missing|GitHub access is not configured/iu.test(message)) {
+    return 'Self-repair setup is incomplete: GitHub access is not configured in the bot environment. No repository changes were made.';
+  }
+  if (/one guarded repair PR is already open|repair PR is already open/iu.test(message)) {
+    return redactRuntimeText(message, 500);
+  }
+  if (/CI (?:failed|has not reached|does not have)|fully green/iu.test(message)) {
+    return 'The repair did not pass all required checks. The proposal remains unapproved; no merge or deployment was performed.';
+  }
+  if (/No safe patch|insufficient evidence|cannot be safely implemented/iu.test(message)) {
+    return 'No safe, evidence-backed repair could be generated. No repository changes were made.';
+  }
+  return 'Self-repair paused because a required validation or repository operation failed. No merge or deployment was performed. The sanitized diagnostic was recorded for administrators.';
+}
+
 export function createSelfRepairService({
-  client, dataRoot, router, env = process.env, fetchImpl = fetch, healthFetch = fetch,
-  ciTimeoutMs = CI_TIMEOUT_MS, deployTimeoutMs = DEPLOY_TIMEOUT_MS, pollIntervalMs = CI_POLL_MS
+  client, dataRoot, router, db, env = process.env, fetchImpl = fetch,
+  ciTimeoutMs = CI_TIMEOUT_MS, pollIntervalMs = CI_POLL_MS
 }) {
   const store = createSelfRepairStore(dataRoot);
+  const recovery = db ? createRecoveryEngine({ db }) : null;
+  const recoveryWorkerId = 'self-repair-' + randomUUID();
+  let recoveryWorkerRunning = false;
+  let recoveryTimer = null;
   let closed = false;
 
   async function assertNoOpenPR(token) {
     const open = await github(token, '/pulls?state=open&per_page=100', {}, fetchImpl);
-    if (Array.isArray(open) && open.length) {
-      const item = open[0];
-      throw new Error('The one-open-PR guard blocked this repair. PR #' + item.number + ' is still open: ' + String(item.html_url || 'GitHub pull request') + '.');
+    const repair = Array.isArray(open) ? open.find(item =>
+      item.base?.ref === BASE_BRANCH && String(item.head?.ref || '').startsWith('repair/') &&
+      item.head?.repo?.full_name?.toLowerCase() === REPOSITORY.toLowerCase()
+    ) : null;
+    if (repair) {
+      throw new Error('A guarded repair PR is already open. Review or close PR #' + repair.number + ' before generating another repair: ' + String(repair.html_url || 'GitHub pull request') + '.');
     }
   }
 
@@ -209,14 +235,14 @@ export function createSelfRepairService({
       errorFingerprint, title: patch.title, summary: patch.summary, status: 'creating_pr'
     });
     try {
-      const masterRef = await github(token, '/git/ref/heads/master', {}, fetchImpl);
-      const masterSha = String(masterRef?.object?.sha || '');
-      if (!/^[a-f0-9]{40}$/iu.test(masterSha)) throw new Error('GitHub did not return the current master commit.');
-      const branch = 'fix/' + (errorFingerprint ? errorFingerprint.slice(0, 12) : 'owner-request') + '-' + requestId.slice(0, 8);
-      await github(token, '/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: masterSha } }, fetchImpl);
+      const baseRef = await github(token, '/git/ref/heads/' + encodeURIComponent(BASE_BRANCH), {}, fetchImpl);
+      const baseSha = String(baseRef?.object?.sha || '');
+      if (!/^[a-f0-9]{40}$/iu.test(baseSha)) throw new Error('GitHub did not return the current feature-branch commit.');
+      const branch = 'repair/' + (errorFingerprint ? errorFingerprint.slice(0, 12) : 'owner-request') + '-' + requestId.slice(0, 8);
+      await github(token, '/git/refs', { method: 'POST', body: { ref: 'refs/heads/' + branch, sha: baseSha } }, fetchImpl);
       for (const change of patch.changes) {
         const encoded = change.path.split('/').map(encodeURIComponent).join('/');
-        const existing = await github(token, '/contents/' + encoded + '?ref=master', { allowNotFound: true }, fetchImpl);
+        const existing = await github(token, '/contents/' + encoded + '?ref=' + encodeURIComponent(BASE_BRANCH), { allowNotFound: true }, fetchImpl);
         await github(token, '/contents/' + encoded, {
           method: 'PUT',
           body: {
@@ -231,20 +257,20 @@ export function createSelfRepairService({
         patch.summary,
         '',
         '## Self-repair guardrails',
-        'Target branch: master. Head branch: ' + branch + '.',
+        'Target branch: ' + BASE_BRANCH + '. Head branch: ' + branch + '.',
         'Includes regression coverage under tests/.',
         'Authentication, permissions, audit, confirmation, database and repair-control files are protected.',
-        'No direct push to master and no automatic merge or production deployment.',
-        'Owner approval is required after CI passes.'
+        'This workflow creates a review proposal only. It never merges, deploys, restarts Railway or changes production.',
+        'The repository owner must review the diff and use GitHub manually for any merge or deployment.'
       ].join('\n');
       const pr = await github(token, '/pulls', {
         method: 'POST',
         body: { title: patch.title, head: branch, base: BASE_BRANCH, body, draft: false }
       }, fetchImpl);
       if (!Number.isInteger(pr?.number) || typeof pr?.html_url !== 'string' ||
-          pr.base?.ref !== BASE_BRANCH || pr.head?.ref !== branch ||
+          pr.base?.ref !== BASE_BRANCH || pr.head?.ref !== branch || !branch.startsWith('repair/') ||
           pr.head?.repo?.full_name?.toLowerCase() !== REPOSITORY.toLowerCase()) {
-        throw new Error('GitHub did not confirm a fix/* PR targeting master.');
+        throw new Error('GitHub did not confirm a guarded repair PR targeting the feature branch.');
       }
       const headSha = String(pr.head?.sha || '');
       if (!/^[a-f0-9]{40}$/iu.test(headSha)) throw new Error('GitHub did not return the repair PR commit SHA.');
@@ -306,7 +332,7 @@ export function createSelfRepairService({
       const source = await readFile(token, filePath, BASE_BRANCH, fetchImpl);
       if (source) files.push({ path: filePath, content: source.slice(0, 22000) });
     }
-    const tests = await github(token, '/contents/tests?ref=master', {}, fetchImpl);
+    const tests = await github(token, '/contents/tests?ref=' + encodeURIComponent(BASE_BRANCH), {}, fetchImpl);
     const testFile = Array.isArray(tests)
       ? tests.find(item => item.type === 'file' && /(?:ai|tracker|server|discord).*\.test\.mjs$/iu.test(item.name))
       : null;
@@ -316,7 +342,7 @@ export function createSelfRepairService({
     }
     if (!files.length) throw new Error('GitHub could not read approved source files for this error.');
     const proposal = await generatePatch({
-      request: 'Diagnose this repeated runtime error against current master and propose the smallest verified repair.',
+      request: 'Diagnose this repeated runtime error against the current feat/ai-agent-v2 source and propose the smallest verified repair.',
       error: {
         fingerprint: error.fingerprint, occurrences: error.occurrenceCount,
         firstSeenAt: error.firstSeenAt, lastSeenAt: error.lastSeenAt,
@@ -327,7 +353,74 @@ export function createSelfRepairService({
     return createRepairPR({ guild, actorId, proposal, errorFingerprint: fingerprint });
   }
 
-  async function createOwnerDevelopmentPR({ guild, actorId, input }) {
+  async function requestRepair({ guild, actorId, fingerprint }) {
+    try {
+      return await diagnoseError({ guild, actorId, fingerprint });
+    } catch (error) {
+      const classification = classifyRecoveryFailure(error);
+      if (classification.category !== 'capacity_exhausted' || !recovery) throw error;
+      const minuteBucket = Math.floor(Date.now() / 60_000);
+      const job = recovery.schedule({
+        type: 'self_repair.generate',
+        key: 'self-repair:' + guild.id + ':' + fingerprint + ':' + minuteBucket,
+        payload: { guildId: String(guild.id), errorFingerprint: String(fingerprint) },
+        retryAt: classification.retryAt,
+        maxAttempts: 8
+      });
+      return { queued: true, job, retryAt: classification.retryAt };
+    }
+  }
+
+  async function processRecoveryQueue() {
+    if (closed || !recovery || recoveryWorkerRunning) return;
+    recoveryWorkerRunning = true;
+    try {
+      const job = recovery.claim(recoveryWorkerId, 120_000);
+      if (!job) return;
+      if (!['self_repair.generate', 'self_repair.development'].includes(job.type)) {
+        recovery.failPermanent(job, recoveryWorkerId, 'Unsupported self-repair job type.');
+        return;
+      }
+      const guild = client.guilds?.cache?.get?.(String(job.payload?.guildId));
+      if (!guild || !guild.ownerId) {
+        recovery.retry(job, recoveryWorkerId, 'The original Discord guild is not available in this process.');
+        return;
+      }
+      try {
+        const result = job.type === 'self_repair.generate'
+          ? await diagnoseError({ guild, actorId: String(guild.ownerId), fingerprint: job.payload.errorFingerprint })
+          : await createOwnerDevelopmentPRNow({ guild, actorId: String(guild.ownerId), input: { request: job.payload.request } });
+        recovery.complete(job, recoveryWorkerId);
+        try {
+          const owner = await client.users.fetch(String(guild.ownerId));
+          const origin = job.type === 'self_repair.generate' ? 'A previously deferred error-repair proposal' : 'Your previously deferred development request';
+          await owner.send({
+            content: origin + ' is ready for review. CI passed; no merge or deployment was performed. PR #' + result.pullRequest.number + ': ' + result.pullRequest.url,
+            allowedMentions: { parse: [] }
+          });
+        } catch (deliveryError) {
+          console.warn('[SK Self-repair] Deferred proposal notification failed:', redactRuntimeText(deliveryError?.message || 'DM unavailable', 160));
+        }
+      } catch (error) {
+        const safeError = redactRuntimeText(error?.message || 'deferred repair failed', 400);
+        const classification = recovery.classify(error);
+        if (!classification.retryable) {
+          recovery.failPermanent(job, recoveryWorkerId, safeError);
+        } else if (classification.retryAt && classification.retryAt > Date.now()) {
+          recovery.deferUntil(job, recoveryWorkerId, safeError, classification.retryAt);
+        } else {
+          recovery.retry(job, recoveryWorkerId, safeError);
+        }
+        console.warn('[SK Self-repair] Deferred repair attempt failed:', redactRuntimeText(error?.message || 'unknown failure', 180));
+      }
+    } catch (error) {
+      console.error('[SK Self-repair] Recovery queue failed:', redactRuntimeText(error?.message || 'unknown failure', 180));
+    } finally {
+      recoveryWorkerRunning = false;
+    }
+  }
+
+  async function createOwnerDevelopmentPRNow({ guild, actorId, input }) {
     requireOwner(guild, actorId);
     const token = githubToken(env);
     const request = redactRuntimeText(input?.request || input?.description || '', 3000).trim();
@@ -343,7 +436,7 @@ export function createSelfRepairService({
       const source = await readFile(token, filePath, BASE_BRANCH, fetchImpl);
       if (source) files.push({ path: filePath, content: source.slice(0, 22000) });
     }
-    const tests = await github(token, '/contents/tests?ref=master', {}, fetchImpl);
+    const tests = await github(token, '/contents/tests?ref=' + encodeURIComponent(BASE_BRANCH), {}, fetchImpl);
     const testFile = Array.isArray(tests)
       ? tests.find(item => item.type === 'file' && /(?:ai|tracker).*\.test\.mjs$/iu.test(item.name))
       : null;
@@ -356,13 +449,56 @@ export function createSelfRepairService({
     return createRepairPR({ guild, actorId, proposal });
   }
 
+  async function queueOrCreateOwnerDevelopmentPR({ guild, actorId, input }) {
+    requireOwner(guild, actorId);
+    const request = redactRuntimeText(input?.request || input?.description || '', 3000).trim();
+    if (request.length < 12) throw new Error('Describe the requested development change in at least 12 characters.');
+    const requestHash = createHash('sha256').update(request.toLowerCase()).digest('hex').slice(0, 32);
+    const idempotencyKey = 'self-development:' + guild.id + ':' + requestHash;
+    const existingJob = db?.getJobByIdempotencyKey?.(idempotencyKey);
+    if (existingJob && ['queued', 'running', 'retry_wait'].includes(existingJob.state)) {
+      return {
+        queued: true,
+        job: { id: existingJob.id, type: existingJob.type, state: existingJob.state, attempts: existingJob.attempts, deduplicated: true },
+        retryAt: existingJob.availableAt,
+        message: 'This development request is already safely queued. The bot will retry when AI provider capacity returns. It will not merge or deploy the resulting PR.'
+      };
+    }
+    if (existingJob?.state === 'completed') {
+      return {
+        queued: false,
+        alreadyProcessed: true,
+        message: 'This development request was already processed. Check the owner notification for its review PR; the bot never merges or deploys it.'
+      };
+    }
+    try {
+      return await createOwnerDevelopmentPRNow({ guild, actorId, input: { request } });
+    } catch (error) {
+      const classification = classifyRecoveryFailure(error);
+      if (classification.category !== 'capacity_exhausted' || !recovery) throw error;
+      const job = recovery.schedule({
+        type: 'self_repair.development',
+        key: idempotencyKey,
+        payload: { guildId: String(guild.id), request },
+        retryAt: classification.retryAt,
+        maxAttempts: 20
+      });
+      return {
+        queued: true,
+        job,
+        retryAt: classification.retryAt,
+        message: 'Your development request has been durably queued. The bot will retry when AI provider capacity returns, then open a reviewed PR targeting ' + BASE_BRANCH + '. The bot will not merge or deploy it.'
+      };
+    }
+  }
+
   async function verifyCurrentPRAndCI(token, request) {
     const pr = await github(token, '/pulls/' + request.prNumber, {}, fetchImpl);
     if (pr?.state !== 'open' || pr.base?.ref !== BASE_BRANCH ||
-        pr.head?.ref !== request.headBranch || !String(pr.head?.ref || '').startsWith('fix/') ||
+        pr.head?.ref !== request.headBranch || !String(pr.head?.ref || '').startsWith('repair/') ||
         String(pr.head?.sha || '') !== String(request.headSha || '') ||
         pr.head?.repo?.full_name?.toLowerCase() !== REPOSITORY.toLowerCase()) {
-      throw new Error('The repair PR changed, closed or no longer matches its approved commit. No merge was attempted.');
+      throw new Error('The repair PR changed, closed or no longer matches its reviewed commit.');
     }
     const [runs, checkResponse] = await Promise.all([
       github(token, '/actions/runs?head_sha=' + encodeURIComponent(request.headSha) + '&event=pull_request&per_page=20', {}, fetchImpl),
@@ -376,60 +512,24 @@ export function createSelfRepairService({
       checks.some(item => item.status === 'completed' && !['success', 'neutral', 'skipped'].includes(String(item.conclusion || '').toLowerCase()));
     const green = !failed && run?.status === 'completed' && run.conclusion === 'success' &&
       checks.length > 0 && checks.every(item => item.status === 'completed' && ['success', 'neutral', 'skipped'].includes(String(item.conclusion || '').toLowerCase()));
-    if (!green) throw new Error('The repair PR does not have a fully green CI run. No merge was attempted.');
+    if (!green) throw new Error('The repair PR does not have a fully green CI run.');
     return pr;
   }
 
-  async function waitForProductionCommit(expectedSha) {
-    const healthUrl = String(env.SK_REPAIR_HEALTH_URL || DEFAULT_HEALTH_URL).trim();
-    const deadline = Date.now() + deployTimeoutMs;
-    let latest = null;
-    while (!closed && Date.now() < deadline) {
-      try {
-        const response = await healthFetch(healthUrl, {
-          headers: { accept: 'application/json' },
-          signal: AbortSignal.timeout(10000)
-        });
-        if (response.ok) {
-          latest = await response.json();
-          const deployedSha = String(latest?.commitSha || latest?.railwayGitCommitSha || '');
-          if (latest?.ready === true && latest?.bot?.ready === true && deployedSha === expectedSha) {
-            return { verified: true, healthUrl, commitSha: deployedSha, botStatus: latest.bot.status };
-          }
-        }
-      } catch {}
-      await wait(DEPLOY_POLL_MS);
-    }
-    return {
-      verified: false, healthUrl, expectedSha,
-      actualSha: latest?.commitSha || latest?.railwayGitCommitSha || null,
-      botReady: latest?.bot?.ready === true
-    };
-  }
-
-  async function approveRepair({ requestId, guild, actorId }) {
+  async function markRepairReviewed({ requestId, guild, actorId }) {
     requireOwner(guild, actorId);
     const request = store.getRepairRequest(requestId);
     if (!request || request.status !== 'awaiting_approval' ||
         request.guildId !== String(guild.id) || request.ownerId !== String(guild.ownerId) ||
-        String(actorId) !== request.ownerId) throw new Error('This owner approval is invalid or already used.');
+        String(actorId) !== request.ownerId) throw new Error('This owner review is invalid or already used.');
     const token = githubToken(env);
     await verifyCurrentPRAndCI(token, request);
-    const merged = await github(token, '/pulls/' + request.prNumber + '/merge', {
-      method: 'PUT',
-      body: { sha: request.headSha, merge_method: 'squash' }
-    }, fetchImpl);
-    if (merged?.merged !== true || !/^[a-f0-9]{40}$/iu.test(String(merged.sha || ''))) {
-      throw new Error('GitHub did not confirm the merge. No deployment success is claimed.');
-    }
-    store.updateRepairRequest(requestId, { status: 'merged_waiting_deploy', mergedSha: merged.sha, approvedBy: actorId });
-    const deployment = await waitForProductionCommit(merged.sha);
-    if (deployment.verified) {
-      store.updateRepairRequest(requestId, { status: 'deployed_verified', details: { deployment } });
-      return { status: 'deployed_verified', commitSha: merged.sha, prUrl: request.prUrl, deployment };
-    }
-    store.updateRepairRequest(requestId, { status: 'merged_deploy_unverified', details: { deployment } });
-    return { status: 'merged_deploy_unverified', commitSha: merged.sha, prUrl: request.prUrl, deployment };
+    store.updateRepairRequest(requestId, {
+      status: 'reviewed_waiting_for_manual_merge',
+      approvedBy: actorId,
+      details: { reviewedAt: new Date().toISOString(), automaticMerge: false, automaticDeploy: false }
+    });
+    return { status: 'reviewed_waiting_for_manual_merge', prUrl: request.prUrl };
   }
 
   async function rejectRepair({ requestId, guild, actorId }) {
@@ -476,20 +576,26 @@ export function createSelfRepairService({
     await interaction.deferReply(privateOptions(interaction)).catch(() => {});
     try {
       if (action === 'fix') {
-        const result = await diagnoseError({ guild, actorId: interaction.user.id, fingerprint: id });
+        const result = await requestRepair({ guild, actorId: interaction.user.id, fingerprint: id });
+        if (result.queued) {
+          await interaction.editReply({
+            content: 'The repair request was safely queued because AI capacity is temporarily unavailable. It will retry automatically when a provider becomes eligible. No patch, Discord action, merge or deployment has occurred.',
+            components: [],
+            allowedMentions: { parse: [] }
+          });
+          return true;
+        }
         await interaction.editReply({
-          content: 'The repeated error was diagnosed and its repair PR passed CI. Review the diff before approving. No merge has occurred. PR #' + result.pullRequest.number + ': ' + result.pullRequest.url,
+          content: 'A repair proposal was generated and CI passed. Review the diff; the PR targets ' + BASE_BRANCH + ' and will not be merged or deployed by the bot. PR #' + result.pullRequest.number + ': ' + result.pullRequest.url,
           components: approvalRow(result.approvalRequest.id),
           allowedMentions: { parse: [] }
         });
         return true;
       }
       if (action === 'approve') {
-        const result = await approveRepair({ requestId: id, guild, actorId: interaction.user.id });
+        const result = await markRepairReviewed({ requestId: id, guild, actorId: interaction.user.id });
         await interaction.editReply({
-          content: result.status === 'deployed_verified'
-            ? 'Approved, merged and verified. /health is ready and RAILWAY_GIT_COMMIT_SHA matches ' + result.commitSha + '.'
-            : 'The PR was merged, but production verification FAILED or timed out. Do not mark this repair as complete. Expected commit: ' + result.commitSha + '. Health result: ' + JSON.stringify(result.deployment).slice(0, 500),
+          content: 'Review recorded. The repair PR remains open and no merge or deployment was performed. Review and merge it manually in GitHub: ' + result.prUrl,
           components: [],
           allowedMentions: { parse: [] }
         });
@@ -503,8 +609,9 @@ export function createSelfRepairService({
       });
       return true;
     } catch (error) {
+      await recordRuntimeError(error, 'self-repair-interaction', guild.id);
       await interaction.editReply({
-        content: 'Self-repair not completed: ' + redactRuntimeText(error?.message || 'unknown error', 1300),
+        content: selfRepairUserMessage(error),
         components: [],
         allowedMentions: { parse: [] }
       });
@@ -514,6 +621,12 @@ export function createSelfRepairService({
 
   async function recordRuntimeError(error, source = 'runtime', guildId = null) {
     if (closed) return null;
+    const failure = classifyRecoveryFailure(error);
+    if (failure.category === 'capacity_exhausted') {
+      // Provider quota exhaustion is a capacity incident, not a code defect. Do not
+      // turn it into a self-repair loop or expose it as a repeated runtime error.
+      return { category: failure.category, suppressed: true, retryAt: failure.retryAt };
+    }
     try {
       const record = store.recordError(error, { source, guildId });
       const guilds = guildId
@@ -557,6 +670,11 @@ export function createSelfRepairService({
     }
   }
 
+  if (recovery) {
+    recoveryTimer = setInterval(() => { void processRecoveryQueue(); }, 5_000);
+    recoveryTimer.unref?.();
+  }
+
   const onClientError = error => { void recordRuntimeError(error, 'discord-client-error'); };
   const onShardError = error => { void recordRuntimeError(error, 'discord-shard-error'); };
   const onUncaughtException = error => { void recordRuntimeError(error, 'uncaught-exception-monitor'); };
@@ -570,10 +688,12 @@ export function createSelfRepairService({
   return {
     store,
     recordRuntimeError,
-    createOwnerDevelopmentPR: ({ guild, actorId, input }) => createOwnerDevelopmentPR({ guild, actorId, input }),
+    createOwnerDevelopmentPR: ({ guild, actorId, input }) => queueOrCreateOwnerDevelopmentPR({ guild, actorId, input }),
     handleInteraction,
     close() {
       closed = true;
+      if (recoveryTimer) clearInterval(recoveryTimer);
+      recoveryTimer = null;
       if (hasClientEventEmitter && typeof client.off === 'function') {
         client.off('error', onClientError);
         client.off('shardError', onShardError);

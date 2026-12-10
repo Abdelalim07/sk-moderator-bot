@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, access } from 'node:fs/promises';
 import path from 'node:path';
 
 function redactConversationContent(value) {
@@ -9,11 +10,47 @@ function redactConversationContent(value) {
     .replace(/\b(?:ghp_|github_pat_|glpat-|xox[baprs]-)[A-Za-z0-9_-]{12,}/giu, '[REDACTED]');
 }
 
+async function fileExists(file) {
+  try { await access(file); return true; } catch { return false; }
+}
+
+async function migrateLegacyTables(db, sourcePath, alias, tables, migrationName) {
+  if (!await fileExists(sourcePath)) return { migrated: false, tables: 0 };
+  const prior = db.prepare('SELECT name FROM app_data_migrations WHERE name = ?').get(migrationName);
+  if (prior) return { migrated: false, tables: 0 };
+  const safeAlias = alias === 'legacy_ai' || alias === 'legacy_repair' ? alias : null;
+  if (!safeAlias) throw new Error('Invalid legacy SQLite attachment alias.');
+  db.prepare('ATTACH DATABASE ? AS ' + safeAlias).run(sourcePath);
+  let copied = 0;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const table of tables) {
+        const exists = db.prepare("SELECT 1 AS found FROM " + safeAlias + ".sqlite_master WHERE type = 'table' AND name = ?").get(table);
+        if (!exists) continue;
+        const result = db.prepare('INSERT OR IGNORE INTO main.' + table + ' SELECT * FROM ' + safeAlias + '.' + table).run();
+        copied += Number(result.changes || 0);
+      }
+      db.prepare('INSERT INTO app_data_migrations(name, applied_at, rows_copied) VALUES (?, ?, ?)')
+        .run(migrationName, new Date().toISOString(), copied);
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+  } finally {
+    db.exec('DETACH DATABASE ' + safeAlias);
+  }
+  return { migrated: true, tables: copied };
+}
+
 export async function openAIDatabase(dataRoot) {
   await mkdir(dataRoot, { recursive: true });
-  const dbPath = path.join(dataRoot, 'sk-ai.sqlite');
+  const dbPath = path.join(dataRoot, 'sk-moderator.sqlite');
+  const legacyAiPath = path.join(dataRoot, 'sk-ai.sqlite');
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 10000;');
+  db.exec('CREATE TABLE IF NOT EXISTS app_data_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL, rows_copied INTEGER NOT NULL DEFAULT 0);');
   db.exec(
     'CREATE TABLE IF NOT EXISTS ai_guild_settings (guild_id TEXT PRIMARY KEY, instructions TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +
     'CREATE TABLE IF NOT EXISTS ai_usage (provider TEXT NOT NULL, metric TEXT NOT NULL, period TEXT NOT NULL, value REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL, PRIMARY KEY (provider, metric, period));' +
@@ -31,6 +68,20 @@ export async function openAIDatabase(dataRoot) {
     'CREATE INDEX IF NOT EXISTS ai_audit_guild_created ON ai_audit(guild_id, created_at DESC);' +
     'CREATE INDEX IF NOT EXISTS ai_conversations_updated ON ai_conversations(updated_at DESC);'
   );
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS ai_quota_reservations (id TEXT PRIMARY KEY, provider TEXT NOT NULL, metric TEXT NOT NULL, amount REAL NOT NULL, created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL);' +
+    'CREATE INDEX IF NOT EXISTS ai_quota_reservations_window ON ai_quota_reservations(provider, metric, expires_at_ms);' +
+    'CREATE TABLE IF NOT EXISTS ai_provider_health (provider TEXT PRIMARY KEY, snapshot_json TEXT NOT NULL, updated_at TEXT NOT NULL);' +
+    'CREATE TABLE IF NOT EXISTS ai_jobs (id TEXT PRIMARY KEY, job_type TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, payload_json TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN (\'queued\',\'running\',\'retry_wait\',\'completed\',\'dead\')), available_at_ms INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 8, lease_owner TEXT, lease_expires_at_ms INTEGER, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT);' +
+    'CREATE INDEX IF NOT EXISTS ai_jobs_ready ON ai_jobs(state, available_at_ms, created_at);' +
+    'CREATE INDEX IF NOT EXISTS ai_jobs_lease ON ai_jobs(state, lease_expires_at_ms);'
+  );
+  await migrateLegacyTables(db, legacyAiPath, 'legacy_ai', [
+    'ai_guild_settings', 'ai_usage', 'ai_audit', 'ai_server_memory', 'ai_access_settings',
+    'ai_channel_access_settings', 'ai_confirmation_settings', 'ai_allowed_senders',
+    'ai_conversations', 'ai_dm_campaigns', 'ai_search_documents'
+  ], 'legacy-sk-ai-sqlite-v1');
+  db.prepare('DELETE FROM ai_quota_reservations WHERE expires_at_ms <= ?').run(Date.now());
   db.exec("DELETE FROM ai_audit WHERE created_at < datetime('now', '-30 days');");
   db.exec("DELETE FROM ai_conversations WHERE julianday(updated_at) < julianday('now', '-2 days');");
   db.exec("DELETE FROM ai_usage WHERE updated_at < datetime('now', '-45 days');");
@@ -317,6 +368,166 @@ export async function openAIDatabase(dataRoot) {
       const key = [guildId, channelId, userId].map(value => String(value || '').trim());
       if (key.some(value => !value || value.length > 128)) throw new Error('Invalid AI conversation scope.');
       return Number(deleteConversation.run(...key).changes || 0) > 0;
+    },
+    reserveUsageLimit(provider, metric, period, amount, limit, now = Date.now()) {
+      const key = [String(provider), String(metric), String(period)];
+      const increment = Math.max(0, Number(amount) || 0);
+      const maximum = Math.max(0, Number(limit) || 0);
+      if (!increment || !maximum) return { allowed: false, used: this.getUsage(...key), limit: maximum };
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const used = this.getUsage(...key);
+        if (used + increment > maximum) {
+          db.exec('ROLLBACK');
+          return { allowed: false, used, limit: maximum };
+        }
+        this.setUsage(...key, used + increment);
+        db.exec('COMMIT');
+        return { allowed: true, used: used + increment, limit: maximum };
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch {}
+        throw error;
+      }
+    },
+    reconcileUsageReservation(provider, metric, period, reservedAmount, actualAmount) {
+      const reserved = Math.max(0, Number(reservedAmount) || 0);
+      const actual = Math.max(0, Number(actualAmount) || 0);
+      const key = [String(provider), String(metric), String(period)];
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const current = this.getUsage(...key);
+        const next = Math.max(0, current - reserved + actual);
+        this.setUsage(...key, next);
+        db.exec('COMMIT');
+        return next;
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch {}
+        throw error;
+      }
+    },
+    reserveQuotaWindow({ provider, metric, amount, limit, windowMs, now = Date.now() } = {}) {
+      const id = randomUUID();
+      const key = [String(provider), String(metric)];
+      const increment = Math.max(0, Number(amount) || 0);
+      const maximum = Math.max(0, Number(limit) || 0);
+      const duration = Math.max(1, Math.trunc(Number(windowMs) || 1));
+      if (!increment || !maximum) return { allowed: false, used: 0, limit: maximum, retryAt: now + duration };
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare('DELETE FROM ai_quota_reservations WHERE provider = ? AND metric = ? AND expires_at_ms <= ?').run(...key, now);
+        const row = db.prepare('SELECT COALESCE(SUM(amount), 0) AS used, MIN(expires_at_ms) AS earliest_expiry FROM ai_quota_reservations WHERE provider = ? AND metric = ? AND expires_at_ms > ?').get(...key, now);
+        const used = Number(row?.used || 0);
+        if (used + increment > maximum) {
+          db.exec('ROLLBACK');
+          return { allowed: false, used, limit: maximum, retryAt: Number(row?.earliest_expiry || now + duration) };
+        }
+        db.prepare('INSERT INTO ai_quota_reservations(id, provider, metric, amount, created_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(id, key[0], key[1], increment, now, now + duration);
+        db.exec('COMMIT');
+        return { allowed: true, id, amount: increment, used: used + increment, limit: maximum, expiresAt: now + duration };
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch {}
+        throw error;
+      }
+    },
+    reconcileQuotaWindow(reservationId, actualAmount) {
+      const amount = Number(actualAmount);
+      if (!reservationId || !Number.isFinite(amount) || amount <= 0) return false;
+      return Number(db.prepare('UPDATE ai_quota_reservations SET amount = ? WHERE id = ?').run(amount, String(reservationId)).changes || 0) > 0;
+    },
+    releaseQuotaWindow(reservationId) {
+      if (!reservationId) return false;
+      return Number(db.prepare('DELETE FROM ai_quota_reservations WHERE id = ?').run(String(reservationId)).changes || 0) > 0;
+    },
+    getProviderHealthSnapshot() {
+      const row = db.prepare("SELECT snapshot_json FROM ai_provider_health WHERE provider = '__snapshot__'").get();
+      if (!row) return null;
+      try { return JSON.parse(row.snapshot_json); } catch { return null; }
+    },
+    setProviderHealthSnapshot(snapshot) {
+      const serialized = JSON.stringify(snapshot);
+      if (serialized.length > 250_000) throw new Error('Provider health snapshot exceeded its storage bound.');
+      db.prepare("INSERT INTO ai_provider_health(provider, snapshot_json, updated_at) VALUES ('__snapshot__', ?, ?) ON CONFLICT(provider) DO UPDATE SET snapshot_json = excluded.snapshot_json, updated_at = excluded.updated_at")
+        .run(serialized, new Date().toISOString());
+      return true;
+    },
+    enqueueJob({ type, idempotencyKey, payload = {}, availableAt = Date.now(), maxAttempts = 8 } = {}) {
+      const jobType = String(type || '').trim();
+      const key = String(idempotencyKey || '').trim();
+      if (!/^[a-z][a-z0-9_.-]{1,63}$/iu.test(jobType) || !key || key.length > 180) throw new Error('A valid job type and idempotency key are required.');
+      const serialized = JSON.stringify(payload);
+      if (serialized.length > 20_000) throw new Error('Durable job payload exceeds 20 KB.');
+      const attemptsLimit = Math.min(20, Math.max(1, Math.trunc(Number(maxAttempts) || 8)));
+      const id = randomUUID();
+      const now = Date.now();
+      db.prepare("INSERT OR IGNORE INTO ai_jobs(id, job_type, idempotency_key, payload_json, state, available_at_ms, attempts, max_attempts, created_at, updated_at) VALUES (?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?)")
+        .run(id, jobType, key, serialized, Math.max(now, Number(availableAt) || now), attemptsLimit, new Date(now).toISOString(), new Date(now).toISOString());
+      const row = db.prepare('SELECT * FROM ai_jobs WHERE idempotency_key = ?').get(key);
+      return { id: row.id, type: row.job_type, state: row.state, attempts: Number(row.attempts), createdAt: row.created_at, deduplicated: row.id !== id };
+    },
+    claimJob({ workerId, leaseMs = 30_000, now = Date.now() } = {}) {
+      const worker = String(workerId || '').trim();
+      if (!worker || worker.length > 100) throw new Error('A bounded job worker identifier is required.');
+      const lease = Math.min(300_000, Math.max(1_000, Math.trunc(Number(leaseMs) || 30_000)));
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare("UPDATE ai_jobs SET state = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'retry_wait' END, lease_owner = NULL, lease_expires_at_ms = NULL, available_at_ms = ?, updated_at = ? WHERE state = 'running' AND lease_expires_at_ms <= ?")
+          .run(now, new Date(now).toISOString(), now);
+        const row = db.prepare("SELECT * FROM ai_jobs WHERE state IN ('queued', 'retry_wait') AND available_at_ms <= ? ORDER BY available_at_ms ASC, created_at ASC LIMIT 1").get(now);
+        if (!row) {
+          db.exec('COMMIT');
+          return null;
+        }
+        const updated = db.prepare("UPDATE ai_jobs SET state = 'running', attempts = attempts + 1, lease_owner = ?, lease_expires_at_ms = ?, updated_at = ? WHERE id = ? AND state IN ('queued', 'retry_wait')")
+          .run(worker, now + lease, new Date(now).toISOString(), row.id);
+        if (!Number(updated.changes || 0)) throw new Error('The durable job lease was concurrently claimed.');
+        db.exec('COMMIT');
+        let payload = {};
+        try { payload = JSON.parse(row.payload_json); } catch {}
+        return { id: row.id, type: row.job_type, idempotencyKey: row.idempotency_key, payload, attempts: Number(row.attempts) + 1, maxAttempts: Number(row.max_attempts), leaseOwner: worker, leaseExpiresAt: now + lease };
+      } catch (error) {
+        try { db.exec('ROLLBACK'); } catch {}
+        throw error;
+      }
+    },
+    heartbeatJob(id, workerId, leaseMs = 30_000, now = Date.now()) {
+      const lease = Math.min(300_000, Math.max(1_000, Math.trunc(Number(leaseMs) || 30_000)));
+      return Number(db.prepare("UPDATE ai_jobs SET lease_expires_at_ms = ?, updated_at = ? WHERE id = ? AND state = 'running' AND lease_owner = ? AND lease_expires_at_ms > ?")
+        .run(now + lease, new Date(now).toISOString(), String(id), String(workerId), now).changes || 0) > 0;
+    },
+    completeJob(id, workerId, now = Date.now()) {
+      const result = db.prepare("UPDATE ai_jobs SET state = 'completed', lease_owner = NULL, lease_expires_at_ms = NULL, completed_at = ?, updated_at = ? WHERE id = ? AND state = 'running' AND lease_owner = ? AND lease_expires_at_ms > ?")
+        .run(new Date(now).toISOString(), new Date(now).toISOString(), String(id), String(workerId), now);
+      return Number(result.changes || 0) > 0;
+    },
+    failJob(id, workerId, error, { now = Date.now(), baseDelayMs = 5_000, maxDelayMs = 15 * 60_000, delayMs = null, permanent = false } = {}) {
+      const row = db.prepare("SELECT attempts, max_attempts FROM ai_jobs WHERE id = ? AND state = 'running' AND lease_owner = ? AND lease_expires_at_ms > ?").get(String(id), String(workerId), now);
+      if (!row) return false;
+      const attempts = Number(row.attempts);
+      const dead = permanent === true || attempts >= Number(row.max_attempts);
+      const requestedDelay = Number(delayMs);
+      const delay = Number.isFinite(requestedDelay)
+        ? Math.min(maxDelayMs, Math.max(1_000, requestedDelay))
+        : Math.min(maxDelayMs, Math.max(1_000, baseDelayMs * (2 ** Math.max(0, attempts - 1))));
+      db.prepare('UPDATE ai_jobs SET state = ?, available_at_ms = ?, lease_owner = NULL, lease_expires_at_ms = NULL, last_error = ?, updated_at = ? WHERE id = ?')
+        .run(dead ? 'dead' : 'retry_wait', now + delay, String(error || 'job failed').slice(0, 500), new Date(now).toISOString(), String(id));
+      return { state: dead ? 'dead' : 'retry_wait', attempts, retryAt: dead ? null : now + delay };
+    },
+    recoverExpiredJobs(now = Date.now()) {
+      const result = db.prepare("UPDATE ai_jobs SET state = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'retry_wait' END, available_at_ms = ?, lease_owner = NULL, lease_expires_at_ms = NULL, updated_at = ? WHERE state = 'running' AND lease_expires_at_ms <= ?")
+        .run(now, new Date(now).toISOString(), now);
+      return Number(result.changes || 0);
+    },
+    getJobByIdempotencyKey(key) {
+      const row = db.prepare('SELECT id FROM ai_jobs WHERE idempotency_key = ?').get(String(key));
+      return row ? this.getJob(row.id) : null;
+    },
+    getJob(id) {
+      const row = db.prepare('SELECT * FROM ai_jobs WHERE id = ?').get(String(id));
+      if (!row) return null;
+      let payload = {};
+      try { payload = JSON.parse(row.payload_json); } catch {}
+      return { id: row.id, type: row.job_type, idempotencyKey: row.idempotency_key, payload, state: row.state, attempts: Number(row.attempts), maxAttempts: Number(row.max_attempts), availableAt: Number(row.available_at_ms), leaseOwner: row.lease_owner, leaseExpiresAt: row.lease_expires_at_ms, lastError: row.last_error, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at };
     },
     close() {
       db.close();
