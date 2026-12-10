@@ -44,7 +44,7 @@ test('AI feature is disabled by default and uses only the approved model default
   assert.equal(isAIEnabled({}), false);
   assert.equal(isAIEnabled({ SK_AI_ENABLED: 'true' }), true);
   const config = getAIConfig({});
-  assert.equal(config.groqModel, 'openai/gpt-oss-120b');
+  assert.equal(config.groqModel, 'openai/gpt-oss-20b');
   assert.equal(config.cloudflareModel, '@cf/openai/gpt-oss-20b');
   assert.equal(config.anthropicKey, '');
   assert.equal(config.anthropicModel, 'claude-sonnet-5-5');
@@ -2375,7 +2375,8 @@ test('every member can chat in the configured ai-chat channel without mentioning
     assert.equal(requests[0].temperature, 0);
     assert.equal(requests[0].top_p, 1);
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?');
-    assert.ok(Array.isArray(requests[0].tools) && requests[0].tools.length > 0);
+    assert.equal(requests[0].tools, undefined, 'free-form chat is tool-free; administrative actions use deterministic intent routing.');
+    assert.equal(requests[0].reasoning_effort, 'medium');
     const prefixFreeAlias = { ...message, content: 'Cls', reply: async () => { replyCount += 1; } };
     assert.equal(await assistant.handleMessage(prefixFreeAlias), false);
     assert.equal(replyCount, 1);
@@ -2579,9 +2580,7 @@ test('assistant conversation regression completes “create an AI channel in com
     roles: { cache: new Map() }
   };
   const completions = [
-    { choices: [{ message: { role: 'assistant', tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'create_text_channel', arguments: JSON.stringify({ name: 'AI', category_name: 'community' }) } }] } }] },
-    { choices: [{ message: { content: 'the tool proposal is ready' } }] },
-    { choices: [{ message: { content: 'جهزت قناة الذكاء الاصطناعي داخل Community.' } }] }
+    { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ intent: 'create_text_channel', args: { name: 'AI', category_name: 'community' } }) } }] }
   ];
   const requests = [];
   const fetchImpl = async (_url, options) => {
@@ -2607,18 +2606,17 @@ test('assistant conversation regression completes “create an AI channel in com
       content: '<@bot-dialogue> create an AI channel in community',
       reply: async payload => { replyPayload = payload; }
     });
-    assert.equal(requests.length, 3, replyPayload?.content || 'No assistant reply was captured.');
-    assert.equal(requests[1].temperature, 0);
-    assert.equal(requests[1].top_p, 1);
-    assert.equal(requests[2].temperature, 0.7);
-    assert.equal(requests[2].top_p, 1);
-    assert.equal(requests[2].tools, undefined);
-    const createTool = requests[0].tools.find(tool => tool.function.name === 'create_text_channel');
-    assert.ok(createTool.function.parameters.properties.category_name);
-    assert.equal(createTool.function.parameters.properties.parent_category_id, undefined);
-    assert.match(replyPayload.content, /🤖・ai/u);
+    assert.equal(requests.length, 1, replyPayload?.content || 'No assistant reply was captured.');
+    assert.equal(requests[0].temperature, 0);
+    assert.equal(requests[0].top_p, 1);
+    assert.deepEqual(requests[0].response_format, { type: 'json_object' });
+    assert.equal(requests[0].tools, undefined);
+    assert.match(requests[0].messages[0].content, /create_text_channel/u);
+    assert.match(requests[0].messages.at(-1).content, /create an AI channel in community/u);
+    assert.equal(completions.length, 0, 'the one-shot JSON intent is classified once.');
+    assert.match(replyPayload.content, /Prepared (?:-|\u2014) no change has been made yet/u);
     assert.equal(replyPayload.components.length, 1);
-    assert.equal(created, undefined);
+    assert.equal(created, undefined, 'channel creation remains confirmation-gated.');
     assert.equal(replyPayload.content.includes('ID'), false);
   } finally {
     assistant?.close();

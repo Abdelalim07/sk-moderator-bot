@@ -290,6 +290,18 @@ export async function openAIDatabase(dataRoot) {
       if (!Number(result.changes || 0)) throw new Error('The campaign reservation is missing or was already finalized.');
       return true;
     },
+    getDMCampaign(campaignKey) {
+      const row = getDMCampaign.get(String(campaignKey));
+      if (!row) return null;
+      return {
+        campaignKey: String(row.campaign_key),
+        status: String(row.status),
+        sent_count: Number(row.sent_count),
+        skipped_count: Number(row.skipped_count),
+        failed_count: Number(row.failed_count),
+        created_at: String(row.created_at)
+      };
+    },
     getAIChannelAccess(guildId, channelId, defaultEnabled = false) {
       const row = getChannelAccessSettings.get(String(guildId), String(channelId));
       return row ? Number(row.enabled) === 1 : defaultEnabled === true;
@@ -528,6 +540,11 @@ export async function openAIDatabase(dataRoot) {
       let payload = {};
       try { payload = JSON.parse(row.payload_json); } catch {}
       return { id: row.id, type: row.job_type, idempotencyKey: row.idempotency_key, payload, state: row.state, attempts: Number(row.attempts), maxAttempts: Number(row.max_attempts), availableAt: Number(row.available_at_ms), leaseOwner: row.lease_owner, leaseExpiresAt: row.lease_expires_at_ms, lastError: row.last_error, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at };
+    },
+    healthCheck() {
+      const result = db.prepare('PRAGMA quick_check').get();
+      if (String(result?.quick_check || '').toLowerCase() !== 'ok') throw Object.assign(new Error('SQLite quick_check failed.'), { code: 'ERR_SQLITE_QUICK_CHECK' });
+      return { ok: true, integrity: 'ok' };
     },
     close() {
       db.close();

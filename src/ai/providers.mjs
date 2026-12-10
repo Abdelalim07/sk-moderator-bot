@@ -95,6 +95,7 @@ function classifyProviderError(error) {
   const name = String(error?.name || '');
   const message = String(error?.message || '').toLowerCase();
 
+  if (code === 'TOOL_USE_FAILED' || /tool_use_failed|tool use failed/iu.test(message)) return { category: 'tool_use_failed', retryable: true };
   if (status === 401 || status === 403) return { category: 'authentication', retryable: false };
   if (status === 429) return { category: 'rate_limit', retryable: true };
   if (status === 408 || status === 425 || (status >= 500 && status <= 599)) {
@@ -582,7 +583,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     }
   }
 
-  async function groq(messages, tools, sampling) {
+  async function groq(messages, tools, sampling, options = {}) {
     if (!config.groqKey) throw new Error('Groq API key is not configured.');
     const providerSlot = reserveProviderSlot('groq');
     const reservation = reserveGroqRequest(db, estimateTokens(messages, tools, config.maxOutputTokens), config);
@@ -594,20 +595,21 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     }
     try {
       const isGptOss = String(config.groqModel).startsWith('openai/gpt-oss-');
+      const outputLimit = options?.jsonMode ? 256 : config.maxOutputTokens;
       const tokenBudget = isGptOss
-        ? { max_completion_tokens: config.maxOutputTokens }
-        : { max_tokens: config.maxOutputTokens };
+        ? { max_completion_tokens: outputLimit }
+        : { max_tokens: outputLimit };
       const result = await postJson(fetchImpl, 'https://api.groq.com/openai/v1/chat/completions', {
         authorization: 'Bearer ' + config.groqKey
       }, {
         model: config.groqModel,
         ...(isGptOss ? {
-          reasoning_effort: tools?.length ? 'medium' : 'low',
+          reasoning_effort: options?.reasoningEffort === 'medium' ? 'medium' : 'low',
           include_reasoning: false
         } : {}),
+        ...(options?.jsonMode ? { response_format: { type: 'json_object' } } : {}),
         messages,
-        tools,
-        tool_choice: tools?.length ? 'auto' : undefined,
+        ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
         ...tokenBudget,
         ...sampling
       }, config.requestTimeoutMs);
@@ -631,7 +633,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     }
   }
 
-  async function cloudflare(messages, tools, sampling) {
+  async function cloudflare(messages, tools, sampling, options = {}) {
     if (!config.cloudflareAccountId || !config.cloudflareToken) throw new Error('Cloudflare Workers AI fallback is not configured.');
     const estimatedInputTokens = estimateInputTokens(messages);
     const providerSlot = reserveProviderSlot('cloudflare');
@@ -650,9 +652,9 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         {
           model: config.cloudflareModel,
           messages: normalizeCloudflareMessages(messages),
-          tools: normalizeCloudflareTools(tools),
-          tool_choice: tools?.length ? 'auto' : undefined,
-          max_tokens: config.maxOutputTokens,
+          ...(tools?.length ? { tools: normalizeCloudflareTools(tools), tool_choice: 'auto' } : {}),
+          ...(options?.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          max_tokens: options?.jsonMode ? 256 : config.maxOutputTokens,
           ...sampling
         }, config.requestTimeoutMs);
       providerSlot.commit();
@@ -743,7 +745,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       };
 
       const hardTurn = Boolean(config.anthropicKey && config.anthropicModel &&
-        !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools));
+        !options?.jsonMode && !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools));
       if (hardTurn && eligible('anthropic')) {
         const result = await runProvider(
           'anthropic',
@@ -776,8 +778,8 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       const ranked = providerHealth.rank(freeCandidates, scoreOptions);
       for (const provider of ranked) {
         const result = provider === 'groq'
-          ? await runProvider('groq', config.groqModel, activeMessages => groq(activeMessages, tools, sampling))
-          : await runProvider('cloudflare', config.cloudflareModel, activeMessages => cloudflare(activeMessages, tools, sampling));
+          ? await runProvider('groq', config.groqModel, activeMessages => groq(activeMessages, tools, sampling, options))
+          : await runProvider('cloudflare', config.cloudflareModel, activeMessages => cloudflare(activeMessages, tools, sampling, options));
         if (result) return result;
       }
 

@@ -232,6 +232,7 @@ export async function executeRoleDMCampaign({
   if (reservation?.status !== 'created') {
     return {
       status: reservation?.status || 'blocked',
+      campaignKey,
       message: reservation?.status === 'cooldown'
         ? 'A recent campaign already targeted these roles. No duplicate DMs were sent.'
         : 'This campaign was already started or completed. No duplicate DMs were sent.',
@@ -300,6 +301,7 @@ export async function executeRoleDMCampaign({
   } catch {
     return {
       status: 'persistence_failed',
+      campaignKey,
       message: 'DM delivery finished, but the campaign outcome could not be persisted. Treat delivery as complete and do not retry it.',
       ...aggregate,
       activityNote: activitySource === 'discord_presence_online_idle_proxy'
@@ -326,6 +328,7 @@ export async function executeRoleDMCampaign({
   } catch {
     return {
       status: 'audit_failed',
+      campaignKey,
       message: 'DM delivery and campaign counts were saved, but the audit entry could not be written. Treat the campaign as complete and do not retry it.',
       ...aggregate,
       activityNote: activitySource === 'discord_presence_online_idle_proxy'
@@ -336,6 +339,7 @@ export async function executeRoleDMCampaign({
 
   return {
     status: completedStatus,
+    campaignKey,
     message: 'Role-targeted DM campaign finished.',
     ...aggregate,
     activityNote: activitySource === 'discord_presence_online_idle_proxy'

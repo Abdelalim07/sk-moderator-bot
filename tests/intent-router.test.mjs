@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseFastIntent, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
+  buildIntentCatalog, parseStructuredIntentText
+} from '../src/ai/intent-router.mjs';
+
+test('public-chat fast path handles owner phrasing and Arabic toggle language', () => {
+  assert.deepEqual(parseFastIntent('turn public chat off'), { intent: 'set_public_chat_access', args: { enabled: false } });
+  assert.deepEqual(parseFastIntent('turn public chat on'), { intent: 'set_public_chat_access', args: { enabled: true } });
+  assert.deepEqual(parseFastIntent('turn owner auto-confirm on'), { intent: 'set_owner_auto_confirm', args: { enabled: true } });
+  assert.deepEqual(parseFastIntent('turn owner auto-confirm off'), { intent: 'set_owner_auto_confirm', args: { enabled: false } });
+  assert.deepEqual(parseFastIntent('اقفل الشات العام'), { intent: 'set_public_chat_access', args: { enabled: false } });
+  assert.deepEqual(parseFastIntent('افتح الشات العام'), { intent: 'set_public_chat_access', args: { enabled: true } });
+});
+
+test('moderation fast path parses English target, reason and duration', () => {
+  assert.deepEqual(parseFastIntent('ban @ToxicUser for spamming'), {
+    intent: 'moderate_member',
+    args: { member_name: '@ToxicUser', operation: 'ban', reason: 'spamming' }
+  });
+  assert.deepEqual(parseFastIntent('mute Ahmed for 15m'), {
+    intent: 'moderate_member',
+    args: { member_name: 'Ahmed', operation: 'timeout', reason: 'No reason provided', duration_seconds: 900 }
+  });
+});
+
+test('moderation fast path parses Egyptian Arabic', () => {
+  assert.deepEqual(parseFastIntent('احظر أحمد بسبب السب'), {
+    intent: 'moderate_member',
+    args: { member_name: 'أحمد', operation: 'ban', reason: 'السب' }
+  });
+});
+
+test('ordinary remember/forget chat is not mistaken for server-memory administration', () => {
+  assert.equal(isLikelyAdminIntent('remember this verified detail'), false);
+  assert.equal(isLikelyAdminIntent('What should I remember about this?'), false);
+  assert.equal(isLikelyAdminIntent('remember this as a server fact'), true);
+  assert.equal(isLikelyAdminIntent('forget the guild setting'), true);
+  assert.equal(isLikelyAdminIntent('\u0635\u062d\u0629 \u0627\u0644\u0628\u0648\u062a'), true);
+});
+test('search classification does not send common search phrasing to the admin router', () => {
+  assert.equal(isSearchIntent('search the web for Starblast updates'), true);
+  assert.equal(extractSearchQuery('search the web for Starblast updates'), 'Starblast updates');
+});
+
+test('JSON router rejects unexpected arguments and unknown intents', () => {
+  assert.throws(() => parseStructuredIntentText('{"intent":"set_public_chat_access","args":{"enabled":false,"unexpected":true}}'), { code: 'ERR_AI_INVALID_ARGS' });
+  assert.throws(() => parseStructuredIntentText('{"intent":"delete_everything","args":{}}'), { code: 'ERR_AI_INVALID_INTENT' });
+  assert.deepEqual(parseStructuredIntentText('{"intent":"chat","args":{}}'), { intent: 'chat', args: {} });
+});
+
+test('unfinished admin/development features are absent from default intent prompt', () => {
+  const prompt = buildIntentCatalog();
+  for (const intent of ['create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr']) {
+    assert.equal(prompt.includes(intent), false);
+  }
+  assert.equal(prompt.includes('send_role_dm_campaign'), true);
+});
