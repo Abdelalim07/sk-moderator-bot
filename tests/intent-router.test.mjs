@@ -9,6 +9,7 @@ test('public-chat fast path handles owner phrasing and Arabic toggle language', 
   assert.deepEqual(parseFastIntent('turn public chat off'), { intent: 'set_public_chat_access', args: { enabled: false } });
   assert.deepEqual(parseFastIntent('turn public chat on'), { intent: 'set_public_chat_access', args: { enabled: true } });
   assert.deepEqual(parseFastIntent('turn owner auto-confirm on'), { intent: 'set_owner_auto_confirm', args: { enabled: true } });
+  assert.deepEqual(parseFastIntent('turn owner auto-confirm off'), { intent: 'set_owner_auto_confirm', args: { enabled: false } });
   assert.deepEqual(parseFastIntent('اقفل الشات العام'), { intent: 'set_public_chat_access', args: { enabled: false } });
   assert.deepEqual(parseFastIntent('افتح الشات العام'), { intent: 'set_public_chat_access', args: { enabled: true } });
 });
