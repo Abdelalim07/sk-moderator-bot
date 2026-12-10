@@ -392,7 +392,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   let trackerTimer;
   let aiAssistant;
   const publicAIChatChannelId = getAIConfig().publicChatChannelId;
-  const applyPresence = () => client.user?.setPresence({ status: 'dnd', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
+  const applyPresence = () => client.user?.setPresence({ status: 'online', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
   client.once('clientReady', async () => {
     applyPresence();
     if (isAIEnabled()) {
@@ -414,7 +414,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       await guild.commands.set(slashCommands).catch(() => {});
     }
     await persist();
-    onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online', discordPresence: 'dnd', activity: 'Dev by Abdelalim' });
+    onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online', discordPresence: 'online', activity: 'Dev by Abdelalim' });
     trackerTimer = startTracker({
       client,
       onError: (error, source) => aiAssistant?.recordRuntimeError(error, source || 'tracker-runtime')
@@ -429,7 +429,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       username: client.user?.tag || null,
       guilds: client.guilds.cache.size,
       status: client.isReady() ? 'online' : 'reconnecting',
-      discordPresence: 'dnd',
+      discordPresence: 'online',
       activity: 'Dev by Abdelalim'
     });
   });
