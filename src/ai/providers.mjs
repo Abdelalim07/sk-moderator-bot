@@ -595,15 +595,16 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     }
     try {
       const isGptOss = String(config.groqModel).startsWith('openai/gpt-oss-');
+      const outputLimit = options?.jsonMode ? 256 : config.maxOutputTokens;
       const tokenBudget = isGptOss
-        ? { max_completion_tokens: config.maxOutputTokens }
-        : { max_tokens: config.maxOutputTokens };
+        ? { max_completion_tokens: outputLimit }
+        : { max_tokens: outputLimit };
       const result = await postJson(fetchImpl, 'https://api.groq.com/openai/v1/chat/completions', {
         authorization: 'Bearer ' + config.groqKey
       }, {
         model: config.groqModel,
         ...(isGptOss ? {
-          reasoning_effort: options?.jsonMode ? 'low' : (tools?.length ? 'medium' : 'low'),
+          reasoning_effort: options?.jsonMode ? 'low' : 'medium',
           include_reasoning: false
         } : {}),
         ...(options?.jsonMode ? { response_format: { type: 'json_object' } } : {}),
@@ -653,7 +654,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
           messages: normalizeCloudflareMessages(messages),
           ...(tools?.length ? { tools: normalizeCloudflareTools(tools), tool_choice: 'auto' } : {}),
           ...(options?.jsonMode ? { response_format: { type: 'json_object' } } : {}),
-          max_tokens: config.maxOutputTokens,
+          max_tokens: options?.jsonMode ? 256 : config.maxOutputTokens,
           ...sampling
         }, config.requestTimeoutMs);
       providerSlot.commit();
