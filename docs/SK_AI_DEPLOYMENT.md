@@ -6,13 +6,17 @@ SK_AI_ENABLED=false. The AI module is not activated until the owner explicitly c
 
 ## Prerequisites
 
-- Node.js 22.13.0 or newer. Node's built-in node:sqlite became available without the experimental flag in Node 22.13.
+- Node.js 26.13.0, matching package.json, CI and the production container.
 - The existing SK Moderator service and its existing persistent Railway volume.
 - No new Railway service, volume, paid plan, or billing configuration.
 
 ## Existing persistent storage
 
-The existing Railway service uses BOT_DATA_DIR=/app/data and the already-mounted persistent volume at /app/data. SQLite is written to /app/data/sk-ai.sqlite. It stores server instructions, up to 100 shared server facts per guild, quota counters, and audit records. It does not store per-member profiles or persistent conversation histories. The existing state.json is not modified.
+The existing Railway service uses BOT_DATA_DIR=/app/data and the already-mounted persistent volume at /app/data. The canonical SQLite database is /app/data/sk-moderator.sqlite. It stores AI settings, approved server memory, audit records, quota reservations, provider health, durable jobs, and versioned application-state snapshots. Legacy sk-ai.sqlite and sk-ai-repair.sqlite files are migration sources and are retained after transactional migration. state.json remains a compatibility mirror; the checksummed SQLite snapshots are authoritative. Do not delete or replace the volume/database during troubleshooting. Back up the existing volume before schema-changing releases.
+
+## GitHub owner-approved change workflow
+
+Set `SK_GITHUB_TOKEN` for both Self-repair and the owner-only code-change/rollback PR tools. The legacy `SK_AI_GITHUB_TOKEN` name is accepted as a fallback for older local environments, but new deployments should use only the shared variable. The token needs repository Contents read/write, Pull requests read/write, and Metadata read access. It does not need Administration, Actions, Deployments, or Secrets permissions. The bot may create branches and pull requests, but it cannot merge them or deploy/restart Railway.
 
 ## Manual provider setup
 
@@ -40,7 +44,7 @@ Model defaults are in .env.example.
 3. Confirm Groq ZDR is enabled and no provider has billing enabled.
 4. Keep SK_AI_ENABLED=false for the first deployment if you want to verify the code path without activating the assistant.
 5. Set SK_AI_ENABLED=true only after reviewing the provider account quotas and permissions.
-6. Verify /health and existing moderation commands.
+6. Verify `/health`, `/ready`, and existing moderation commands. `/health` is the Railway liveness check and remains HTTP 200 while the process is alive; its JSON `ready` field reports Discord readiness. `/ready` returns HTTP 503 until the Discord client is online, then HTTP 200. This separation avoids restart loops during temporary Discord gateway outages.
 7. Test /ai with a harmless question.
 8. Test each write action only in a private test channel and confirm that the button is requester-bound and expires.
 

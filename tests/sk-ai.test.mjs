@@ -798,7 +798,7 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
     assert.equal(requests[0].body.include_reasoning, false);
     assert.equal(requests[0].body.max_completion_tokens, 900);
     assert.equal(requests[1].body.max_tokens, 900);
-    assert.deepEqual(requests[1].body.tools, []);
+    assert.equal(requests[1].body.tools, undefined);
     assert.equal(requests[1].body.tool_choice, undefined);
     assert.ok(requests[1].body.messages.at(-1).content.includes('RESPONSE QUALITY RETRY'));
   } finally {
@@ -2612,7 +2612,7 @@ test('assistant conversation regression completes “create an AI channel in com
     assert.equal(requests[1].top_p, 1);
     assert.equal(requests[2].temperature, 0.7);
     assert.equal(requests[2].top_p, 1);
-    assert.deepEqual(requests[2].tools, []);
+    assert.equal(requests[2].tools, undefined);
     const createTool = requests[0].tools.find(tool => tool.function.name === 'create_text_channel');
     assert.ok(createTool.function.parameters.properties.category_name);
     assert.equal(createTool.function.parameters.properties.parent_category_id, undefined);
@@ -2793,6 +2793,60 @@ test('Cloudflare fallback normalizes Groq tool-call messages and strips unsuppor
   assert.equal(schema.properties.color.maximum, undefined);
   assert.equal(schema.properties.category_name.type, 'string');
   assert.equal(requests[0].body.tool_choice, 'auto');
+});
+
+test('Cloudflare omits tools and tool_choice when a turn has no tools', async () => {
+  const usage = new Map();
+  const db = {
+    getUsage(provider, metric, period) { return Number(usage.get([provider, metric, period].join(':')) || 0); },
+    incrementUsage(provider, metric, period, amount = 1) {
+      this.setUsage(provider, metric, period, this.getUsage(provider, metric, period) + amount);
+    },
+    setUsage(provider, metric, period, value) { usage.set([provider, metric, period].join(':'), value); },
+    reserveUsageLimit(provider, metric, period, amount, limit) {
+      const used = this.getUsage(provider, metric, period);
+      if (used + amount > limit) return { allowed: false, used, limit };
+      this.setUsage(provider, metric, period, used + amount);
+      return { allowed: true, used: used + amount, limit };
+    },
+    reconcileUsageReservation(provider, metric, period, reserved, actual) {
+      const next = Math.max(0, this.getUsage(provider, metric, period) - reserved + actual);
+      this.setUsage(provider, metric, period, next);
+      return next;
+    }
+  };
+  const config = {
+    groqKey: '',
+    groqModel: '',
+    cloudflareAccountId: 'account-id',
+    cloudflareToken: 'test-cloudflare-token',
+    cloudflareModel: '@cf/openai/gpt-oss-20b',
+    maxOutputTokens: 50,
+    groqDailyLimit: 900,
+    groqTpmLimit: 7200,
+    cfDailyNeuronLimit: 9000,
+    cfInputNeuronsPerMillion: 18182,
+    cfOutputNeuronsPerMillion: 27273,
+    requestTimeoutMs: 1000
+  };
+  let sentBody;
+  const router = createProviderRouter({
+    config,
+    db,
+    fetchImpl: async (_url, options) => {
+      sentBody = JSON.parse(options.body);
+      return new Response(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: 'Healthy Cloudflare fallback.' } }],
+        usage: { prompt_tokens: 100, completion_tokens: 20 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+  });
+
+  const result = await router.complete([{ role: 'user', content: 'Answer without using any tools.' }], []);
+  assert.equal(result.provider, 'cloudflare');
+  assert.equal(result.choices[0].message.content, 'Healthy Cloudflare fallback.');
+  assert.equal(Object.hasOwn(sentBody, 'tools'), false);
+  assert.equal(Object.hasOwn(sentBody, 'tool_choice'), false);
 });
 
 test('Cloudflare 400 errors preserve safe provider error codes and messages', async () => {

@@ -261,7 +261,7 @@ function normalizeCloudflareSchema(schema) {
 }
 
 function normalizeCloudflareTools(tools) {
-  if (!Array.isArray(tools)) return undefined;
+  if (!Array.isArray(tools) || tools.length === 0) return undefined;
   return tools.map(tool => {
     const definition = tool?.function;
     if (tool?.type !== 'function' || !definition || typeof definition.name !== 'string') {

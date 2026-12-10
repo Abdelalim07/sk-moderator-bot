@@ -5,6 +5,7 @@ import path from "node:path";
 import { loadState, refreshState, getState, guildConfig, persist } from "./discord-bot/storage.mjs";
 import { createDiscordBot } from "./discord-bot/bot-core.mjs";
 import { performanceSnapshot, stopPerformanceMonitoring } from "./discord-bot/performance.mjs";
+import { buildHealthResponse } from "./discord-bot/health.mjs";
 import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } from "./discord-bot/dashboard-auth.mjs";
 
 const port = Number(process.env.PORT || 3000);
@@ -196,14 +197,16 @@ async function staticFile(file, type, response) {
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
-    if (url.pathname === "/health") {
-      return send(response, 200, {
-        ready: true,
-        bot: state.bot,
-        uptimeS: Math.round((Date.now() - state.startedAt) / 1000),
+    if (url.pathname === "/health" || url.pathname === "/ready") {
+      const health = buildHealthResponse({
+        botState: state.bot,
+        startedAt: state.startedAt,
         commitSha: process.env.RAILWAY_GIT_COMMIT_SHA || null,
-        railwayGitCommitSha: process.env.RAILWAY_GIT_COMMIT_SHA || null,
       });
+      const statusCode = url.pathname === "/ready"
+        ? health.readinessStatusCode
+        : health.statusCode;
+      return send(response, statusCode, health.body);
     }
 
     if (url.pathname === "/auth/discord" && request.method === "GET") {

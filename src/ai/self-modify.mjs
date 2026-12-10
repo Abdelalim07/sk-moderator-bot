@@ -115,8 +115,8 @@ export async function createCodeChangePullRequest({
 }) {
   requireOwner(guild, actorId);
   const proposal = validateCodeChangeProposal(input);
-  const token = String(env.SK_AI_GITHUB_TOKEN || '').trim();
-  if (!token) throw new Error('SK_AI_GITHUB_TOKEN is not configured; no repository changes were made.');
+  const token = String(env.SK_GITHUB_TOKEN || env.SK_AI_GITHUB_TOKEN || '').trim();
+  if (!token) throw new Error('SK_GITHUB_TOKEN is not configured; no repository changes were made.');
 
   const ref = await githubRequest(token, apiUrl('/git/ref/heads/' + BASE_BRANCH), {}, fetchImpl);
   const baseSha = String(ref?.object?.sha || '');
@@ -187,8 +187,8 @@ export async function createCodeChangeRollbackPullRequest({
   requireOwner(guild, actorId);
   const number = Number(pullNumber);
   if (!Number.isInteger(number) || number < 1) throw new Error('A valid merged PR number is required.');
-  const token = String(env.SK_AI_GITHUB_TOKEN || '').trim();
-  if (!token) throw new Error('SK_AI_GITHUB_TOKEN is not configured; no rollback PR was created.');
+  const token = String(env.SK_GITHUB_TOKEN || env.SK_AI_GITHUB_TOKEN || '').trim();
+  if (!token) throw new Error('SK_GITHUB_TOKEN is not configured; no rollback PR was created.');
 
   const pr = await githubRequest(token, apiUrl('/pulls/' + number), {}, fetchImpl);
   if (!pr.merged || pr.base?.ref !== BASE_BRANCH ||
