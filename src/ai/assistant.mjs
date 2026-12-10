@@ -507,7 +507,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         { role: 'user', content: clean }
       ];
       try {
-        const completion = await completeMeasured(chatMessages, [], { temperature: 0.55, topP: 1 });
+        const completion = await completeMeasured(chatMessages, [], { temperature: 0, topP: 1 }, { reasoningEffort: 'medium' });
         providerName = completion.provider || providerName;
         const firstMessage = completion.choices?.[0]?.message;
         const firstAnswer = assistantText(firstMessage);
@@ -518,7 +518,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
             content: 'RESPONSE QUALITY RETRY: Reassess the original request under the same safety rules. If allowed, answer it directly. If disallowed, explain the specific boundary and a safe alternative. Do not repeat a generic canned refusal.'
           }];
           try {
-            const retry = await completeMeasured(retryMessages, [], { temperature: 0.55, topP: 1 }, {
+            const retry = await completeMeasured(retryMessages, [], { temperature: 0, topP: 1 }, {
+              reasoningEffort: 'medium',
               excludeProviders: providerName ? [providerName] : []
             });
             providerName = retry.provider || providerName;

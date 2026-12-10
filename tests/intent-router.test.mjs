@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseFastIntent, isSearchIntent, extractSearchQuery,
+  parseFastIntent, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
   buildIntentCatalog, parseStructuredIntentText
 } from '../src/ai/intent-router.mjs';
 
@@ -32,6 +32,13 @@ test('moderation fast path parses Egyptian Arabic', () => {
   });
 });
 
+test('ordinary remember/forget chat is not mistaken for server-memory administration', () => {
+  assert.equal(isLikelyAdminIntent('remember this verified detail'), false);
+  assert.equal(isLikelyAdminIntent('What should I remember about this?'), false);
+  assert.equal(isLikelyAdminIntent('remember this as a server fact'), true);
+  assert.equal(isLikelyAdminIntent('forget the guild setting'), true);
+  assert.equal(isLikelyAdminIntent('\u0635\u062d\u0629 \u0627\u0644\u0628\u0648\u062a'), true);
+});
 test('search classification does not send common search phrasing to the admin router', () => {
   assert.equal(isSearchIntent('search the web for Starblast updates'), true);
   assert.equal(extractSearchQuery('search the web for Starblast updates'), 'Starblast updates');

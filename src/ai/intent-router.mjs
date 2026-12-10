@@ -72,7 +72,11 @@ export function parseFastIntent(input) {
 
 export function isSearchIntent(input) { return SEARCH.test(normalize(input)); }
 export function isLikelyAdminIntent(input) {
-  return /\b(?:ban|kick|unban|mute|timeout|role|permission|channel|announce|broadcast|fleet|duel|moderate|delete|create|rename|lock|unlock|nickname|health|diagnostic|status|remember|forget|repair)\b|حظر|احظر|باند|طرد|اطرد|اسكت|ميوت|رتبة|صلاحية|قناة|اعلان|إعلان|دويِل|روم|غرفة|تتبع|سجلات|صحة\s+البوت/iu.test(normalize(input));
+  const text = normalize(input);
+  const explicitServerMemoryIntent = /\b(?:remember|save|store)\b.{0,80}\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b|\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b.{0,80}\b(?:remember|save|store)\b|\b(?:forget|delete)\b.{0,80}\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b/iu.test(text);
+  const englishAdministrativeIntent = /\b(?:ban|kick|unban|mute|timeout|role|permission|channel|announce|broadcast|fleet|duel|moderate|delete|create|rename|lock|unlock|nickname|health|diagnostic|status|repair)\b/iu.test(text);
+  const arabicAdministrativeIntent = /(?:\u062d\u0638\u0631|\u0627\u062d\u0638\u0631|\u0628\u0627\u0646\u062f|\u0637\u0631\u062f|\u0627\u0637\u0631\u062f|\u0627\u0633\u0643\u062a|\u0645\u064a\u0648\u062a|\u0631\u062a\u0628\u0629|\u0635\u0644\u0627\u062d\u064a\u0629|\u0642\u0646\u0627\u0629|\u0627\u0639\u0644\u0627\u0646|\u0625\u0639\u0644\u0627\u0646|\u062f\u0648\u064a\u0644|\u0631\u0648\u0645|\u063a\u0631\u0641\u0629|\u062a\u062a\u0628\u0639|\u0633\u062c\u0644\u0627\u062a|\u0635\u062d\u0629\s+\u0627\u0644\u0628\u0648\u062a)/u.test(text);
+  return englishAdministrativeIntent || arabicAdministrativeIntent || explicitServerMemoryIntent;
 }
 export function extractSearchQuery(input) {
   return normalize(input)

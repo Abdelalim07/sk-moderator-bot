@@ -604,7 +604,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       }, {
         model: config.groqModel,
         ...(isGptOss ? {
-          reasoning_effort: options?.jsonMode ? 'low' : 'medium',
+          reasoning_effort: options?.reasoningEffort === 'medium' ? 'medium' : 'low',
           include_reasoning: false
         } : {}),
         ...(options?.jsonMode ? { response_format: { type: 'json_object' } } : {}),
