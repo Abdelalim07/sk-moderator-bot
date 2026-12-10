@@ -185,6 +185,7 @@ function helpPayload(category, config, ownerId) {
       { label: 'SK Tracking & Radar', value: 'tracking', description: 'Track and remove players' },
       { label: 'Admin & Audit', value: 'admin', description: 'Announcements and searchable logs' },
       { label: 'Server Configuration', value: 'settings', description: 'Prefix, aliases and policies' },
+      { label: 'Diagnostics', value: 'diagnostics', description: 'Gateway and runtime health' },
       { label: 'SK Fleet Duel', value: 'fleet', description: 'Private Duel hosting' },
     )
     .setMinValues(1)
@@ -390,7 +391,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   let trackerTimer;
   let aiAssistant;
   const publicAIChatChannelId = getAIConfig().publicChatChannelId;
-  const applyPresence = () => client.user?.setPresence({ status: 'idle', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
+  const applyPresence = () => client.user?.setPresence({ status: 'dnd', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
   client.once('clientReady', async () => {
     applyPresence();
     if (isAIEnabled()) {
@@ -406,13 +407,25 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       await guild.commands.set(slashCommands).catch(() => {});
     }
     await persist();
-    onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online', discordPresence: 'idle', activity: 'Dev by Abdelalim' });
+    onStatus({ ready: true, username: client.user.tag, guilds: client.guilds.cache.size, status: 'online', discordPresence: 'dnd', activity: 'Dev by Abdelalim' });
     trackerTimer = startTracker({
       client,
       onError: (error, source) => aiAssistant?.recordRuntimeError(error, source || 'tracker-runtime')
     });
   });
-  client.on('shardResume', () => applyPresence());
+  client.on('shardDisconnect', () => onStatus({ ready: false, status: 'reconnecting' }));
+  client.on('shardReconnecting', () => onStatus({ ready: false, status: 'reconnecting' }));
+  client.on('shardResume', () => {
+    applyPresence();
+    onStatus({
+      ready: client.isReady(),
+      username: client.user?.tag || null,
+      guilds: client.guilds.cache.size,
+      status: client.isReady() ? 'online' : 'reconnecting',
+      discordPresence: 'dnd',
+      activity: 'Dev by Abdelalim'
+    });
+  });
   let executeCommand;
   let runCommand;
   client.on('messageCreate', message => {
@@ -864,12 +877,12 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         try { await aiAssistant.handleInteraction(interaction); }
         catch (error) {
           console.error('[SK Self-repair] Button handler failed:', error?.message || 'unknown error');
-          const payload = { content: 'Self-repair could not process this owner action.', ephemeral: true, allowedMentions: { parse: [] } };
+          const payload = { content: 'Self-repair could not process this owner action.', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } };
           if (interaction.deferred || interaction.replied) await interaction.editReply(payload).catch(() => {});
           else await interaction.reply(payload).catch(() => {});
         }
       } else {
-        await interaction.reply({ content: 'Self-repair is unavailable. No code change was made.', ephemeral: true, allowedMentions: { parse: [] } }).catch(() => {});
+        await interaction.reply({ content: 'Self-repair is unavailable. No code change was made.', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       }
       return;
     }
@@ -878,11 +891,11 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         try { await aiAssistant.handleInteraction(interaction); }
         catch (error) {
           console.error('[SK AI] Confirmation failed:', error?.message || 'unknown error');
-          const payload = { content: 'SK AI could not process this confirmation.', ephemeral: true, allowedMentions: { parse: [] } };
+          const payload = { content: 'SK AI could not process this confirmation.', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } };
           if (interaction.deferred || interaction.replied) await interaction.editReply(payload).catch(() => {});
           else await interaction.reply(payload).catch(() => {});
         }
-      } else await interaction.reply({ content: 'SK AI is unavailable or this confirmation has expired.', ephemeral: true, allowedMentions: { parse: [] } }).catch(() => {});
+      } else await interaction.reply({ content: 'SK AI is unavailable or this confirmation has expired.', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       return;
     }
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('sk-help:')) {
@@ -902,11 +915,11 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         try { await aiAssistant.handleInteraction(interaction); }
         catch (error) {
           console.error('[SK AI] Slash handler failed:', error?.message || 'unknown error');
-          const payload = { content: 'SK AI is temporarily unavailable.', ephemeral: true, allowedMentions: { parse: [] } };
+          const payload = { content: 'SK AI is temporarily unavailable.', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } };
           if (interaction.deferred || interaction.replied) await interaction.editReply(payload).catch(() => {});
           else await interaction.reply(payload).catch(() => {});
         }
-      } else await interaction.reply({ content: 'SK AI is disabled or temporarily unavailable.', ephemeral: true, allowedMentions: { parse: [] } }).catch(() => {});
+      } else await interaction.reply({ content: 'SK AI is disabled or temporarily unavailable.', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
       return;
     }
     const receivedAt = performance.now();

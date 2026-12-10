@@ -5,9 +5,9 @@ A premium single-host Discord moderation bot and operations dashboard for Shadow
 ## Core capabilities
 
 - Discord.js v14 moderation commands with shared Prefix and Slash execution.
-- Idle presence with the activity text "Dev by Abdelalim".
+- Do Not Disturb (DND) presence with the activity text "Dev by Abdelalim".
 - Moderator-role policy and a separate Administrator Roles policy for announcements.
-- Interactive Help Command Center with six category views.
+- Interactive Help Command Center with eight category views.
 - Prefix-free custom aliases, for example adding `Cls` to `clear` allows `Cls 20`.
 - Player tracking with selectable Channel, DM, or Both notifications.
 - Retry-aware tracker delivery with per-destination delivery state and join-session deduplication.
@@ -16,7 +16,7 @@ A premium single-host Discord moderation bot and operations dashboard for Shadow
 - Direct Discord hosting for the existing SK Fleet Tools Duel presets, with server-owner-managed user/role access.
 - Configurable audit-log channels, warnings, avatar snapshots, and new-game alerts.
 - OAuth dashboard state scoped to servers the signed-in user can manage; STATUS_TOKEN is read-only.
-- Atomic local JSON persistence through `BOT_DATA_DIR`.
+- Checksummed SQLite-backed bot-state snapshots with an atomic `state.json` compatibility mirror under `BOT_DATA_DIR`.
 - Optional SK AI Assistant in `src/ai/`, disabled by default, with Groq/Cloudflare inference, contextual tool execution, SQLite server memory/audit, owner-direct supported actions, confirmation-gated admin actions, and bounded role-targeted DM campaigns.
 
 This project intentionally remains a **single-host deployment**. Redis, Upstash, and distributed failover are not used.
@@ -27,7 +27,7 @@ Released under the [MIT License](LICENSE).
 
 ## Requirements
 
-- Node.js 22.13.0 or newer (the AI module uses the built-in `node:sqlite` module).
+- Node.js 26.13.0 (pinned consistently in package.json, CI and the production container).
 - A Discord application and bot token.
 - A host that can keep a Node.js process running.
 

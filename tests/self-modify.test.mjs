@@ -71,13 +71,13 @@ test('only guild owner can create a code PR and it targets the feature branch, n
     changes: [{ path: 'docs/ai-pr-workflow.md', content: '# Safe self-modification\\n\\nAll changes are reviewed.' }]
   };
   await assert.rejects(
-    createCodeChangePullRequest({ guild: owner, actorId: nonOwner, input, env: { SK_AI_GITHUB_TOKEN: 'mock' }, fetchImpl }),
+    createCodeChangePullRequest({ guild: owner, actorId: nonOwner, input, env: { SK_GITHUB_TOKEN: 'mock' }, fetchImpl }),
     /verified Discord server owner/u
   );
   assert.equal(calls.length, 0);
 
   const result = await createCodeChangePullRequest({
-    guild: owner, actorId: owner.ownerId, input, env: { SK_AI_GITHUB_TOKEN: 'mock' }, fetchImpl
+    guild: owner, actorId: owner.ownerId, input, env: { SK_GITHUB_TOKEN: 'mock' }, fetchImpl
   });
   assert.equal(result.pullRequest.number, 44);
   assert.equal(result.pullRequest.base, 'feat/ai-agent-v2');
@@ -111,12 +111,12 @@ test('rollback creates a new GitHub revert PR and never merges it', async () => 
     throw new Error('Unexpected mocked GitHub URL: ' + url);
   };
   const result = await createCodeChangeRollbackPullRequest({
-    guild: owner, actorId: owner.ownerId, pullNumber: 20, env: { SK_AI_GITHUB_TOKEN: 'mock' }, fetchImpl
+    guild: owner, actorId: owner.ownerId, pullNumber: 20, env: { SK_GITHUB_TOKEN: 'mock' }, fetchImpl
   });
   assert.equal(result.pullRequest.number, 21);
   assert.equal(result.pullRequest.reverts, 20);
   assert.equal(calls.filter(call => call.method === 'PUT').length, 0);
   await assert.rejects(createCodeChangeRollbackPullRequest({
-    guild: owner, actorId: nonOwner, pullNumber: 20, env: { SK_AI_GITHUB_TOKEN: 'mock' }, fetchImpl
+    guild: owner, actorId: nonOwner, pullNumber: 20, env: { SK_GITHUB_TOKEN: 'mock' }, fetchImpl
   }), /verified Discord server owner/u);
 });
