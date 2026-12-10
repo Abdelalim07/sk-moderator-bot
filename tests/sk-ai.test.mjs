@@ -44,7 +44,7 @@ test('AI feature is disabled by default and uses only the approved model default
   assert.equal(isAIEnabled({}), false);
   assert.equal(isAIEnabled({ SK_AI_ENABLED: 'true' }), true);
   const config = getAIConfig({});
-  assert.equal(config.groqModel, 'openai/gpt-oss-120b');
+  assert.equal(config.groqModel, 'openai/gpt-oss-20b');
   assert.equal(config.cloudflareModel, '@cf/openai/gpt-oss-20b');
   assert.equal(config.anthropicKey, '');
   assert.equal(config.anthropicModel, 'claude-sonnet-5-5');

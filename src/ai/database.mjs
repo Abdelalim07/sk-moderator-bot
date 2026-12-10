@@ -290,6 +290,18 @@ export async function openAIDatabase(dataRoot) {
       if (!Number(result.changes || 0)) throw new Error('The campaign reservation is missing or was already finalized.');
       return true;
     },
+    getDMCampaign(campaignKey) {
+      const row = getDMCampaign.get(String(campaignKey));
+      if (!row) return null;
+      return {
+        campaignKey: String(row.campaign_key),
+        status: String(row.status),
+        sent_count: Number(row.sent_count),
+        skipped_count: Number(row.skipped_count),
+        failed_count: Number(row.failed_count),
+        created_at: String(row.created_at)
+      };
+    },
     getAIChannelAccess(guildId, channelId, defaultEnabled = false) {
       const row = getChannelAccessSettings.get(String(guildId), String(channelId));
       return row ? Number(row.enabled) === 1 : defaultEnabled === true;

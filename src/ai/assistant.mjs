@@ -11,6 +11,7 @@ import { createWebResearch } from './search.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from './tools.mjs';
 import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
+import { inferRoleDMCampaignIntent } from './campaigns.mjs';
 import { buildIntentCatalog, extractSearchQuery, isSearchIntent, parseFastIntent, parseStructuredIntentText } from './intent-router.mjs';
 import { verifyExecutedAction } from './verification.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
@@ -431,7 +432,20 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       }
     }
 
-    const fastIntent = parseFastIntent(clean);
+    let campaignIntent = null;
+    try {
+      campaignIntent = await withinBudget(
+        () => inferRoleDMCampaignIntent({ guild, prompt: clean, discordMentions }),
+        'Campaign intent resolution'
+      );
+    } catch (error) {
+      const answer = 'Not done — campaign audience could not be resolved safely. ' + String(error.message || 'Role lookup failed.').slice(0, 300) + errorCode(error);
+      saveTurn(answer);
+      return { content: answer, pendingAction: null, provider: null, degraded: true };
+    }
+    const fastIntent = campaignIntent
+      ? { intent: 'send_role_dm_campaign', args: campaignIntent }
+      : parseFastIntent(clean);
     let parsedIntent = fastIntent;
     let providerName = null;
     if (!parsedIntent) {
@@ -515,7 +529,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         saveTurn(answer);
         return { content: answer, pendingAction: execution.pendingAction, provider: providerName };
       }
-      if (execution?.status === 'executed') {
+      if (execution?.status === 'executed' || (parsedIntent.intent === 'send_role_dm_campaign' && ['completed', 'partial', 'failed', 'duplicate', 'cooldown', 'audit_failed', 'persistence_failed'].includes(String(execution?.status || '')))) {
         const verified = await withinBudget(() => verifyExecutedAction({
           guild,
           actorId,
@@ -526,8 +540,13 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
           fleetClientFactory: createFleetClient
         }), 'Post-action verification');
         if (!verified?.verified) throw Object.assign(new Error('Action was executed but verification did not pass.'), { code: 'ERR_POST_ACTION_VERIFICATION_FAILED' });
-        const message = String(execution.result?.message || 'Action completed and verified.');
-        const answer = ('Done — ' + message + ' (verified)').slice(0, 1900);
+        const campaign = parsedIntent.intent === 'send_role_dm_campaign';
+        const campaignResult = execution.result || execution;
+        const message = campaign
+          ? 'Campaign ' + String(campaignResult.status || execution.status) + ' — Sent: ' + Number(campaignResult.sent || 0) + ' · Skipped: ' + Number(campaignResult.skipped || 0) + ' · Failed: ' + Number(campaignResult.failed || 0) + '.'
+          : String(execution.result?.message || 'Action completed and verified.');
+        const detail = campaign && campaignResult.activityNote ? ' ' + String(campaignResult.activityNote).slice(0, 350) : '';
+        const answer = (campaign ? message : 'Done — ' + message + ' (verified)') .concat(detail).slice(0, 1900);
         saveTurn(answer);
         return { content: answer, pendingAction: null, provider: providerName, verified: true };
       }

@@ -12,10 +12,8 @@ const port = Number(process.env.PORT || 3000);
 const root = path.join(process.cwd(), "public");
 const DEFAULT_TRACKING_CHANNEL_ID = "1580179966505787404";
 const token = String(process.env.DISCORD_TOKEN || "").trim();
-const aiEnabled = String(process.env.SK_AI_ENABLED || '').toLowerCase() === 'true';
 const state = {
   bot: { ready: false, status: token ? "starting" : "token-required", username: null, guilds: 0 },
-  aiState: { enabled: aiEnabled, status: aiEnabled ? (token ? 'starting' : 'waiting-for-discord') : 'disabled' },
   startedAt: Date.now(),
 };
 
@@ -23,9 +21,7 @@ await loadState();
 let bot;
 
 function updateBotStatus(status) {
-  const { aiState, ...botStatus } = status || {};
-  state.bot = { ...state.bot, ...botStatus };
-  if (aiState && typeof aiState === 'object') state.aiState = { ...state.aiState, ...aiState };
+  state.bot = { ...state.bot, ...status };
   const shared = getState();
   shared.telemetry = {
     ...(shared.telemetry || {}),
@@ -59,11 +55,7 @@ async function stopDiscordClient(reason = "standby") {
 if (!token) {
   state.bot = { ready: false, status: "preview-mode", username: null, guilds: 0 };
 } else {
-  void startDiscordClient().catch(error => updateBotStatus({
-    status: "error",
-    lastError: error?.message || "Discord login failed.",
-    aiState: { enabled: aiEnabled, status: aiEnabled ? 'error' : 'disabled', checkedAt: new Date().toISOString(), errorCode: String(error?.code || 'ERR_DISCORD_STARTUP').slice(0, 48) }
-  }));
+  void startDiscordClient().catch(error => updateBotStatus({ status: "error", lastError: error?.message || "Discord login failed." }));
 }
 
 function send(response, status, body, type = "application/json", extra = {}) {
@@ -210,7 +202,6 @@ const server = createServer(async (request, response) => {
         botState: state.bot,
         startedAt: state.startedAt,
         commitSha: process.env.RAILWAY_GIT_COMMIT_SHA || null,
-        aiState: state.aiState,
       });
       const statusCode = url.pathname === "/ready"
         ? health.readinessStatusCode

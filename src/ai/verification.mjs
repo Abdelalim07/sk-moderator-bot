@@ -21,6 +21,17 @@ export async function verifyExecutedAction({ guild, item, result, db, publicChat
     if (db.getOwnerAutoConfirm(guild.id) !== Boolean(args.enabled)) fail('Owner auto-confirm did not match after SQLite re-fetch.');
     return { verified: true, method: 'sqlite-read-after-write' };
   }
+  if (action === 'send_role_dm_campaign') {
+    const campaignKey = String(data.campaignKey || args.campaignKey || '');
+    if (!/^[a-f0-9]{64}$/iu.test(campaignKey)) fail('Campaign did not return its persistent idempotency key.');
+    const stored = db.getDMCampaign(campaignKey);
+    if (!stored || stored.status === 'in_progress') fail('Campaign outcome was not finalized in SQLite.');
+    for (const [field, actual] of [['sent', 'sent_count'], ['skipped', 'skipped_count'], ['failed', 'failed_count']]) {
+      if (Number(data[field] || 0) !== Number(stored[actual] || 0)) fail('Persisted campaign ' + field + ' count did not match the execution result.');
+    }
+    if (String(data.status || '') !== String(stored.status || '')) fail('Persisted campaign status did not match the execution result.');
+    return { verified: true, method: 'sqlite-campaign-refetch' };
+  }
   if (action === 'moderate_member') {
     const userId = String(data.memberId || arg(args, 'member_id', 'memberId') || '');
     const operation = String(args.operation || '');

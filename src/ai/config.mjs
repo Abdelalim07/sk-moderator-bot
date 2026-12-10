@@ -203,8 +203,6 @@ export function getAIConfig(env = process.env) {
     : 2;
   return {
     enabled: isAIEnabled(env),
-    structuredRoutingEnabled: String(env.SK_AI_V2_ROUTER_ENABLED || 'true').toLowerCase() === 'true',
-    advancedIntentsEnabled: String(env.SK_AI_ADVANCED_INTENTS_ENABLED || 'false').toLowerCase() === 'true',
     ownerDmEnabled: String(env.SK_AI_OWNER_DM_ENABLED || 'true').toLowerCase() === 'true',
     publicChatChannelId: /^\d{17,22}$/u.test(publicChatChannelId) ? publicChatChannelId : AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT,
     publicChatChannelName: publicChatChannelName.slice(0, 100) || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT,
@@ -220,7 +218,7 @@ export function getAIConfig(env = process.env) {
     providerBucketCapacity,
     providerBucketRefillPerSecond: safeProviderBucketRefillPerSecond,
     groqKey: String(env.SK_AI_GROQ_ZDR_CONFIRMED || '').toLowerCase() === 'true' ? String(env.GROQ_API_KEY || '').trim() : '',
-    groqModel: String(env.SK_AI_GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
+    groqModel: String(env.SK_AI_GROQ_MODEL || 'openai/gpt-oss-120b').trim(),
     cloudflareAccountId: String(env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
     cloudflareToken: String(env.CLOUDFLARE_API_TOKEN || '').trim(),
     cloudflareModel: String(env.SK_AI_CLOUDFLARE_MODEL || '@cf/openai/gpt-oss-20b').trim(),
@@ -230,7 +228,7 @@ export function getAIConfig(env = process.env) {
     tavilyKey: String(env.TAVILY_API_KEY || '').trim(),
     exaKey: String(env.EXA_API_KEY || '').trim(),
     maxPromptChars: 2500,
-    maxOutputTokens: 512,
+    maxOutputTokens: 900,
     groqDailyLimit: 900,
     groqTpmLimit: 7200,
     tavilyMonthlyLimit: 900,
@@ -239,6 +237,6 @@ export function getAIConfig(env = process.env) {
     cfDailyNeuronLimit: 9000,
     cfInputNeuronsPerMillion: 18182,
     cfOutputNeuronsPerMillion: 27273,
-    requestTimeoutMs: 10_000
+    requestTimeoutMs: 20_000
   };
 }

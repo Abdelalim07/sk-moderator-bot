@@ -64,8 +64,7 @@ const slashCommands = [
   ...(isAIEnabled() ? [
     new SlashCommandBuilder().setName('ai').setDescription('Ask the SK AI Assistant').addStringOption(option => option.setName('prompt').setDescription('Your question or task').setRequired(true).setMaxLength(3500)),
     new SlashCommandBuilder().setName('ai-settings').setDescription('Administrator-only SK AI instructions').addStringOption(option => option.setName('instructions').setDescription('Replace this server AI instruction set').setRequired(true).setMaxLength(3000)),
-    new SlashCommandBuilder().setName('ai-access').setDescription('Manage who may use SK AI').addStringOption(option => option.setName('action').setDescription('Access action').setRequired(true).addChoices({ name: 'Add member', value: 'add' }, { name: 'Remove member', value: 'remove' }, { name: 'List members', value: 'list' }, { name: 'Turn AI on', value: 'on' }, { name: 'Turn AI off', value: 'off' })).addUserOption(option => option.setName('user').setDescription('Member to add or remove')),
-    new SlashCommandBuilder().setName('ai-doctor').setDescription('Owner-only live checks for LLM, Search, Discord, Fleet and SQLite')
+    new SlashCommandBuilder().setName('ai-access').setDescription('Manage who may use SK AI').addStringOption(option => option.setName('action').setDescription('Access action').setRequired(true).addChoices({ name: 'Add member', value: 'add' }, { name: 'Remove member', value: 'remove' }, { name: 'List members', value: 'list' }, { name: 'Turn AI on', value: 'on' }, { name: 'Turn AI off', value: 'off' })).addUserOption(option => option.setName('user').setDescription('Member to add or remove'))
   ] : []),
 ].map(command => command.toJSON());
 const parse = (message, config) => parseCommand(message.content, config, aliases);
@@ -396,18 +395,12 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   client.once('clientReady', async () => {
     applyPresence();
     if (isAIEnabled()) {
-      onStatus({ aiState: { enabled: true, status: 'starting', checkedAt: new Date().toISOString() } });
       try {
         aiAssistant = await createAIAssistant({ client, dataRoot, getGuildConfig: guildConfig, isAdmin });
-        onStatus({ aiState: { enabled: true, status: aiAssistant ? 'ready' : 'disabled', checkedAt: new Date().toISOString(), errorCode: null } });
         console.log('[SK AI] Assistant module initialized.');
       } catch (error) {
-        const errorCode = String(error?.code || error?.name || 'ERR_AI_INIT').slice(0, 48);
-        onStatus({ aiState: { enabled: true, status: 'error', checkedAt: new Date().toISOString(), errorCode } });
         console.error('[SK AI] Initialization failed:', error?.message || 'unknown error');
       }
-    } else {
-      onStatus({ aiState: { enabled: false, status: 'disabled', checkedAt: new Date().toISOString() } });
     }
     for (const guild of client.guilds.cache.values()) {
       guildConfig(guild.id);
@@ -917,7 +910,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       return;
     }
     if (!interaction.isChatInputCommand() || !interaction.guild || interaction.user.bot) return;
-    if (interaction.commandName === 'ai' || interaction.commandName === 'ai-settings' || interaction.commandName === 'ai-access' || interaction.commandName === 'ai-doctor') {
+    if (interaction.commandName === 'ai' || interaction.commandName === 'ai-settings' || interaction.commandName === 'ai-access') {
       if (aiAssistant) {
         try { await aiAssistant.handleInteraction(interaction); }
         catch (error) {

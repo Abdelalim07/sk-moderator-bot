@@ -8,6 +8,7 @@ import {
 test('public-chat fast path handles owner phrasing and Arabic toggle language', () => {
   assert.deepEqual(parseFastIntent('turn public chat off'), { intent: 'set_public_chat_access', args: { enabled: false } });
   assert.deepEqual(parseFastIntent('turn public chat on'), { intent: 'set_public_chat_access', args: { enabled: true } });
+  assert.deepEqual(parseFastIntent('turn owner auto-confirm on'), { intent: 'set_owner_auto_confirm', args: { enabled: true } });
   assert.deepEqual(parseFastIntent('اقفل الشات العام'), { intent: 'set_public_chat_access', args: { enabled: false } });
   assert.deepEqual(parseFastIntent('افتح الشات العام'), { intent: 'set_public_chat_access', args: { enabled: true } });
 });
@@ -43,7 +44,8 @@ test('JSON router rejects unexpected arguments and unknown intents', () => {
 
 test('unfinished admin/development features are absent from default intent prompt', () => {
   const prompt = buildIntentCatalog();
-  for (const intent of ['create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr', 'send_role_dm_campaign']) {
+  for (const intent of ['create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr']) {
     assert.equal(prompt.includes(intent), false);
   }
+  assert.equal(prompt.includes('send_role_dm_campaign'), true);
 });

@@ -1389,8 +1389,8 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
   }
   if (item.action === 'send_channel_message') {
     const channel = await guild.channels.fetch(validated.args.channelId, { force: true });
-    const sent = await channel.send({ content: validated.args.content, allowedMentions: { parse: [] } });
-    return { message: 'Message sent to #' + channel.name, channelId: channel.id, messageId: sent.id };
+    await channel.send({ content: validated.args.content, allowedMentions: { parse: [] } });
+    return { message: 'Message sent to #' + channel.name, channelId: channel.id };
   }
   if (item.action === 'send_role_dm_campaign') {
     return executeRoleDMCampaign({
@@ -1415,7 +1415,6 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     return {
       message: 'Direct message sent to ' + validated.args.memberLabel + '.',
       memberId: validated.args.memberId,
-      channelId: sent.channelId,
       messageId: sent.id
     };
   }
@@ -1459,7 +1458,7 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     const result = item.action === 'fleet_stop_room'
       ? await client.stop(validated.args.roomId, identity, item.id)
       : await client.control(validated.args.roomId, validated.args.fleetAction, Object.fromEntries(Object.entries(validated.args).filter(([key]) => ['id','uuid','name','reason','text','public','shipType','value','p1','p2','p1Uuid','p2Uuid'].includes(key))), identity, item.id);
-    return { message: item.action === 'fleet_stop_room' ? 'Fleet room stopped: ' + validated.args.roomName : 'Fleet action completed in ' + validated.args.roomName + '.', roomId: validated.args.roomId, result };
+    return { message: item.action === 'fleet_stop_room' ? 'Fleet room stopped: ' + validated.args.roomName : 'Fleet action completed in ' + validated.args.roomName + '.', result };
   }
   if (item.action === 'remember_server_fact') {
     const saved = db.saveGuildMemory(guild.id, validated.args.key, validated.args.content);

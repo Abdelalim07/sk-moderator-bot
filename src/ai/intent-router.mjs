@@ -11,7 +11,7 @@ const INTENTS = Object.freeze([
   'fleet_stop_room', 'remember_server_fact', 'forget_server_fact',
   'create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr'
 ]);
-const ADVANCED = new Set(['create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr', 'send_role_dm_campaign']);
+const ADVANCED = new Set(['create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr']);
 const SEARCH = /(?:\b(?:search(?:\s+the\s+web)?|look\s+up|research|find\s+online|latest\s+news|current\s+price|what(?:'s| is)\s+the\s+latest)\b|ابحث|دور\s+على|هات\s+آخر|آخر\s+الأخبار|اخر\s+الاخبار)/iu;
 
 function normalize(value) { return String(value || '').normalize('NFKC').replace(/\s+/gu, ' ').trim(); }
@@ -40,6 +40,10 @@ export function parseFastIntent(input) {
   if (match) return { intent: 'set_public_chat_access', args: { enabled: /^(?:on|enable)$/iu.test(match[1]) } };
   if (/^(?:اقفل|عطّل|عطل|وقف)\s+(?:الشات|الدردشة)\s+(?:العام|العامة)$/iu.test(text)) return { intent: 'set_public_chat_access', args: { enabled: false } };
   if (/^(?:افتح|فعّل|فعل|شغّل|شغل)\s+(?:الشات|الدردشة)\s+(?:العام|العامة)$/iu.test(text)) return { intent: 'set_public_chat_access', args: { enabled: true } };
+  match = /^(?:turn|switch|set)\s+(?:the\s+)?owner\s+auto[- ]?confirm\s+(on|off|enable|disable)$/iu.exec(text);
+  if (match) return { intent: 'set_owner_auto_confirm', args: { enabled: /^(?:on|enable)$/iu.test(match[1]) } };
+  if (/^(?:فعّل|فعل|شغّل|شغل)\s+التأكيد\s+التلقائي\s+للمالك$/iu.test(text)) return { intent: 'set_owner_auto_confirm', args: { enabled: true } };
+  if (/^(?:عطّل|عطل|اقفل|وقف)\s+التأكيد\s+التلقائي\s+للمالك$/iu.test(text)) return { intent: 'set_owner_auto_confirm', args: { enabled: false } };
   if (/^(?:(?:please\s+)?(?:show|get|check)\s+(?:the\s+)?(?:bot\s+)?(?:health|status|diagnostics)|(?:bot\s+)?(?:health|status|diagnostics|doctor)|(?:افحص|شيّك|شوف)\s+(?:صحة\s+)?(?:البوت|حالة\s+البوت))$/iu.test(text)) return { intent: 'get_bot_health', args: {} };
   if (/^(?:show|get)\s+(?:the\s+)?server overview$/iu.test(text)) return { intent: 'get_server_overview', args: {} };
   if (/^(?:list|show|get)\s+(?:the\s+)?(?:active\s+)?fleet rooms?$/iu.test(text)) return { intent: 'get_fleet_rooms', args: {} };

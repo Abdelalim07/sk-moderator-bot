@@ -95,7 +95,6 @@ function classifyProviderError(error) {
   const name = String(error?.name || '');
   const message = String(error?.message || '').toLowerCase();
 
-  if (code === 'TOOL_USE_FAILED' || /tool_use_failed|tool use failed/iu.test(message)) return { category: 'tool_use_failed', retryable: true };
   if (status === 401 || status === 403) return { category: 'authentication', retryable: false };
   if (status === 429) return { category: 'rate_limit', retryable: true };
   if (status === 408 || status === 425 || (status >= 500 && status <= 599)) {

@@ -34,7 +34,7 @@ function cleanPayload(value) {
 export function createFleetClient({ env = process.env, fetchImpl = fetch } = {}) {
   const secret = String(env.SK_FLEET_BOT_SECRET || env.SK_FLEET_SECRET || '').trim();
   const base = endpointFromEnv(env);
-  if (!secret) throw Object.assign(new Error('Fleet control is not configured. Set SK_FLEET_BOT_SECRET.'), { code: 'ERR_FLEET_NOT_CONFIGURED' });
+  if (!secret) throw new Error('Fleet control is not configured. Set SK_FLEET_BOT_SECRET.');
 
   async function request(method, path, body, identity, idempotencyKey = randomUUID()) {
     assertIdentity(identity.guildId, identity.discordUserId);
@@ -54,10 +54,10 @@ export function createFleetClient({ env = process.env, fetchImpl = fetch } = {})
       method,
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(10_000)
+      signal: AbortSignal.timeout(18_000)
     });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw Object.assign(new Error(String(payload?.error || `Fleet control failed (${response.status}).`).slice(0, 400)), { code: 'ERR_FLEET_HTTP_' + response.status, status: response.status });
+    if (!response.ok) throw new Error(String(payload?.error || `Fleet control failed (${response.status}).`).slice(0, 400));
     return payload;
   }
 
