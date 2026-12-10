@@ -448,6 +448,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       : parseFastIntent(clean);
     let parsedIntent = fastIntent;
     let providerName = null;
+    // Ordinary chat skips intent classification; only admin-like text enters the JSON router.
+    if (!parsedIntent && !isLikelyAdminIntent(clean)) parsedIntent = { intent: 'chat', args: {} };
     if (!parsedIntent) {
       const catalog = buildIntentCatalog({ advancedEnabled: config.advancedIntentsEnabled });
       const actorKind = isGuildOwner ? 'verified_guild_owner' : 'unverified_non_owner';
@@ -507,10 +509,35 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       try {
         const completion = await completeMeasured(chatMessages, [], { temperature: 0.55, topP: 1 });
         providerName = completion.provider || providerName;
-        const answer = String(completion.choices?.[0]?.message?.content || '').trim();
-        if (!answer) throw Object.assign(new Error('Chat provider returned an empty response.'), { code: 'ERR_AI_EMPTY_CHAT' });
-        saveTurn(answer);
-        return { content: answer.slice(0, 1900), pendingAction: null, provider: providerName };
+        const firstMessage = completion.choices?.[0]?.message;
+        const firstAnswer = assistantText(firstMessage);
+        if (!firstAnswer) throw Object.assign(new Error('Chat provider returned an empty response.'), { code: 'ERR_AI_EMPTY_CHAT' });
+        if (!firstMessage?.refusal && isGenericRefusal(firstAnswer)) {
+          const retryMessages = [...chatMessages, {
+            role: 'user',
+            content: 'RESPONSE QUALITY RETRY: Reassess the original request under the same safety rules. If allowed, answer it directly. If disallowed, explain the specific boundary and a safe alternative. Do not repeat a generic canned refusal.'
+          }];
+          try {
+            const retry = await completeMeasured(retryMessages, [], { temperature: 0.55, topP: 1 }, {
+              excludeProviders: providerName ? [providerName] : []
+            });
+            providerName = retry.provider || providerName;
+            const retryMessage = retry.choices?.[0]?.message;
+            const retryText = assistantText(retryMessage);
+            const retryFinish = String(retry.choices?.[0]?.finish_reason || '').toLowerCase();
+            const blocked = ['content_filter', 'content_filtered', 'safety', 'blocked', 'prohibited_content', 'refusal'].includes(retryFinish) || Boolean(retryMessage?.refusal);
+            if (!blocked && retryText && !isGenericRefusal(retryText)) {
+              saveTurn(retryText);
+              return { content: retryText.slice(0, 1900), pendingAction: null, provider: providerName };
+            }
+          } catch (retryError) {
+            await selfRepair.recordRuntimeError(retryError, 'ai-chat-quality-retry', guild.id);
+          }
+          const answer = getLocalizedFallback(clean, 'provider');
+          return { content: answer, pendingAction: null, provider: providerName, degraded: true };
+        }
+        saveTurn(firstAnswer);
+        return { content: firstAnswer.slice(0, 1900), pendingAction: null, provider: providerName };
       } catch (error) {
         await selfRepair.recordRuntimeError(error, 'ai-chat', guild.id);
         const answer = getLocalizedFallback(clean, 'provider');
