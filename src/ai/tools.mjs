@@ -1415,6 +1415,7 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     return {
       message: 'Direct message sent to ' + validated.args.memberLabel + '.',
       memberId: validated.args.memberId,
+      channelId: sent.channelId,
       messageId: sent.id
     };
   }
