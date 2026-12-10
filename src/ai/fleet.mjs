@@ -54,7 +54,7 @@ export function createFleetClient({ env = process.env, fetchImpl = fetch } = {})
       method,
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(18_000)
+      signal: AbortSignal.timeout(10_000)
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(String(payload?.error || `Fleet control failed (${response.status}).`).slice(0, 400));
