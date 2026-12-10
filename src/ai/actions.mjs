@@ -83,7 +83,12 @@ export async function confirmPendingAction({ id, guildId, requesterId, authorize
     const result = await execute(item, allowed.context);
     return { ok: true, action: item.action, result };
   } catch (error) {
-    return { ok: false, action: item.action, reason: String(error.message || 'Action execution failed.').slice(0, 300) };
+    return {
+      ok: false,
+      action: item.action,
+      reason: String(error.message || 'Action execution failed.').slice(0, 300),
+      errorCode: error?.code ?? error?.rawError?.code ?? null
+    };
   }
 }
 
