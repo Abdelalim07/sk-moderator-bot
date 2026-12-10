@@ -235,7 +235,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const access = db.getGuildAIAccess(guild.id);
     const isGuildOwner = String(actorId) === String(guild.ownerId);
     const isPublicChatChannel = String(channelId || '') === String(config.publicChatChannelId);
-    const publicChatEnabled = isPublicChatChannel && db.getAIChannelAccess(guild.id, config.publicChatChannelId, true);
+    const publicChatEnabled = isPublicChatChannel && db.getAIChannelAccess(guild.id, config.publicChatChannelId, false);
     if (publicChatEnabled) return true;
     if (!access.enabled && !isGuildOwner) return false;
     if (isGuildOwner || access.allowedUserIds.includes(String(actorId))) return true;
@@ -663,8 +663,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const channelId = String(message.channel?.id || '');
     const isConfiguredPublicChannel = !isDirectMessage && channelId === String(config.publicChatChannelId);
     const isGuildOwner = String(message.author.id) === String(guild.ownerId);
-    const publicChatEnabled = isConfiguredPublicChannel && db.getAIChannelAccess(guild.id, config.publicChatChannelId, true);
-    const isAutoChatAllowed = (isDirectMessage && isGuildOwner) || (isConfiguredPublicChannel && (publicChatEnabled || isGuildOwner));
+    const publicChatEnabled = isConfiguredPublicChannel && db.getAIChannelAccess(guild.id, config.publicChatChannelId, false);
+    const isAutoChatAllowed = (isDirectMessage && isGuildOwner) || (isConfiguredPublicChannel && publicChatEnabled);
     const mentioned = Boolean(message.mentions?.users?.has?.(client.user.id));
     if (isDirectMessage && !isGuildOwner) return false;
     const guildConfig = getGuildConfig(guild.id) || {};

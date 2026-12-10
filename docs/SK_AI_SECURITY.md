@@ -12,8 +12,8 @@
 
 The application checks actual Discord membership and permissions. The model is never the authorization authority.
 
-- Every server member may chat without a bot mention in the configured #ai-chat channel. This grants access to conversation only; it does not grant Discord permissions or administrative tool access.
-- Only the actual guild owner may enable or disable the public-chat exception through the AI tool. The setting is stored in SQLite and does not modify Discord channel permission overwrites.
+- Unprompted replies in the configured #ai-chat channel are disabled by default for every user, including the server owner. A member must mention the bot unless the actual guild owner or a native Discord Administrator explicitly opts the channel into public chat. This grants access to conversation only; it does not grant Discord permissions or administrative tool access.
+- Only the actual guild owner or a native Discord Administrator may enable or disable the public-chat exception through the AI tool. The setting is stored in SQLite and does not modify Discord channel permission overwrites.
 - Private server structure, live Fleet room/player listings, and internal bot health details require the actual server owner or native Discord Administrator permission.
 
 - AI instruction changes require the existing isAdmin policy: server owner, native Administrator, or a configured Administrator role.
