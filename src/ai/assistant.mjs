@@ -529,7 +529,12 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         saveTurn(answer);
         return { content: answer, pendingAction: execution.pendingAction, provider: providerName };
       }
-      if (execution?.status === 'executed' || (parsedIntent.intent === 'send_role_dm_campaign' && ['completed', 'partial', 'failed', 'duplicate', 'cooldown', 'audit_failed', 'persistence_failed'].includes(String(execution?.status || '')))) {
+      if (parsedIntent.intent === 'send_role_dm_campaign' && ['duplicate', 'cooldown'].includes(String(execution?.status || ''))) {
+        const answer = 'Not sent — duplicate or cooldown protection prevented a repeat campaign.';
+        saveTurn(answer);
+        return { content: answer, pendingAction: null, provider: providerName, verified: true };
+      }
+      if (execution?.status === 'executed' || (parsedIntent.intent === 'send_role_dm_campaign' && ['completed', 'partial', 'failed', 'audit_failed', 'persistence_failed'].includes(String(execution?.status || '')))) {
         const verified = await withinBudget(() => verifyExecutedAction({
           guild,
           actorId,
