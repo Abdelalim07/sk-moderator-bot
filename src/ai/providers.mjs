@@ -582,7 +582,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     }
   }
 
-  async function groq(messages, tools, sampling, options = {}) {
+  async function groq(messages, tools, sampling) {
     if (!config.groqKey) throw new Error('Groq API key is not configured.');
     const providerSlot = reserveProviderSlot('groq');
     const reservation = reserveGroqRequest(db, estimateTokens(messages, tools, config.maxOutputTokens), config);
@@ -602,12 +602,12 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       }, {
         model: config.groqModel,
         ...(isGptOss ? {
-          reasoning_effort: options?.jsonMode ? 'low' : (tools?.length ? 'medium' : 'low'),
+          reasoning_effort: tools?.length ? 'medium' : 'low',
           include_reasoning: false
         } : {}),
-        ...(options?.jsonMode ? { response_format: { type: 'json_object' } } : {}),
         messages,
-        ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+        tools,
+        tool_choice: tools?.length ? 'auto' : undefined,
         ...tokenBudget,
         ...sampling
       }, config.requestTimeoutMs);
@@ -631,7 +631,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     }
   }
 
-  async function cloudflare(messages, tools, sampling, options = {}) {
+  async function cloudflare(messages, tools, sampling) {
     if (!config.cloudflareAccountId || !config.cloudflareToken) throw new Error('Cloudflare Workers AI fallback is not configured.');
     const estimatedInputTokens = estimateInputTokens(messages);
     const providerSlot = reserveProviderSlot('cloudflare');
@@ -650,8 +650,8 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         {
           model: config.cloudflareModel,
           messages: normalizeCloudflareMessages(messages),
-          ...(tools?.length ? { tools: normalizeCloudflareTools(tools), tool_choice: 'auto' } : {}),
-          ...(options?.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          tools: normalizeCloudflareTools(tools),
+          tool_choice: tools?.length ? 'auto' : undefined,
           max_tokens: config.maxOutputTokens,
           ...sampling
         }, config.requestTimeoutMs);
@@ -743,7 +743,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       };
 
       const hardTurn = Boolean(config.anthropicKey && config.anthropicModel &&
-        !options?.jsonMode && !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools));
+        !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools));
       if (hardTurn && eligible('anthropic')) {
         const result = await runProvider(
           'anthropic',
@@ -776,8 +776,8 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       const ranked = providerHealth.rank(freeCandidates, scoreOptions);
       for (const provider of ranked) {
         const result = provider === 'groq'
-          ? await runProvider('groq', config.groqModel, activeMessages => groq(activeMessages, tools, sampling, options))
-          : await runProvider('cloudflare', config.cloudflareModel, activeMessages => cloudflare(activeMessages, tools, sampling, options));
+          ? await runProvider('groq', config.groqModel, activeMessages => groq(activeMessages, tools, sampling))
+          : await runProvider('cloudflare', config.cloudflareModel, activeMessages => cloudflare(activeMessages, tools, sampling));
         if (result) return result;
       }
 

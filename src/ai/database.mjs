@@ -529,11 +529,6 @@ export async function openAIDatabase(dataRoot) {
       try { payload = JSON.parse(row.payload_json); } catch {}
       return { id: row.id, type: row.job_type, idempotencyKey: row.idempotency_key, payload, state: row.state, attempts: Number(row.attempts), maxAttempts: Number(row.max_attempts), availableAt: Number(row.available_at_ms), leaseOwner: row.lease_owner, leaseExpiresAt: row.lease_expires_at_ms, lastError: row.last_error, createdAt: row.created_at, updatedAt: row.updated_at, completedAt: row.completed_at };
     },
-    healthCheck() {
-      const result = db.prepare('PRAGMA quick_check').get();
-      if (String(result?.quick_check || '').toLowerCase() !== 'ok') throw Object.assign(new Error('SQLite quick_check failed.'), { code: 'ERR_SQLITE_QUICK_CHECK' });
-      return { ok: true, integrity: 'ok' };
-    },
     close() {
       db.close();
     }
