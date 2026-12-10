@@ -12,7 +12,7 @@ import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '.
 import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { inferRoleDMCampaignIntent } from './campaigns.mjs';
-import { buildIntentCatalog, extractSearchQuery, isSearchIntent, parseFastIntent, parseStructuredIntentText } from './intent-router.mjs';
+import { buildIntentCatalog, extractSearchQuery, isLikelyAdminIntent, isSearchIntent, parseFastIntent, parseStructuredIntentText } from './intent-router.mjs';
 import { verifyExecutedAction } from './verification.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
 import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engineering.mjs';
