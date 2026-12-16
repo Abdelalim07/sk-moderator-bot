@@ -13,7 +13,7 @@ const BLOCKED_PATHS = new Set([
   'src/ai/actions.mjs', 'src/ai/assistant.mjs', 'src/ai/tools.mjs',
   'src/ai/database.mjs', 'src/ai/self-modify.mjs', 'src/ai/self-repair.mjs',
   'src/ai/error-store.mjs', 'src/ai/quota.mjs', 'discord-bot/policy.mjs',
-  'discord-bot/dashboard-auth.mjs', 'discord-bot/bot-core.mjs',
+  'discord-bot/dashboard-auth.mjs', 'discord-bot/bot-owner.mjs', 'discord-bot/bot-core.mjs',
   'discord-bot/storage.mjs', 'discord-bot/role-management.mjs',
   'discord-bot/announcement.mjs', 'discord-bot/duel-access.mjs',
   'discord-bot/fleet-duel.mjs', 'server.mjs', 'package.json',
