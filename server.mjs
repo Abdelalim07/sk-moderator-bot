@@ -68,6 +68,7 @@ async function stopDiscordClient(reason = "standby") {
 }
 
 if (!token) {
+  console.error("[SK Discord] DISCORD_TOKEN is missing. Set it in Wispbyte Startup → Environment Variables or in the server root .env file.");
   state.bot = { ready: false, status: "preview-mode", username: null, guilds: 0 };
 } else {
   void startDiscordClient().catch(error => {
