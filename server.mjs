@@ -1,4 +1,13 @@
 import { createServer } from "node:http";
+
+// Node 20.12+ supports native .env loading; Wispbyte runs Node 26.
+try {
+  process.loadEnvFile();
+} catch (error) {
+  if (error?.code !== "ENOENT") {
+    console.error("[SK Config] Failed to load .env:", error?.message || "Unknown error");
+  }
+}
 import { ChannelType, PermissionFlagsBits } from "discord.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,7 +17,7 @@ import { performanceSnapshot, stopPerformanceMonitoring } from "./discord-bot/pe
 import { buildHealthResponse } from "./discord-bot/health.mjs";
 import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } from "./discord-bot/dashboard-auth.mjs";
 
-const port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
+const port = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 const root = path.join(process.cwd(), "public");
 const DEFAULT_TRACKING_CHANNEL_ID = "1580179966505787404";
 const token = String(process.env.DISCORD_TOKEN || "").trim();
