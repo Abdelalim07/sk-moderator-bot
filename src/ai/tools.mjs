@@ -521,8 +521,8 @@ async function fetchActorContext(guild, actorId) {
   return { actor, botMember };
 }
 
-async function requireServerAdministrator(guild, actorId) {
-  if (String(actorId) === String(guild?.ownerId)) return null;
+async function requireServerAdministrator(guild, actorId, isBotOwner = () => false) {
+  if (String(actorId) === String(guild?.ownerId) || isBotOwner(actorId, guild)) return null;
   const actor = await guild.members.fetch({ user: actorId, force: true });
   if (!hasPermission(actor, PermissionFlagsBits.Administrator)) {
     throw new Error('Native Discord Administrator permission is required to inspect private server structure or operational data.');
@@ -536,18 +536,18 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   const config = context.getGuildConfig(guild.id);
   // Privileged AI writes require the real Discord Administrator bit or guild ownership.
   // Configured moderator/admin roles may access the chatbot, but cannot bypass this boundary.
-  const actorIsOwner = String(actor.id) === String(guild.ownerId);
+  const actorIsOwner = String(actor.id) === String(guild.ownerId) || Boolean(context.isBotOwner?.(actor, guild));
   const actorHasPermission = permission => actorIsOwner || hasPermission(actor, permission);
   const serverAdmin = actorIsOwner || hasPermission(actor, PermissionFlagsBits.Administrator);
   const fleetRoomAction = action === 'fleet_room_action' || action === 'fleet_stop_room';
   if (action === 'create_self_repair_pr') {
-    if (!actorIsOwner) throw new Error('Only the actual Discord server owner can request bot development or bug fixes.');
+    if (!actorIsOwner) throw new Error('Only the Discord server owner or configured SK bot owner can request bot development or bug fixes.');
     const request = String(args.request || '').replace(/\u0000/gu, '').trim();
     if (request.length < 12 || request.length > 3000) throw new Error('Development request must contain 12–3000 characters.');
     return { args: { request }, actor, botMember, config };
   }
   if (action === 'create_code_change_pr' || action === 'rollback_code_change_pr') {
-    if (!actorIsOwner) throw new Error('Only the actual Discord server owner can request bot code changes or rollbacks.');
+    if (!actorIsOwner) throw new Error('Only the Discord server owner or configured SK bot owner can request bot code changes or rollbacks.');
     if (action === 'create_code_change_pr') {
       const proposal = validateCodeChangeProposal(args);
       return { args: proposal, actor, botMember, config };
@@ -735,7 +735,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       : resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role', item => item.name);
     if (role.id === guild.id || role.managed) throw new Error('The selected role cannot be edited.');
     if (Number(role.position) >= Number(botMember.roles.highest.position)) throw new Error('Move SK Moderator above this role first.');
-    if (actor.id !== guild.ownerId && Number(role.position) >= Number(actor.roles.highest.position)) {
+    if (!actorIsOwner && Number(role.position) >= Number(actor.roles.highest.position)) {
       throw new Error('You cannot edit a role equal to or above your highest role.');
     }
     const operation = String(args.operation || '');
@@ -748,7 +748,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       if (!Number.isInteger(args.color) || args.color < 0 || args.color > 0xffffff) throw new Error('Role color must be a valid RGB integer from 0 to 16,777,215.');
       normalized.color = args.color;
     } else if (operation === 'set_permissions') {
-      if (actor.id !== guild.ownerId) throw new Error('Only the actual server owner can replace role permissions.');
+      if (!actorIsOwner) throw new Error('Only the Discord server owner or configured SK bot owner can replace role permissions.');
       if (!Array.isArray(args.permissions) || args.permissions.length > 40) throw new Error('Provide a valid permission list of up to 40 entries.');
       const permissions = [...new Set(args.permissions.map(value => String(value)))];
       const invalid = permissions.filter(name => !Object.hasOwn(PermissionFlagsBits, name));
@@ -757,12 +757,12 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     } else if (operation === 'set_position') {
       if (!Number.isInteger(args.position) || args.position < 1 || args.position > 250) throw new Error('Role position must be between 1 and 250.');
       if (args.position >= Number(botMember.roles.highest.position)) throw new Error('The role cannot be moved to or above the bot highest role.');
-      if (actor.id !== guild.ownerId && args.position >= Number(actor.roles.highest.position)) throw new Error('The role cannot be moved to or above your highest role.');
+      if (!actorIsOwner && args.position >= Number(actor.roles.highest.position)) throw new Error('The role cannot be moved to or above your highest role.');
       normalized.position = args.position;
     } else {
       throw new Error('Choose rename, set_color, set_permissions, or set_position.');
     }
-    if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && actor.id !== guild.ownerId) {
+    if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && !actorIsOwner) {
       throw new Error('Only the actual server owner can edit an Administrator role.');
     }
     return { args: normalized, actor, botMember, config };
@@ -820,7 +820,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const role = args.roleId ? await guild.roles.fetch(String(args.roleId), { force: true }) : resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role', item => item.name + ' (position ' + item.position + ')');
     if (!role || role.id === guild.id || role.managed) throw new Error('The selected role cannot be deleted.');
     if (Number(role.position) >= Number(botMember.roles.highest.position)) throw new Error('Move SK Moderator above this role first.');
-    if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && actor.id !== guild.ownerId) throw new Error('Only the server owner may delete an Administrator role.');
+    if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && !actorIsOwner) throw new Error('Only the Discord server owner or configured SK bot owner may delete an Administrator role.');
     return { args: { roleId: role.id, roleName: role.name }, actor, botMember, config };
   }
 
@@ -853,7 +853,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const member = args.memberId
       ? await guild.members.fetch({ user: String(args.memberId), force: true })
       : await resolveMemberByName(guild, requestedName);
-    const safety = targetSafetyError({ actor, target: member, botMember, guildOwnerId: guild.ownerId });
+    const safety = targetSafetyError({ actor, target: member, botMember, guildOwnerId: guild.ownerId, actorIsBotOwner: actorIsOwner });
     if (safety) throw new Error(safety);
     if (['nickname', 'reset_nickname'].includes(operation)) {
       const nickname = operation === 'reset_nickname' ? null : String(args.nickname || '').replace(/[\r\n\u0000]/gu, ' ').trim().slice(0, 32);
@@ -1042,7 +1042,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   throw new Error('This action is not allowlisted.');
 }
 
-export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, selfRepair = null, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025', publicChatChannelName = 'ai-chat', providerHealthSnapshot = null }) {
+export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBotOwner = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025', publicChatChannelName = 'ai-chat', providerHealthSnapshot = null }) {
   let fleetClient;
   const getFleetClient = () => {
     if (!fleetClient) fleetClient = fleetClientFactory();
@@ -1053,8 +1053,8 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, s
     const args = bindDiscordMentions(parseArgs(rawArgs), context);
     if (name === 'set_owner_auto_confirm') {
       const guild = context.guild;
-      if (!guild?.id || String(context.actorId) !== String(guild.ownerId)) {
-        throw new Error('Only the actual Discord server owner can change owner auto-confirm.');
+      if (!guild?.id || (String(context.actorId) !== String(guild.ownerId) && !isBotOwner(context.actorId, guild))) {
+        throw new Error('Only the Discord server owner or configured SK bot owner can change owner auto-confirm.');
       }
       if (typeof args.enabled !== 'boolean') throw new Error('Choose whether owner auto-confirm should be enabled or disabled.');
       if (typeof db?.setOwnerAutoConfirm !== 'function') throw new Error('Persistent owner confirmation settings are unavailable. No setting was changed.');
@@ -1077,7 +1077,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, s
     if (name === 'get_member_name_change_audit') {
       const guild = context.guild;
       if (!guild?.id || typeof guild.fetchAuditLogs !== 'function') throw new Error('Discord audit-log access is unavailable for this server.');
-      await requireServerAdministrator(guild, context.actorId);
+      await requireServerAdministrator(guild, context.actorId, context.isBotOwner);
       const botMember = await guild.members.fetchMe({ force: true });
       if (!hasPermission(botMember, PermissionFlagsBits.ViewAuditLog)) {
         throw new Error('SK Moderator is missing the Discord View Audit Log permission. Grant it to the bot, then retry; no audit data was read.');
@@ -1159,7 +1159,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, s
       const guild = context.guild;
       const actor = await guild.members.fetch({ user: context.actorId, force: true });
       const guildConfig = getGuildConfig(guild.id) || {};
-      const owner = String(actor.id) === String(guild.ownerId);
+      const owner = String(actor.id) === String(guild.ownerId) || isBotOwner(actor, guild);
       const administrator = owner || hasPermission(actor, PermissionFlagsBits.Administrator) ||
         Boolean(typeof isAdmin === 'function' && isAdmin(actor, guildConfig, guild.ownerId));
       const fetchedChannels = await guild.channels.fetch();
@@ -1195,7 +1195,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, s
     }
     if (name === 'list_server_structure') {
       const guild = context.guild;
-      await requireServerAdministrator(guild, context.actorId);
+      await requireServerAdministrator(guild, context.actorId, context.isBotOwner);
       return {
         channels: collectionValues(guild.channels.cache).map(channel => ({ name: channel.name, type: channel.type, category: channel.parent?.name || null })).slice(0, 500),
         roles: collectionValues(guild.roles.cache).map(role => ({ name: role.name, position: role.position, managed: role.managed })).sort((a, b) => b.position - a.position).slice(0, 250)
@@ -1256,9 +1256,9 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, s
     }
 
     const actionName = name;
-    const actionContext = { ...context, getGuildConfig, isAdmin, publicChatChannelId, publicChatChannelName };
+    const actionContext = { ...context, getGuildConfig, isAdmin, isBotOwner, publicChatChannelId, publicChatChannelName };
     const validated = await validateAction(actionContext, actionName, args, db, getFleetClient);
-    const isGuildOwner = String(context.actorId) === String(context.guild.ownerId);
+    const isGuildOwner = String(context.actorId) === String(context.guild.ownerId) || isBotOwner(context.actorId, context.guild);
     const ownerAutoConfirm = isGuildOwner && db?.getOwnerAutoConfirm?.(context.guild.id) === true;
     const alwaysConfirmActions = new Set(['create_code_change_pr', 'rollback_code_change_pr', 'create_self_repair_pr']);
     if (ownerAutoConfirm && !alwaysConfirmActions.has(actionName)) {
@@ -1268,6 +1268,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, s
         item: { id: randomUUID(), action: actionName, args: validated.args },
         getGuildConfig,
         isAdmin,
+        isBotOwner,
         db,
         fleetClientFactory: getFleetClient,
         campaignActiveFallback,
@@ -1304,8 +1305,8 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, db, s
   };
 }
 
-export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
-  const context = { guild, actorId, getGuildConfig, isAdmin };
+export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, isBotOwner = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
+  const context = { guild, actorId, getGuildConfig, isAdmin, isBotOwner };
   const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
   if (item.action === 'create_code_change_pr') {
     return createCodeChangePullRequest({ guild, actorId, input: validated.args });
