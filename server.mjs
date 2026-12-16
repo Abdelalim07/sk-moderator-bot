@@ -1,14 +1,25 @@
 import { createServer } from "node:http";
-import { ChannelType, PermissionFlagsBits } from "discord.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { loadState, refreshState, getState, guildConfig, persist } from "./discord-bot/storage.mjs";
-import { createDiscordBot } from "./discord-bot/bot-core.mjs";
-import { performanceSnapshot, stopPerformanceMonitoring } from "./discord-bot/performance.mjs";
-import { buildHealthResponse } from "./discord-bot/health.mjs";
-import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } from "./discord-bot/dashboard-auth.mjs";
 
-const port = Number(process.env.PORT || 3000);
+// Load Wispbyte's protected .env file before importing modules that read config at startup.
+try {
+  process.loadEnvFile();
+} catch (error) {
+  if (error?.code !== "ENOENT") {
+    console.error("[SK Config] Failed to load .env:", error?.message || "Unknown error");
+  }
+}
+
+// Dynamic imports ensure module-level configuration sees values loaded from .env.
+const { ChannelType, PermissionFlagsBits } = await import("discord.js");
+const { loadState, refreshState, getState, guildConfig, persist } = await import("./discord-bot/storage.mjs");
+const { createDiscordBot } = await import("./discord-bot/bot-core.mjs");
+const { performanceSnapshot, stopPerformanceMonitoring } = await import("./discord-bot/performance.mjs");
+const { buildHealthResponse } = await import("./discord-bot/health.mjs");
+const { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } = await import("./discord-bot/dashboard-auth.mjs");
+
+const port = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
 const root = path.join(process.cwd(), "public");
 const DEFAULT_TRACKING_CHANNEL_ID = "1580179966505787404";
 const token = String(process.env.DISCORD_TOKEN || "").trim();
@@ -57,13 +68,17 @@ async function stopDiscordClient(reason = "standby") {
 }
 
 if (!token) {
+  console.error("[SK Discord] DISCORD_TOKEN is missing. Set it in Wispbyte Startup → Environment Variables or in the server root .env file.");
   state.bot = { ready: false, status: "preview-mode", username: null, guilds: 0 };
 } else {
-  void startDiscordClient().catch(error => updateBotStatus({
-    status: "error",
-    lastError: error?.message || "Discord login failed.",
-    aiState: { enabled: aiEnabled, status: aiEnabled ? 'error' : 'disabled', checkedAt: new Date().toISOString(), errorCode: String(error?.code || 'ERR_DISCORD_STARTUP').slice(0, 48) }
-  }));
+  void startDiscordClient().catch(error => {
+    console.error("[SK Discord] Startup/login failed:", error?.code || "UNKNOWN", error?.message || "Discord login failed.");
+    updateBotStatus({
+      status: "error",
+      lastError: error?.message || "Discord login failed.",
+      aiState: { enabled: aiEnabled, status: aiEnabled ? 'error' : 'disabled', checkedAt: new Date().toISOString(), errorCode: String(error?.code || 'ERR_DISCORD_STARTUP').slice(0, 48) }
+    });
+  });
 }
 
 function send(response, status, body, type = "application/json", extra = {}) {
