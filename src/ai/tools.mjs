@@ -820,7 +820,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const role = args.roleId ? await guild.roles.fetch(String(args.roleId), { force: true }) : resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role', item => item.name + ' (position ' + item.position + ')');
     if (!role || role.id === guild.id || role.managed) throw new Error('The selected role cannot be deleted.');
     if (Number(role.position) >= Number(botMember.roles.highest.position)) throw new Error('Move SK Moderator above this role first.');
-    if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && !actorIsOwner) throw new Error('Only the Discord server owner or configured SK bot owner may delete an Administrator role.');
+    if (role.permissions?.has?.(PermissionFlagsBits.Administrator) && !actorIsOwner) throw new Error('Only the actual server owner or configured SK bot owner may delete an Administrator role.');
     return { args: { roleId: role.id, roleName: role.name }, actor, botMember, config };
   }
 
