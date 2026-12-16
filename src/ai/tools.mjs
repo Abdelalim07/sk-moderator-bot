@@ -748,7 +748,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       if (!Number.isInteger(args.color) || args.color < 0 || args.color > 0xffffff) throw new Error('Role color must be a valid RGB integer from 0 to 16,777,215.');
       normalized.color = args.color;
     } else if (operation === 'set_permissions') {
-      if (!actorIsOwner) throw new Error('Only the Discord server owner or configured SK bot owner can replace role permissions.');
+      if (!actorIsOwner) throw new Error('Only the actual server owner or configured SK bot owner can replace role permissions.');
       if (!Array.isArray(args.permissions) || args.permissions.length > 40) throw new Error('Provide a valid permission list of up to 40 entries.');
       const permissions = [...new Set(args.permissions.map(value => String(value)))];
       const invalid = permissions.filter(name => !Object.hasOwn(PermissionFlagsBits, name));
@@ -1054,7 +1054,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
     if (name === 'set_owner_auto_confirm') {
       const guild = context.guild;
       if (!guild?.id || (String(context.actorId) !== String(guild.ownerId) && !isBotOwner(context.actorId, guild))) {
-        throw new Error('Only the Discord server owner or configured SK bot owner can change owner auto-confirm.');
+        throw new Error('Only the actual Discord server owner or configured SK bot owner can change owner auto-confirm.');
       }
       if (typeof args.enabled !== 'boolean') throw new Error('Choose whether owner auto-confirm should be enabled or disabled.');
       if (typeof db?.setOwnerAutoConfirm !== 'function') throw new Error('Persistent owner confirmation settings are unavailable. No setting was changed.');
