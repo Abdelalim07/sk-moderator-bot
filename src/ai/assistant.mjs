@@ -193,7 +193,7 @@ export function resolveDiscordMentionText(content, mentions, botUserId) {
   }).replace(/[ 	]{2,}/gu, ' ').trim();
 }
 
-export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAdmin, isBotOwner = () => false, fetchImpl = fetch }) {
+export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAdmin, isBotOwner = (identity, guild) => { const user = identity?.user || identity; const id = typeof identity === 'string' || typeof identity === 'number' ? String(identity) : String(user?.id || ''); return Boolean(guild?.ownerId && id === String(guild.ownerId)); }, fetchImpl = fetch }) {
   const config = getAIConfig();
   if (!config.enabled) return null;
 
