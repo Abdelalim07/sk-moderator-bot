@@ -59,6 +59,10 @@ test('Self-repair proposal rejects protected paths, credentials and missing regr
   assert.equal(validateSelfRepairProposal(base).changes.length, 2);
   assert.throws(() => validateSelfRepairProposal({
     ...base,
+    changes: [{ path: 'discord-bot/bot-owner.mjs', content: 'protected authority' }, base.changes[1]]
+  }), /cannot modify|outside the approved/i);
+  assert.throws(() => validateSelfRepairProposal({
+    ...base,
     changes: [{ path: 'src/ai/assistant.mjs', content: 'protected' }, base.changes[1]]
   }), /cannot modify|outside the approved/i);
   assert.throws(() => validateSelfRepairProposal({

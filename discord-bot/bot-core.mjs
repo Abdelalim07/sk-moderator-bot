@@ -15,6 +15,7 @@ import { deferInteraction, replyToInteraction } from './interaction-response.mjs
 import { parseRoleOperations, resolveRoleOperations, roleHierarchyError, applyRoleOperations, summarizeRoleResults, withRoleMutationLock } from './role-management.mjs';
 import { createAIAssistant, isAIEnabled } from '../src/ai/index.mjs';
 import { getAIConfig } from '../src/ai/config.mjs';
+import { createBotOwnerAuthority } from './bot-owner.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -214,8 +215,8 @@ function helpReply(message, config, args = []) {
   }
   return message.reply(helpPayload('overview', config, message.author.id)).catch(() => {});
 }
-const moderator = (message, config) => isModerator(message.member, config);
-const administrator = (message, config) => isAdmin(message.member, config, message.guild?.ownerId);
+const moderator = (message, config) => message.isBotOwner === true || isModerator(message.member, config);
+const administrator = (message, config) => message.isBotOwner === true || isAdmin(message.member, config, message.guild?.ownerId);
 const allowed = (message, config, name) => isCommandAllowed(message, config, name);
 const target = async (message, raw) => {
   const mentioned = message.mentions.members.first();
@@ -301,6 +302,7 @@ async function punish(message, config, commandName, label, member, reason, opera
   const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
   const safetyError = targetSafetyError({
     actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId,
+    actorIsBotOwner: message.isBotOwner === true,
     requireBotHierarchy: ['ban', 'kick', 'mute', 'unmute'].includes(commandName),
   });
   if (safetyError) return reply(message, 'Action blocked', safetyError, 0xef4444);
@@ -389,16 +391,22 @@ async function interactionAsMessage(interaction, actorMember) {
 }
 export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
+  const botOwnerAuthority = createBotOwnerAuthority({ dataRoot });
+  const isBotOwner = botOwnerAuthority.isBotOwner;
+  const isAdminForBot = (member, config, guildOwnerId) => isBotOwner(member, member?.guild) || isAdmin(member, config, guildOwnerId);
   let trackerTimer;
   let aiAssistant;
   const publicAIChatChannelId = getAIConfig().publicChatChannelId;
   const applyPresence = () => client.user?.setPresence({ status: 'online', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
   client.once('clientReady', async () => {
     applyPresence();
+    await botOwnerAuthority.initialize(client).catch(error => {
+      console.error('[SK Owner] Delegated owner identity initialization failed:', error?.message || 'unknown error');
+    });
     if (isAIEnabled()) {
       onStatus({ aiState: { enabled: true, status: 'starting', checkedAt: new Date().toISOString() } });
       try {
-        aiAssistant = await createAIAssistant({ client, dataRoot, getGuildConfig: guildConfig, isAdmin });
+        aiAssistant = await createAIAssistant({ client, dataRoot, getGuildConfig: guildConfig, isAdmin: isAdminForBot, isBotOwner });
         onStatus({ aiState: { enabled: true, status: aiAssistant ? 'ready' : 'disabled', checkedAt: new Date().toISOString(), errorCode: null } });
         console.log('[SK AI] Assistant module initialized.');
       } catch (error) {
@@ -472,6 +480,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   });
   executeCommand = async message => {
     if (!message.guild || message.author.bot) return;
+    message.isBotOwner = isBotOwner(message.author, message.guild);
     const config = guildConfig(message.guild.id);
     const cmd = message.commandName ? { name: message.commandName, args: message.commandArgs || [] } : parse(message, config);
     if (!cmd) return;
@@ -503,7 +512,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
     if (cmd.name === 'duel') {
       const args = cmd.args || [];
-      const owner = message.author.id === message.guild.ownerId;
+      const owner = message.isBotOwner === true;
       const section = String(args[0] || '').toLowerCase();
       if (section === 'info') return reply(message, 'SK FLEET DUEL REGIONS',
         '**EU** — Europe\n**US** — America\n**Asia** — Asia\n\nUse !duel host EU, !duel host US, !duel host Asia, or /duel host.', 0x941b2b);
@@ -514,7 +523,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         if (action === 'list') {
           const users = grants.users.map(row => '<@' + row.id + '> · granted ' + (row.grantedAt || 'date unavailable')).join('\n') || 'None';
           const roles = grants.roles.map(row => '<@&' + row.id + '> · granted ' + (row.grantedAt || 'date unavailable')).join('\n') || 'None';
-          return reply(message, 'DUEL HOST ACCESS', '**Permanent server owner**\n<@' + message.guild.ownerId + '>\n\n**Authorized users**\n' + users + '\n\n**Authorized roles**\n' + roles, 0x941b2b);
+          return reply(message, 'DUEL HOST ACCESS', '**Discord server owner**\n<@' + message.guild.ownerId + '>\n\n**Delegated SK bot owner**\n' + (message.isBotOwner && message.author.id !== message.guild.ownerId ? '<@' + message.author.id + '>' : 'None configured in this server') + '\n\n**Authorized users**\n' + users + '\n\n**Authorized roles**\n' + roles, 0x941b2b);
         }
         if (!['grant','revoke'].includes(action)) return reply(message, 'DUEL ACCESS SYNTAX', '!duel access grant @user|@role\n!duel access revoke @user|@role\n!duel access list', 0xef4444);
         const user = message.mentions.users.first();
@@ -547,7 +556,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       }
       if (section !== 'host') return reply(message, 'SK DUEL COMMANDS', '!duel host EU|US|Asia\n!duel access grant @user|@role\n!duel access revoke @user|@role\n!duel access list\n!duel info', 0x941b2b);
       const roleIds = message.member?.roles?.cache ? [...message.member.roles.cache.keys()] : [];
-      if (!isDuelAuthorized({ guildOwnerId: message.guild.ownerId, userId: message.author.id, roleIds, access: config.duelAccess }))
+      if (!message.isBotOwner && !isDuelAuthorized({ guildOwnerId: message.guild.ownerId, userId: message.author.id, roleIds, access: config.duelAccess }))
         return reply(message, 'ACCESS DENIED', 'You are not authorized to host Fleet Duel rooms through SK Moderator. Contact the Discord server owner to request access.', 0xef4444);
       let duelOptions;
       try { duelOptions = parseDuelHostArgs(args.slice(1)); }
@@ -655,7 +664,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (cmd.name === 'warn') {
       if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444);
       const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
-      const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, requireBotHierarchy: false });
+      const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, actorIsBotOwner: message.isBotOwner === true, requireBotHierarchy: false });
       if (safetyError) return reply(message, 'Warning blocked', safetyError, 0xef4444);
       const reason = why(cmd.args).slice(0, 450);
       const rows = getState().guilds[message.guild.id].warnings ||= {};
@@ -674,7 +683,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
     if (cmd.name === 'warnings' || cmd.name === 'removewarn') {
       if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444);
-      const safetyError = targetSafetyError({ actor: message.member, target: member, guildOwnerId: message.guild.ownerId, requireBotHierarchy: false });
+      const safetyError = targetSafetyError({ actor: message.member, target: member, guildOwnerId: message.guild.ownerId, actorIsBotOwner: message.isBotOwner === true, requireBotHierarchy: false });
       if (safetyError) return reply(message, 'Warning history blocked', safetyError, 0xef4444);
       const rows = getState().guilds[message.guild.id].warnings?.[member.id] || [];
       if (cmd.name === 'warnings') return reply(message, 'Warning history', rows.length ? rows.map((row, i) => `**${i + 1}.** ${row.reason} — <@${row.by}>`).join('\n') : 'No warnings found.', 0x8b93ff);
@@ -688,7 +697,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (cmd.name === 'clear') { const amount = Math.min(100, Math.max(1, Number(cmd.args[0]) || 10)); const deleted = await message.channel.bulkDelete(amount, true); const count = deleted?.size ?? amount; recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'clear', executorId: message.author.id, amount: count }, { title: 'Messages cleared', description: `Deleted **${count}** messages in <#${message.channel.id}>.`, color: 0x23a55a }); return reply(message, 'Messages cleared', `Deleted **${count}** messages.`, 0x23a55a); }
     if (cmd.name === 'lock' || cmd.name === 'unlock') { const locked = cmd.name === 'lock'; await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: !locked }); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: cmd.name, executorId: message.author.id }, { title: locked ? 'Channel locked' : 'Channel unlocked', description: `#${message.channel.name} is now ${locked ? 'read-only' : 'open'}.`, color: locked ? 0xef4444 : 0x23a55a }); return reply(message, locked ? 'Channel locked' : 'Channel unlocked', `#${message.channel.name} is now ${locked ? 'read-only' : 'open'}.`, locked ? 0xef4444 : 0x23a55a); }
     if (cmd.name === 'slowmode') { const seconds = Math.min(21600, Math.max(0, Number(cmd.args[0]) || 0)); await message.channel.setRateLimitPerUser(seconds); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'slowmode', executorId: message.author.id, seconds }, { title: 'Slowmode updated', description: `${seconds} second(s) per user in <#${message.channel.id}>.`, color: 0x8b93ff }); return reply(message, 'Slowmode updated', `${seconds} second(s) per user.`, 0x8b93ff); }
-    if (cmd.name === 'nick') { if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444); const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null); const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, requireBotHierarchy: true }); if (safetyError) return reply(message, 'Nickname change blocked', safetyError, 0xef4444); await member.setNickname(cmd.args.slice(1).join(' ') || null); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'nick', executorId: message.author.id, targetId: member.id }, { title: 'Nickname updated', description: `Nickname updated for <@${member.id}>.`, color: 0x23a55a }); return reply(message, 'Nickname updated', `${member.user.tag || member.user.username} has a new nickname.`, 0x23a55a); }
+    if (cmd.name === 'nick') { if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444); const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null); const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, actorIsBotOwner: message.isBotOwner === true, requireBotHierarchy: true }); if (safetyError) return reply(message, 'Nickname change blocked', safetyError, 0xef4444); await member.setNickname(cmd.args.slice(1).join(' ') || null); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'nick', executorId: message.author.id, targetId: member.id }, { title: 'Nickname updated', description: `Nickname updated for <@${member.id}>.`, color: 0x23a55a }); return reply(message, 'Nickname updated', `${member.user.tag || member.user.username} has a new nickname.`, 0x23a55a); }
     if (cmd.name === 'role') {
       if (!member) return reply(message, 'Target required', 'Mention a valid member or provide a valid member ID.', 0xef4444);
       const rawArgs = [...(cmd.args || [])];
@@ -707,7 +716,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       try { resolved = resolveRoleOperations(message.guild.roles, operations); }
       catch (error) { return reply(message, 'Role not found', error.message, 0xef4444); }
       const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
-      const actorIsOwner = message.author.id === message.guild.ownerId;
+      const actorIsOwner = message.isBotOwner === true;
       const actorIsAdmin = administrator(message, config);
       for (const operation of resolved) {
         const safetyError = roleHierarchyError({
@@ -737,7 +746,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         '**Target:** ' + (member.user.tag || member.user.username) + '\n' + summarizeRoleResults(results),
         failures ? 0xf59e0b : 0x23a55a);
     }
-    if (cmd.name === 'move') { const voice = message.mentions.channels.find(channel => channel.isVoiceBased()); if (!member || !voice) return reply(message, 'Voice move syntax', `Use **${config.prefix}move @user #voice-channel**.`, 0xef4444); const safetyError = targetSafetyError({ actor: message.member, target: member, guildOwnerId: message.guild.ownerId, requireBotHierarchy: false }); if (safetyError) return reply(message, 'Voice move blocked', safetyError, 0xef4444); await member.voice.setChannel(voice); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'voice-move', executorId: message.author.id, targetId: member.id, channelId: voice.id }, { title: 'Member moved', description: `<@${member.id}> moved to <#${voice.id}>.`, color: 0x23a55a }); return reply(message, 'Member moved', `${member.user.tag || member.user.username} → ${voice.name}.`, 0x23a55a); }
+    if (cmd.name === 'move') { const voice = message.mentions.channels.find(channel => channel.isVoiceBased()); if (!member || !voice) return reply(message, 'Voice move syntax', `Use **${config.prefix}move @user #voice-channel**.`, 0xef4444); const safetyError = targetSafetyError({ actor: message.member, target: member, guildOwnerId: message.guild.ownerId, actorIsBotOwner: message.isBotOwner === true, requireBotHierarchy: false }); if (safetyError) return reply(message, 'Voice move blocked', safetyError, 0xef4444); await member.voice.setChannel(voice); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'voice-move', executorId: message.author.id, targetId: member.id, channelId: voice.id }, { title: 'Member moved', description: `<@${member.id}> moved to <#${voice.id}>.`, color: 0x23a55a }); return reply(message, 'Member moved', `${member.user.tag || member.user.username} → ${voice.name}.`, 0x23a55a); }
     if (cmd.name === 'track') {
       const trackAction = String(cmd.args[0] || '').trim().toLowerCase();
       if (trackAction === 'clean' && String(cmd.args[1] || '').trim().toLowerCase() === 'all') {

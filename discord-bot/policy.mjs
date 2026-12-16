@@ -27,13 +27,13 @@ export function isCommandAllowed(message, config = {}, commandName) {
   return true;
 }
 const rolePosition = member => { const n=Number(member?.roles?.highest?.position); return Number.isFinite(n)?n:-1; };
-export function targetSafetyError({actor,target,botMember,guildOwnerId,requireBotHierarchy=true}={}) {
+export function targetSafetyError({actor,target,botMember,guildOwnerId,actorIsBotOwner=false,requireBotHierarchy=true}={}) {
   if(!actor||!target)return 'Could not resolve the moderator or target member.';
   if(actor.id===target.id)return 'You cannot use this action on yourself.';
   if(botMember?.id===target.id)return 'The bot cannot moderate itself.';
   const owner=actor.id===guildOwnerId;
-  if(target.id===guildOwnerId&&!owner)return 'The server owner cannot be targeted.';
-  if(!owner&&rolePosition(target)>=rolePosition(actor))return 'You cannot moderate a member whose highest role is equal to or above yours.';
+  if(target.id===guildOwnerId)return 'The actual Discord server owner is protected from bot moderation.';
+  if(!owner&&!actorIsBotOwner&&rolePosition(target)>=rolePosition(actor))return 'You cannot moderate a member whose highest role is equal to or above yours.';
   if(requireBotHierarchy){if(!botMember)return 'Could not resolve the bot member in this server.';if(rolePosition(target)>=rolePosition(botMember))return 'Move the SK Moderator role above the target member before using this action.';}
   return null;
 }

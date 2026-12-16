@@ -13,7 +13,7 @@ const BLOCKED_PATHS = new Set([
   'src/ai/actions.mjs', 'src/ai/assistant.mjs', 'src/ai/tools.mjs',
   'src/ai/database.mjs', 'src/ai/self-modify.mjs', 'src/ai/self-repair.mjs',
   'src/ai/error-store.mjs', 'src/ai/quota.mjs', 'discord-bot/policy.mjs',
-  'discord-bot/dashboard-auth.mjs', 'discord-bot/bot-core.mjs',
+  'discord-bot/dashboard-auth.mjs', 'discord-bot/bot-owner.mjs', 'discord-bot/bot-core.mjs',
   'discord-bot/storage.mjs', 'discord-bot/role-management.mjs',
   'discord-bot/announcement.mjs', 'discord-bot/duel-access.mjs',
   'discord-bot/fleet-duel.mjs', 'server.mjs', 'package.json',
@@ -25,9 +25,9 @@ const BLOCKED_SEGMENTS = new Set([
   'error-store', 'secret', 'secrets', 'credential', 'credentials'
 ]);
 
-function requireOwner(guild, actorId) {
-  if (!guild?.id || !guild?.ownerId || String(actorId) !== String(guild.ownerId)) {
-    throw new Error('Only the verified Discord server owner can manage Self-repair.');
+function requireOwner(guild, actorId, isBotOwner = () => false) {
+  if (!guild?.id || !guild?.ownerId || (String(actorId) !== String(guild.ownerId) && !isBotOwner(actorId, guild))) {
+    throw new Error('Only the Discord server owner or configured SK bot owner can manage Self-repair.');
   }
 }
 function githubToken(env) {
@@ -175,7 +175,7 @@ function selfRepairUserMessage(error) {
 }
 
 export function createSelfRepairService({
-  client, dataRoot, router, db, env = process.env, fetchImpl = fetch,
+  client, dataRoot, router, db, env = process.env, fetchImpl = fetch, isBotOwner = () => false,
   ciTimeoutMs = CI_TIMEOUT_MS, pollIntervalMs = CI_POLL_MS
 }) {
   const store = createSelfRepairStore(dataRoot);
@@ -225,13 +225,13 @@ export function createSelfRepairService({
   }
 
   async function createRepairPR({ guild, actorId, proposal, errorFingerprint = null }) {
-    requireOwner(guild, actorId);
+    requireOwner(guild, actorId, isBotOwner);
     const patch = validateSelfRepairProposal(proposal);
     const token = githubToken(env);
     await assertNoOpenPR(token);
     const requestId = randomUUID();
     store.createRepairRequest({
-      id: requestId, guildId: guild.id, ownerId: guild.ownerId,
+      id: requestId, guildId: guild.id, ownerId: actorId,
       errorFingerprint, title: patch.title, summary: patch.summary, status: 'creating_pr'
     });
     try {
@@ -320,7 +320,7 @@ export function createSelfRepairService({
   }
 
   async function diagnoseError({ guild, actorId, fingerprint }) {
-    requireOwner(guild, actorId);
+    requireOwner(guild, actorId, isBotOwner);
     const token = githubToken(env);
     const error = store.getError(fingerprint);
     if (!error) throw new Error('The selected runtime error record is unavailable.');
@@ -363,7 +363,7 @@ export function createSelfRepairService({
       const job = recovery.schedule({
         type: 'self_repair.generate',
         key: 'self-repair:' + guild.id + ':' + fingerprint + ':' + minuteBucket,
-        payload: { guildId: String(guild.id), errorFingerprint: String(fingerprint) },
+        payload: { guildId: String(guild.id), actorId: String(actorId), errorFingerprint: String(fingerprint) },
         retryAt: classification.retryAt,
         maxAttempts: 8
       });
@@ -387,12 +387,17 @@ export function createSelfRepairService({
         return;
       }
       try {
+        const requesterId = String(job.payload?.actorId || guild.ownerId);
+        if (requesterId !== String(guild.ownerId) && !isBotOwner(requesterId, guild)) {
+          recovery.failPermanent(job, recoveryWorkerId, 'The original delegated bot owner is no longer authorized in this guild.');
+          return;
+        }
         const result = job.type === 'self_repair.generate'
-          ? await diagnoseError({ guild, actorId: String(guild.ownerId), fingerprint: job.payload.errorFingerprint })
-          : await createOwnerDevelopmentPRNow({ guild, actorId: String(guild.ownerId), input: { request: job.payload.request } });
+          ? await diagnoseError({ guild, actorId: requesterId, fingerprint: job.payload.errorFingerprint })
+          : await createOwnerDevelopmentPRNow({ guild, actorId: requesterId, input: { request: job.payload.request } });
         recovery.complete(job, recoveryWorkerId);
         try {
-          const owner = await client.users.fetch(String(guild.ownerId));
+          const owner = await client.users.fetch(requesterId);
           const origin = job.type === 'self_repair.generate' ? 'A previously deferred error-repair proposal' : 'Your previously deferred development request';
           await owner.send({
             content: origin + ' is ready for review. CI passed; no merge or deployment was performed. PR #' + result.pullRequest.number + ': ' + result.pullRequest.url,
@@ -421,7 +426,7 @@ export function createSelfRepairService({
   }
 
   async function createOwnerDevelopmentPRNow({ guild, actorId, input }) {
-    requireOwner(guild, actorId);
+    requireOwner(guild, actorId, isBotOwner);
     const token = githubToken(env);
     const request = redactRuntimeText(input?.request || input?.description || '', 3000).trim();
     if (request.length < 12) throw new Error('Describe the requested development change in at least 12 characters.');
@@ -450,7 +455,7 @@ export function createSelfRepairService({
   }
 
   async function queueOrCreateOwnerDevelopmentPR({ guild, actorId, input }) {
-    requireOwner(guild, actorId);
+    requireOwner(guild, actorId, isBotOwner);
     const request = redactRuntimeText(input?.request || input?.description || '', 3000).trim();
     if (request.length < 12) throw new Error('Describe the requested development change in at least 12 characters.');
     const requestHash = createHash('sha256').update(request.toLowerCase()).digest('hex').slice(0, 32);
@@ -479,7 +484,7 @@ export function createSelfRepairService({
       const job = recovery.schedule({
         type: 'self_repair.development',
         key: idempotencyKey,
-        payload: { guildId: String(guild.id), request },
+        payload: { guildId: String(guild.id), actorId: String(actorId), request },
         retryAt: classification.retryAt,
         maxAttempts: 20
       });
@@ -517,11 +522,11 @@ export function createSelfRepairService({
   }
 
   async function markRepairReviewed({ requestId, guild, actorId }) {
-    requireOwner(guild, actorId);
+    requireOwner(guild, actorId, isBotOwner);
     const request = store.getRepairRequest(requestId);
     if (!request || request.status !== 'awaiting_approval' ||
-        request.guildId !== String(guild.id) || request.ownerId !== String(guild.ownerId) ||
-        String(actorId) !== request.ownerId) throw new Error('This owner review is invalid or already used.');
+        request.guildId !== String(guild.id) ||
+        (String(actorId) !== request.ownerId && String(actorId) !== String(guild.ownerId))) throw new Error('This owner review is invalid or already used.');
     const token = githubToken(env);
     await verifyCurrentPRAndCI(token, request);
     store.updateRepairRequest(requestId, {
@@ -533,11 +538,11 @@ export function createSelfRepairService({
   }
 
   async function rejectRepair({ requestId, guild, actorId }) {
-    requireOwner(guild, actorId);
+    requireOwner(guild, actorId, isBotOwner);
     const request = store.getRepairRequest(requestId);
     if (!request || request.status !== 'awaiting_approval' ||
-        request.guildId !== String(guild.id) || request.ownerId !== String(guild.ownerId) ||
-        String(actorId) !== request.ownerId) throw new Error('This owner rejection is invalid or already used.');
+        request.guildId !== String(guild.id) ||
+        (String(actorId) !== request.ownerId && String(actorId) !== String(guild.ownerId))) throw new Error('This owner rejection is invalid or already used.');
     const token = githubToken(env);
     await github(token, '/pulls/' + request.prNumber, { method: 'PATCH', body: { state: 'closed' } }, fetchImpl);
     store.updateRepairRequest(requestId, { status: 'rejected', approvedBy: actorId });
@@ -565,9 +570,9 @@ export function createSelfRepairService({
         if (pending) guild = client.guilds.cache.get(String(pending.guildId)) || null;
       }
     }
-    if (!guild || String(interaction.user?.id || '') !== String(guild.ownerId)) {
+    if (!guild || (String(interaction.user?.id || '') !== String(guild.ownerId) && !isBotOwner(interaction.user, guild))) {
       await interaction.reply({
-        content: 'Only the verified owner of this Discord server may use Self-repair controls.',
+        content: 'Only the Discord server owner or configured SK bot owner may use Self-repair controls.',
         ...privateOptions(interaction),
         allowedMentions: { parse: [] }
       }).catch(() => {});

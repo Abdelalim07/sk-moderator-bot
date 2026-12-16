@@ -111,3 +111,5 @@ test('serializes concurrent operations for the same member key', async () => {
   ]);
   assert.deepEqual(order, ['first-start', 'first-end', 'second-start', 'second-end']);
 });
+
+test('delegated bot owner bypasses actor role hierarchy while real owner and bot hierarchy remain enforced',()=>{const bot=makeMember('bot',[],20,['ManageRoles']);const delegate=makeMember('delegate',[],2);const target=makeMember('target',[],10);const role=makeRole('r','Leader',8);assert.equal(roleHierarchyError({guildId:'g',guildOwnerId:'real-owner',target,actorMember:delegate,botMember:bot,role,actorIsOwner:true,actorIsAdmin:true}),null);assert.match(roleHierarchyError({guildId:'g',guildOwnerId:'real-owner',target:makeMember('real-owner',[],0),actorMember:delegate,botMember:bot,role,actorIsOwner:true,actorIsAdmin:true}),/actual server owner/);assert.match(roleHierarchyError({guildId:'g',guildOwnerId:'real-owner',target:makeMember('too-high',[],21),actorMember:delegate,botMember:bot,role,actorIsOwner:true,actorIsAdmin:true}),/above the target/);});
