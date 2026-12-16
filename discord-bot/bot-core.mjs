@@ -436,7 +436,15 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   let executeCommand;
   let runCommand;
   client.on('messageCreate', message => {
-    if (!message.guild || message.author?.bot) return;
+    if (message.author?.bot) return;
+    if (!message.guild) {
+      // Owner DMs are allowed only after handleMessage matches the sender to a cached guild.ownerId.
+      if (aiAssistant) void aiAssistant.handleMessage(message).catch(error => {
+        console.error('[SK AI] DM handler failed:', error?.message || 'unknown error');
+        void aiAssistant?.recordRuntimeError(error, 'discord-ai-dm');
+      });
+      return;
+    }
     const config = guildConfig(message.guild.id);
     const command = parse(message, config);
     const text = String(message.content || '').trim();
