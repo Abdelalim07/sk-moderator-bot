@@ -193,7 +193,7 @@ export function resolveDiscordMentionText(content, mentions, botUserId) {
   }).replace(/[ 	]{2,}/gu, ' ').trim();
 }
 
-export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAdmin, fetchImpl = fetch }) {
+export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAdmin, isBotOwner = () => false, fetchImpl = fetch }) {
   const config = getAIConfig();
   if (!config.enabled) return null;
 
@@ -206,9 +206,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     fetchImpl,
     promptGuard: text => router.classifyUntrusted(text)
   });
-  const selfRepair = createSelfRepairService({ client, dataRoot, router, db, env: process.env, fetchImpl });
+  const selfRepair = createSelfRepairService({ client, dataRoot, router, db, env: process.env, fetchImpl, isBotOwner });
   const executeTool = createToolExecutor({
-    webResearch, getGuildConfig, isAdmin, db, selfRepair,
+    webResearch, getGuildConfig, isAdmin, isBotOwner, db, selfRepair,
     campaignActiveFallback: config.dmActiveFallback,
     campaignCooldownMs: config.dmCampaignCooldownMs,
     campaignMaxRecipients: config.dmCampaignMaxRecipients,
@@ -233,7 +233,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
 
   async function canAccess(guild, actorId, channelId) {
     const access = db.getGuildAIAccess(guild.id);
-    const isGuildOwner = String(actorId) === String(guild.ownerId);
+    const isGuildOwner = isBotOwner(actorId, guild);
     const isPublicChatChannel = String(channelId || '') === String(config.publicChatChannelId);
     const publicChatEnabled = isPublicChatChannel && db.getAIChannelAccess(guild.id, config.publicChatChannelId, false);
     if (publicChatEnabled) return true;
@@ -343,7 +343,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         throw error;
       }
     };
-    const isGuildOwner = String(actorId) === String(guild.ownerId);
+    const isGuildOwner = isBotOwner(actorId, guild);
     const historyKey = String(guild.id) + ':' + String(channel?.id || 'unknown') + ':' + String(actorId);
     const historyScope = { guildId: guild.id, channelId: channel?.id || 'unknown', userId: actorId };
     const priorHistory = getHistory(historyKey, historyScope);
@@ -595,8 +595,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
   }
 
   async function runAIDoctor(guild, actorId) {
-    if (!guild || String(actorId) !== String(guild.ownerId)) {
-      throw Object.assign(new Error('Only the actual Discord server owner can run /ai-doctor.'), { code: 'ERR_AI_DOCTOR_OWNER_ONLY' });
+    if (!guild || !isBotOwner(actorId, guild)) {
+      throw Object.assign(new Error('Only the Discord server owner or configured SK bot owner can run /ai-doctor.'), { code: 'ERR_AI_DOCTOR_OWNER_ONLY' });
     }
     const runCheck = async (name, operation) => {
       const started = performance.now();
@@ -651,18 +651,17 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const isDirectMessage = !message.guild && (message.channel.isDMBased?.() ?? !message.channel.guildId);
     let guild = message.guild || null;
     if (isDirectMessage) {
-      // Route only if sender matches the actual ownerId of a guild in the bot's cache.
+      // Route DMs only from the actual Discord owner or a pinned delegated SK bot owner.
       if (!config.ownerDmEnabled) return false;
-      const ownerId = String(message.author?.id || '');
       const cachedGuilds = client.guilds?.cache;
       const candidates = cachedGuilds?.values ? [...cachedGuilds.values()] : Array.isArray(cachedGuilds) ? cachedGuilds : [];
-      guild = candidates.find(candidate => candidate?.ownerId && String(candidate.ownerId) === ownerId) || null;
+      guild = candidates.find(candidate => isBotOwner(message.author, candidate)) || null;
       if (!guild) return false;
     }
     if (!guild) return false;
     const channelId = String(message.channel?.id || '');
     const isConfiguredPublicChannel = !isDirectMessage && channelId === String(config.publicChatChannelId);
-    const isGuildOwner = String(message.author.id) === String(guild.ownerId);
+    const isGuildOwner = isBotOwner(message.author, guild);
     const publicChatEnabled = isConfiguredPublicChannel && db.getAIChannelAccess(guild.id, config.publicChatChannelId, false);
     const isAutoChatAllowed = (isDirectMessage && isGuildOwner) || (isConfiguredPublicChannel && publicChatEnabled);
     const mentioned = Boolean(message.mentions?.users?.has?.(client.user.id));
@@ -782,6 +781,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
           item,
           getGuildConfig,
           isAdmin,
+          isBotOwner,
           db,
           campaignActiveFallback: config.dmActiveFallback,
           campaignCooldownMs: config.dmCampaignCooldownMs,
