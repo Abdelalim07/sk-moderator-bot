@@ -1015,7 +1015,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       actorMember: actor,
       botMember,
       role: resolved[0].role,
-      actorIsOwner: actor.id === guild.ownerId,
+      actorIsOwner,
       actorIsAdmin: serverAdmin,
       protectedRoleIds: actorIsOwner ? [] : (config.protectedRoleIds || [])
     });
@@ -1202,7 +1202,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
       };
     }
     if (name === 'get_fleet_rooms') {
-      await requireServerAdministrator(context.guild, context.actorId);
+      await requireServerAdministrator(context.guild, context.actorId, context.isBotOwner);
       const response = await getFleetClient().listRooms({ guildId: context.guild.id, discordUserId: context.actorId });
       const rooms = Array.isArray(response?.rooms) ? response.rooms : [];
       db.upsertSearchDocuments?.({
@@ -1226,7 +1226,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
       };
     }
     if (name === 'get_bot_health') {
-      await requireServerAdministrator(context.guild, context.actorId);
+      await requireServerAdministrator(context.guild, context.actorId, context.isBotOwner);
       let database = { available: false };
       try { db.getGuildAIAccess(context.guild.id); database = { available: true }; }
       catch { database = { available: false }; }
