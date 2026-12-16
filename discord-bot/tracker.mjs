@@ -40,34 +40,58 @@ function serverRows(value) {
   return null;
 }
 
-async function fetchServerList() {
+async function fetchServerList(scoreRows, firstFeed) {
   let emptyResult = null;
   const failures = [];
-  for (const path of serverFeedPaths) {
+
+  const inspectFeed = (path, data) => {
+    const rows = serverRows(data);
+    if (!rows) throw new Error('Unexpected server-list response shape.');
+    // A non-empty host list is not proof that it contains any live game rooms.
+    // Only accept a feed after it produces at least one normalized room.
+    return normalizeRooms(data, scoreRows);
+  };
+
+  if (firstFeed?.error) {
+    failures.push(serverFeedPaths[0] + ': ' + firstFeed.error.message);
+  } else {
+    try {
+      const rooms = inspectFeed(serverFeedPaths[0], firstFeed.data);
+      if (rooms.length) return rooms;
+      emptyResult = rooms;
+    } catch (error) {
+      failures.push(serverFeedPaths[0] + ': ' + error.message);
+    }
+  }
+
+  for (const path of serverFeedPaths.slice(1)) {
     try {
       const data = await fetchJson(path);
-      const rows = serverRows(data);
-      if (!rows) throw new Error('Unexpected server-list response shape.');
-      if (rows.length) return data;
-      emptyResult = data;
+      const rooms = inspectFeed(path, data);
+      if (rooms.length) return rooms;
+      emptyResult = rooms;
     } catch (error) {
       failures.push(path + ': ' + error.message);
     }
   }
-  if (emptyResult) return emptyResult;
+
+  if (emptyResult !== null) return emptyResult;
   throw new Error('All SK room-list sources failed: ' + failures.join(' | '));
 }
 
 async function fetchRooms() {
-  const [serverList, scoreResult] = await Promise.all([
-    fetchServerList(),
+  const [scoreResult, firstFeed] = await Promise.all([
     fetchJson('/api/radar/pixel/games').catch(error => {
       throw new Error('SK player-score feed unavailable: ' + error.message);
     }),
+    fetchJson(serverFeedPaths[0]).then(data => ({ data }), error => ({ error })),
   ]);
-  if (!Array.isArray(scoreResult)) throw new Error('SK player-score feed returned an unsupported response shape.');
-  const rooms = normalizeRooms(serverList, scoreResult);
-  if (rooms.some(room => room.count > 0) && scoreResult.length > 0 && !rooms.some(room => room.players.length > 0)) {
+  const scoreRows = Array.isArray(scoreResult) ? scoreResult
+    : Array.isArray(scoreResult?.games) ? scoreResult.games : null;
+  if (!scoreRows) throw new Error('SK player-score feed returned an unsupported response shape.');
+
+  const rooms = await fetchServerList(scoreRows, firstFeed);
+  if (rooms.some(room => room.count > 0) && scoreRows.length > 0 && !rooms.some(room => room.players.length > 0)) {
     throw new Error('SK player-score feed contained no recognized player roster fields; retaining the last tracker snapshot.');
   }
   return rooms;
