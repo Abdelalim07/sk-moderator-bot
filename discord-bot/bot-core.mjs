@@ -393,7 +393,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
   const botOwnerAuthority = createBotOwnerAuthority({ dataRoot });
   const isBotOwner = botOwnerAuthority.isBotOwner;
-  const isAdminForBot = (member, config, guildOwnerId) => isBotOwner(member, member?.guild || client.guilds.cache.get(String(guildOwnerId || ''))) || isAdmin(member, config, guildOwnerId);
+  const isAdminForBot = (member, config, guildOwnerId) => isBotOwner(member, member?.guild) || isAdmin(member, config, guildOwnerId);
   let trackerTimer;
   let aiAssistant;
   const publicAIChatChannelId = getAIConfig().publicChatChannelId;
