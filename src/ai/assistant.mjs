@@ -452,7 +452,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     if (!parsedIntent && !isLikelyAdminIntent(clean)) parsedIntent = { intent: 'chat', args: {} };
     if (!parsedIntent) {
       const catalog = buildIntentCatalog({ advancedEnabled: config.advancedIntentsEnabled });
-      const actorKind = isGuildOwner ? 'verified_guild_owner' : 'unverified_non_owner';
+      const actorKind = isGuildOwner ? 'verified_bot_owner' : 'unverified_non_owner';
       const classifierMessages = [
         {
           role: 'system',
