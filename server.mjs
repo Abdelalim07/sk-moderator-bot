@@ -8,7 +8,7 @@ import { performanceSnapshot, stopPerformanceMonitoring } from "./discord-bot/pe
 import { buildHealthResponse } from "./discord-bot/health.mjs";
 import { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } from "./discord-bot/dashboard-auth.mjs";
 
-const port = Number(process.env.PORT || 3000);
+const port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
 const root = path.join(process.cwd(), "public");
 const DEFAULT_TRACKING_CHANNEL_ID = "1580179966505787404";
 const token = String(process.env.DISCORD_TOKEN || "").trim();
@@ -59,11 +59,14 @@ async function stopDiscordClient(reason = "standby") {
 if (!token) {
   state.bot = { ready: false, status: "preview-mode", username: null, guilds: 0 };
 } else {
-  void startDiscordClient().catch(error => updateBotStatus({
-    status: "error",
-    lastError: error?.message || "Discord login failed.",
-    aiState: { enabled: aiEnabled, status: aiEnabled ? 'error' : 'disabled', checkedAt: new Date().toISOString(), errorCode: String(error?.code || 'ERR_DISCORD_STARTUP').slice(0, 48) }
-  }));
+  void startDiscordClient().catch(error => {
+    console.error("[SK Discord] Startup/login failed:", error?.code || "UNKNOWN", error?.message || "Discord login failed.");
+    updateBotStatus({
+      status: "error",
+      lastError: error?.message || "Discord login failed.",
+      aiState: { enabled: aiEnabled, status: aiEnabled ? 'error' : 'disabled', checkedAt: new Date().toISOString(), errorCode: String(error?.code || 'ERR_DISCORD_STARTUP').slice(0, 48) }
+    });
+  });
 }
 
 function send(response, status, body, type = "application/json", extra = {}) {
