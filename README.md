@@ -221,3 +221,8 @@ The authenticated `GET /api/state` response includes an aggregated `performance`
 - `counters`: aggregate command, acknowledgement, Fleet, storage, and tracker errors/timeouts.
 
 Metrics use a fixed allowlist of names and do not contain user IDs, message contents, tokens, authorization headers, or raw interaction payloads. Gateway ping, command execution time, acknowledgement time, and Fleet request time are separate measurements. The dashboard displays the actual WebSocket ping and observed P95 command/Fleet/event-loop values; unavailable measurements display `—` and are never replaced with demo numbers. Legacy persisted `botLatencyMs` values are ignored.
+
+
+### Delegated bot owner
+
+SK Moderator supports a bot-only delegated owner identity that does not change Discord's actual guild owner. Set `SK_BOT_OWNER_GUILD_IDS` and `SK_BOT_OWNER_USERNAMES` for the target guild. At startup, the bot resolves exactly one matching guild member and pins that account's immutable Discord Snowflake in `BOT_DATA_DIR/bot-owner-bindings.json`. Future authorization uses the pinned ID, not the mutable username. Optional `SK_BOT_OWNER_IDS` entries are explicit Snowflake overrides. The delegated identity may use owner-only SK Moderator controls, while the actual Discord server owner remains protected as a moderation target and the bot's own Discord permissions and role hierarchy are still enforced.
