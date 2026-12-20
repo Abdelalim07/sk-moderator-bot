@@ -112,12 +112,12 @@ function trackerNotice(tracker, room, playerName, observedAt, { left = false, se
   const fields = [
     { name: 'PLAYER', value: '**' + String(playerName || 'Unknown').slice(0, 256) + '**' },
     { name: 'GAME', value: String(room.name || room.roomId || room.id || 'Unknown').slice(0, 1024) },
-    { name: 'MODE', value: '\x60' + mode.slice(0, 128) + '\x60' },
+    { name: 'MODE', value: '`' + mode.slice(0, 128) + '`' },
     { name: 'REGION', value: String(room.region || 'Unknown').slice(0, 128) },
-    { name: 'PLAYERS', value: '\x60' + String(Number.isFinite(room.count) ? room.count : 'Unknown') + '\x60' },
+    { name: 'PLAYERS', value: '`' + String(Number.isFinite(room.count) ? room.count : 'Unknown') + '`' },
     {
       name: left ? 'SESSION DURATION' : 'GAME DURATION',
-      value: '\x60' + (left ? formatDuration(sessionDurationMs) : gameDurationLabel(room, observedAt)) + '\x60',
+      value: '`' + (left ? formatDuration(sessionDurationMs) : gameDurationLabel(room, observedAt)) + '`',
     },
     {
       name: 'GAME LINK',
@@ -298,9 +298,9 @@ async function announceNewGame(room) {
           footer: 'SK MODERATOR • LIVE RADAR',
           fields: [
             { name: 'GAME', value: String(room.name || room.roomId || room.id || 'Unknown') },
-            { name: 'MODE', value: '\x60' + String(room.mode || 'Unknown') + '\x60' },
+            { name: 'MODE', value: '`' + String(room.mode || 'Unknown') + '`' },
             { name: 'REGION', value: String(room.region || 'Unknown') },
-            { name: 'PLAYERS', value: '\x60' + String(room.count ?? 'Unknown') + '\x60' },
+            { name: 'PLAYERS', value: '`' + String(room.count ?? 'Unknown') + '`' },
             { name: 'GAME LINK', value: isVerifiedGameUrl(room.link) ? '[Open Game Room](' + room.link + ')' : 'Unavailable' },
           ],
         })],
