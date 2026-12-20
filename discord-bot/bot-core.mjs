@@ -158,12 +158,10 @@ function configuredHelpGroups(config) {
   return HELP_GROUPS.map(group => {
     const commands = group.commands.filter(name => Object.hasOwn(aliases, name));
     const displayCommands = commands.flatMap(name => {
-      const builtIn = (aliases[name] || []).filter(alias =>
-        alias !== name && /^[a-z][a-z0-9-]*$/iu.test(alias)
-      );
+      const builtIn = name === 'role' && (aliases[name] || []).includes('give') ? ['give'] : [];
       return [name, ...builtIn];
     });
-    return { ...group, commands, displayCommands, count: commands.length };
+    return { ...group, commands, displayCommands, count: commands.length, countLabel: displayCommands.length };
   });
 }
 
