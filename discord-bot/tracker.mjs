@@ -104,7 +104,7 @@ function channelFor(guild, reference) {
 }
 
 function trackerNotice(tracker, room, playerName, observedAt, { left = false, sessionDurationMs = 0 } = {}) {
-  const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\b\p{L}/gu, value => value.toUpperCase());
+  const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\\b\\p{L}/gu, value => value.toUpperCase());
   const joinUrl = isVerifiedGameUrl(room.link) ? room.link : '';
   const fields = [
     { name: 'PLAYER', value: '**' + String(playerName || 'Unknown').slice(0, 256) + '**', inline: true },
@@ -112,22 +112,39 @@ function trackerNotice(tracker, room, playerName, observedAt, { left = false, se
     { name: 'MODE', value: mode.slice(0, 1024), inline: true },
     { name: 'REGION', value: String(room.region || 'Unknown').slice(0, 1024), inline: true },
     { name: 'PLAYERS', value: String(Number.isFinite(room.count) ? room.count : 'Unknown'), inline: true },
-    { name: left ? 'SESSION DURATION' : 'GAME DURATION',
-      value: left ? formatDuration(sessionDurationMs) : gameDurationLabel(room, observedAt), inline: true },
+    {
+      name: left ? 'SESSION DURATION' : 'GAME DURATION',
+      value: left ? formatDuration(sessionDurationMs) : gameDurationLabel(room, observedAt),
+      inline: true,
+    },
+    {
+      name: 'GAME LINK',
+      value: joinUrl ? '[Open Game Room](' + joinUrl + ')' : 'Unavailable',
+      inline: false,
+    },
   ];
+
   const card = new EmbedBuilder()
     .setAuthor({ name: 'SK  /  SHADOW KINGS' })
-    .setTitle(left ? 'Player Left' : 'Player Detected')
-    .setDescription(left ? 'The tracked player has left this game session.' : 'A tracked player has been detected in a live game.')
+    .setTitle(left ? 'Player Left' : 'Player Joined')
+    .setDescription(left
+      ? 'The tracked player has left this game session.'
+      : 'The tracked player has joined a live game session.')
     .addFields(fields)
-    .setColor(0x941b2b)
+    .setColor(0x2600ff)
     .setTimestamp()
     .setFooter({ text: 'SK MODERATOR  •  LIVE RADAR' });
-  const components = joinUrl && !left
+
+  // Keep the room link available after the original notice is edited on player exit.
+  const components = joinUrl
     ? [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setLabel('Join Game').setStyle(ButtonStyle.Link).setURL(joinUrl)
+        new ButtonBuilder()
+          .setLabel(left ? 'Open Game' : 'Join Game')
+          .setStyle(ButtonStyle.Link)
+          .setURL(joinUrl)
       )]
     : [];
+
   return { embeds: [card], components, allowedMentions: { parse: [], repliedUser: false } };
 }
 
