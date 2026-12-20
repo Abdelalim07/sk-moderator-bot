@@ -104,7 +104,7 @@ function channelFor(guild, reference) {
 }
 
 function trackerNotice(tracker, room, playerName, observedAt, { left = false, sessionDurationMs = 0 } = {}) {
-  const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\\b\\p{L}/gu, value => value.toUpperCase());
+  const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\b\p{L}/gu, value => value.toUpperCase());
   const joinUrl = isVerifiedGameUrl(room.link) ? room.link : '';
   const fields = [
     { name: 'PLAYER', value: '**' + String(playerName || 'Unknown').slice(0, 256) + '**', inline: true },
