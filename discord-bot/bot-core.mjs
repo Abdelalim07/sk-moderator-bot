@@ -429,7 +429,7 @@ async function punish(message, config, commandName, label, member, reason, opera
   try {
     await operation();
     const dm = await sendSafeDM(member, {
-      embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, 0xf59e0b, message.client)],
+      embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, THEME.warning, message.client)],
     }, { enabled: config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false });
     const dmStatus = dm.status === 'sent' ? 'delivered'
       : dm.status === 'disabled' ? 'disabled in server settings'
