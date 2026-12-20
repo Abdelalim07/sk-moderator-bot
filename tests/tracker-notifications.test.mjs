@@ -9,6 +9,7 @@ import {
   isVerifiedGameUrl,
   trackerDestinationChannelId,
   trackerSessionDurationMs,
+  trackerSessionExpired,
 } from '../discord-bot/tracker-core.mjs';
 
 test('tracker destination preserves explicit channels and follows the saved default when omitted', () => {
@@ -93,4 +94,10 @@ test('tracker sessions are finalized on the first successful poll where the play
     ['tracker-a:room-a:pilot', { playerName: 'Pilot' }],
   ]);
   assert.deepEqual(missingTrackerSessions(sessions, new Set()), Object.entries(sessions));
+});
+
+
+test('trackerSessionExpired uses zero grace by default', () => {
+  const lastSeenAt = '2026-12-21T00:00:00.000Z';
+  assert.equal(trackerSessionExpired({ lastSeenAt }, Date.parse(lastSeenAt) + 1), true);
 });
