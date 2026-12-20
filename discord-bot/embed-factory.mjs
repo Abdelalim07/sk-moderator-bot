@@ -62,9 +62,10 @@ export function createEmbed({
   fields = [],
 } = {}) {
   const safeTitle = truncateText(title || 'SK Moderator', LIMITS.title);
-  const safeDescription = truncateText(description, LIMITS.description);
   const safeAuthor = truncateText(authorName, LIMITS.author);
   const safeFooter = truncateText(footer, LIMITS.footer);
+  const descriptionBudget = Math.max(0, LIMITS.total - safeTitle.length - safeAuthor.length - safeFooter.length);
+  const safeDescription = truncateText(description, Math.min(LIMITS.description, descriptionBudget));
   const safeFieldsList = safeFields(
     fields,
     safeTitle.length + safeDescription.length + safeAuthor.length + safeFooter.length
@@ -73,11 +74,11 @@ export function createEmbed({
   const card = new EmbedBuilder()
     .setAuthor({ name: safeAuthor, ...(iconURL ? { iconURL } : {}) })
     .setTitle(safeTitle)
-    .setDescription(safeDescription || ' ')
     .setColor(Number.isInteger(color) ? color : THEME.primary)
-    .setFooter({ text: safeFooter })
-    .addFields(safeFieldsList);
+    .setFooter({ text: safeFooter });
 
+  if (safeDescription) card.setDescription(safeDescription);
+  if (safeFieldsList.length) card.addFields(safeFieldsList);
   if (thumbnailURL) card.setThumbnail(thumbnailURL);
   if (timestamp) card.setTimestamp();
   return card;
@@ -108,7 +109,7 @@ export function statusEmbed(type, title, description, {
 export function overviewHelpEmbed({ prefix, commandCount, groups, client }) {
   const fields = (groups || []).map(group => ({
     name: (CATEGORY_ICONS[group.key] || '◈') + '  ' + group.label + '  ·  ' +
-      String(group.displayCommands?.length ?? group.commands?.length ?? 0) + '  ·  ' + group.access,
+      String(group.countLabel ?? group.count ?? group.displayCommands?.length ?? group.commands?.length ?? 0) + '  ·  ' + group.access,
     value: (group.displayCommands || group.commands || [])
       .map(command => '`' + String(command) + '`')
       .join('  ·  ') || 'No commands registered.',
