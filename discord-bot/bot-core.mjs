@@ -604,8 +604,8 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     const cmd = message.commandName ? { name: message.commandName, args: message.commandArgs || [] } : parse(message, config);
     if (!cmd) return;
     message.performanceCommandName = cmd.name;
-    if (!aliases[cmd.name]) return reply(message, 'Unknown command', `Use **${config.prefix}help** to see available commands.`, 0xef4444);
-    if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', 0xef4444);
+    if (!aliases[cmd.name]) return reply(message, 'Unknown command', `Use **${config.prefix}help** to see available commands.`, THEME.warning);
+    if (!allowed(message, config, cmd.name)) return reply(message, 'Command unavailable', 'This command is disabled or restricted by this server’s role/channel settings.', THEME.danger);
     if (config.commands?.[cmd.name]?.autoDelete && typeof message.delete === 'function') await message.delete().catch(() => {});
     if (cmd.name === 'help') return helpReply(message, config, cmd.args || []);
     if (cmd.name === 'ai-access') {
