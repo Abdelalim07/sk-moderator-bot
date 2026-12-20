@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { trackerNotice } from '../discord-bot/tracker.mjs';
 import {
   DEFAULT_TRACKER_CHANNEL_ID,
   formatDuration,
