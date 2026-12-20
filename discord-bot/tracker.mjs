@@ -1,10 +1,12 @@
-import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
+import { ButtonBuilder, ButtonStyle, ActionRowBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
 import { getState, persist, addLog } from './storage.mjs';
-import { normalizeRooms, normalizePlayerName, gameDurationLabel, formatDuration, trackerDestinations, trackerDestinationChannelId, trackerSessionDurationMs, isVerifiedGameUrl, isDeliveryComplete, shouldRetryDelivery, trackerSessionExpired } from './tracker-core.mjs';
+import { normalizeRooms, normalizePlayerName, gameDurationLabel, formatDuration, trackerDestinations, trackerDestinationChannelId, trackerSessionDurationMs, isVerifiedGameUrl, isDeliveryComplete, shouldRetryDelivery, missingTrackerSessions } from './tracker-core.mjs';
 import { recordTiming, incrementCounter } from './performance.mjs';
+import { createEmbed } from './embed-factory.mjs';
+import { THEME } from './embed-theme.mjs';
 
 const endpoint = process.env.SK_SERVERLIST_URL || 'https://sk-serverlist.pages.dev/';
-const pollMs = Math.max(5000, Number(process.env.SK_POLL_MS || 12000));
+const pollMs = Math.max(5000, Number(process.env.SK_POLL_MS || 5000));
 const serverFeedPaths = [
   '/api/radar/official/simstatus',
   '/api/radar/community/simstatus',
@@ -106,36 +108,36 @@ function channelFor(guild, reference) {
 function trackerNotice(tracker, room, playerName, observedAt, { left = false, sessionDurationMs = 0 } = {}) {
   const mode = String(room.mode || 'Unknown').replace(/[-_]/gu, ' ').replace(/\b\p{L}/gu, value => value.toUpperCase());
   const joinUrl = isVerifiedGameUrl(room.link) ? room.link : '';
+  const avatar = runtime?.client?.user?.displayAvatarURL?.({ extension: 'png', size: 128 });
   const fields = [
-    { name: 'PLAYER', value: '**' + String(playerName || 'Unknown').slice(0, 256) + '**', inline: true },
-    { name: 'GAME', value: String(room.name || room.roomId || room.id || 'Unknown').slice(0, 1024), inline: true },
-    { name: 'MODE', value: mode.slice(0, 1024), inline: true },
-    { name: 'REGION', value: String(room.region || 'Unknown').slice(0, 1024), inline: true },
-    { name: 'PLAYERS', value: String(Number.isFinite(room.count) ? room.count : 'Unknown'), inline: true },
+    { name: 'PLAYER', value: '**' + String(playerName || 'Unknown').slice(0, 256) + '**' },
+    { name: 'GAME', value: String(room.name || room.roomId || room.id || 'Unknown').slice(0, 1024) },
+    { name: 'MODE', value: '`' + mode.slice(0, 128) + '`' },
+    { name: 'REGION', value: String(room.region || 'Unknown').slice(0, 128) },
+    { name: 'PLAYERS', value: '`' + String(Number.isFinite(room.count) ? room.count : 'Unknown') + '`' },
     {
       name: left ? 'SESSION DURATION' : 'GAME DURATION',
-      value: left ? formatDuration(sessionDurationMs) : gameDurationLabel(room, observedAt),
-      inline: true,
+      value: '`' + (left ? formatDuration(sessionDurationMs) : gameDurationLabel(room, observedAt)) + '`',
     },
     {
       name: 'GAME LINK',
       value: joinUrl ? '[Open Game Room](' + joinUrl + ')' : 'Unavailable',
-      inline: false,
     },
   ];
 
-  const card = new EmbedBuilder()
-    .setAuthor({ name: 'SK  /  SHADOW KINGS' })
-    .setTitle(left ? 'Player Left' : 'Player Joined')
-    .setDescription(left
+  const card = createEmbed({
+    authorName: 'SK MODERATOR • SHADOW KINGS',
+    iconURL: avatar,
+    title: left ? 'Player Left' : 'Player Joined',
+    description: left
       ? 'The tracked player has left this game session.'
-      : 'The tracked player has joined a live game session.')
-    .addFields(fields)
-    .setColor(0x2600ff)
-    .setTimestamp()
-    .setFooter({ text: 'SK MODERATOR  •  LIVE RADAR' });
+      : 'The tracked player has joined a live game session.',
+    color: left ? THEME.danger : THEME.success,
+    fields,
+    footer: 'SK MODERATOR • LIVE RADAR',
+  });
 
-  // Keep the room link available after the original notice is edited on player exit.
+  // Keep the verified game link available after the same message is edited on exit.
   const components = joinUrl
     ? [new ActionRowBuilder().addComponents(
         new ButtonBuilder()
@@ -288,12 +290,20 @@ async function announceNewGame(room) {
       await channel.send({
         content: mention,
         allowedMentions: { parse: mention === '@here' || mention === '@everyone' ? ['everyone'] : [] },
-        embeds: [new EmbedBuilder()
-          .setTitle('NEW SK GAME DETECTED')
-          .setDescription('**' + (room.name || room.roomId || room.id) + '** · ' + room.mode + ' · ' + room.region + ' · **' + room.count + '** players\n' + (room.link ? '[Open Game Room](' + room.link + ')' : 'Room link unavailable'))
-          .setColor(0x941b2b)
-          .setTimestamp()
-          .setFooter({ text: 'DEV BY ABDELALIM  •  SHADOW KINGS' })],
+        embeds: [createEmbed({
+          title: 'New SK Game Detected',
+          description: 'A new live room is available on SK Server Radar.',
+          color: THEME.primary,
+          iconURL: runtime?.client?.user?.displayAvatarURL?.({ extension: 'png', size: 128 }),
+          footer: 'SK MODERATOR • LIVE RADAR',
+          fields: [
+            { name: 'GAME', value: String(room.name || room.roomId || room.id || 'Unknown') },
+            { name: 'MODE', value: '`' + String(room.mode || 'Unknown') + '`' },
+            { name: 'REGION', value: String(room.region || 'Unknown') },
+            { name: 'PLAYERS', value: '`' + String(room.count ?? 'Unknown') + '`' },
+            { name: 'GAME LINK', value: isVerifiedGameUrl(room.link) ? '[Open Game Room](' + room.link + ')' : 'Unavailable' },
+          ],
+        })],
       });
       sentGuilds.add(config.id);
       state.newGameDelivered[room.id] = [...sentGuilds];
@@ -342,11 +352,8 @@ async function poll() {
     }
 
     state.trackerSessions ||= {};
-    const leaveGraceMs = Math.max(24_000, pollMs * 2);
-    for (const [key, session] of Object.entries(state.trackerSessions)) {
-      if (!presentSessions.has(key) && trackerSessionExpired(session, now.getTime(), leaveGraceMs)) {
-        if (await finalizeTrackerSession(session, now)) delete state.trackerSessions[key];
-      }
+    for (const [key, session] of missingTrackerSessions(state.trackerSessions, presentSessions)) {
+      if (await finalizeTrackerSession(session, now)) delete state.trackerSessions[key];
     }
     state.pendingNewGames = state.pendingNewGames.slice(-100);
     state.roomObservedAt = Object.fromEntries(Object.entries(state.roomObservedAt).filter(([id]) => roomIds.has(id)));

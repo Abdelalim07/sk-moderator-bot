@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { trackerNotice } from '../discord-bot/tracker.mjs';
+import { missingTrackerSessions } from '../discord-bot/tracker-core.mjs';
+import { THEME } from '../discord-bot/embed-theme.mjs';
 import {
   DEFAULT_TRACKER_CHANNEL_ID,
   formatDuration,
   isVerifiedGameUrl,
   trackerDestinationChannelId,
   trackerSessionDurationMs,
+  trackerSessionExpired,
 } from '../discord-bot/tracker-core.mjs';
 
 test('tracker destination preserves explicit channels and follows the saved default when omitted', () => {
@@ -60,7 +63,7 @@ test('tracker notices use the joined/left states and retain the verified game li
   const joinedEmbed = joined.embeds[0].toJSON();
 
   assert.equal(joinedEmbed.title, 'Player Joined');
-  assert.equal(joinedEmbed.color, 0x2600ff);
+  assert.equal(joinedEmbed.color, THEME.success);
   assert.equal(joinedEmbed.fields.find(field => field.name === 'GAME LINK')?.value,
     '[Open Game Room](' + room.link + ')');
   assert.equal(joined.components[0].toJSON().components[0].url, room.link);
@@ -73,9 +76,28 @@ test('tracker notices use the joined/left states and retain the verified game li
   const leftEmbed = left.embeds[0].toJSON();
 
   assert.equal(leftEmbed.title, 'Player Left');
-  assert.equal(leftEmbed.color, 0x2600ff);
+  assert.equal(leftEmbed.color, THEME.danger);
   assert.equal(leftEmbed.fields.find(field => field.name === 'GAME LINK')?.value,
     '[Open Game Room](' + room.link + ')');
   assert.equal(left.components[0].toJSON().components[0].url, room.link);
   assert.equal(left.components[0].toJSON().components[0].label, 'Open Game');
+});
+
+
+test('tracker sessions are finalized on the first successful poll where the player is missing', () => {
+  const sessions = {
+    'tracker-a:room-a:pilot': { playerName: 'Pilot' },
+    'tracker-b:room-b:wing': { playerName: 'Wing' },
+  };
+  const present = new Set(['tracker-b:room-b:wing']);
+  assert.deepEqual(missingTrackerSessions(sessions, present), [
+    ['tracker-a:room-a:pilot', { playerName: 'Pilot' }],
+  ]);
+  assert.deepEqual(missingTrackerSessions(sessions, new Set()), Object.entries(sessions));
+});
+
+
+test('trackerSessionExpired uses zero grace by default', () => {
+  const lastSeenAt = '2026-12-21T00:00:00.000Z';
+  assert.equal(trackerSessionExpired({ lastSeenAt }, Date.parse(lastSeenAt) + 1), true);
 });
