@@ -1,4 +1,4 @@
-import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
+import { ButtonBuilder, ButtonStyle, ActionRowBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
 import { getState, persist, addLog } from './storage.mjs';
 import { normalizeRooms, normalizePlayerName, gameDurationLabel, formatDuration, trackerDestinations, trackerDestinationChannelId, trackerSessionDurationMs, isVerifiedGameUrl, isDeliveryComplete, shouldRetryDelivery, missingTrackerSessions } from './tracker-core.mjs';
 import { recordTiming, incrementCounter } from './performance.mjs';
