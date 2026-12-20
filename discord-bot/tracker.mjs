@@ -6,7 +6,7 @@ import { createEmbed } from './embed-factory.mjs';
 import { THEME } from './embed-theme.mjs';
 
 const endpoint = process.env.SK_SERVERLIST_URL || 'https://sk-serverlist.pages.dev/';
-const pollMs = Math.max(5000, Number(process.env.SK_POLL_MS || 12000));
+const pollMs = Math.max(5000, Number(process.env.SK_POLL_MS || 5000));
 const serverFeedPaths = [
   '/api/radar/official/simstatus',
   '/api/radar/community/simstatus',
