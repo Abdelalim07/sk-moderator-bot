@@ -57,6 +57,7 @@ export function createEmbed({
   authorName = 'SK MODERATOR • SHADOW KINGS',
   iconURL,
   thumbnailURL,
+  footerIconURL,
   footer = 'Dev by Abdelalim • SK Moderator',
   timestamp = true,
   fields = [],
@@ -75,7 +76,7 @@ export function createEmbed({
     .setAuthor({ name: safeAuthor, ...(iconURL ? { iconURL } : {}) })
     .setTitle(safeTitle)
     .setColor(Number.isInteger(color) ? color : THEME.primary)
-    .setFooter({ text: safeFooter });
+    .setFooter({ text: safeFooter, ...(footerIconURL ? { iconURL: footerIconURL } : {}) });
 
   if (safeDescription) card.setDescription(safeDescription);
   if (safeFieldsList.length) card.addFields(safeFieldsList);
@@ -93,7 +94,7 @@ export function statusEmbed(type, title, description, {
 } = {}) {
   const avatar = avatarUrl(client);
   const palette = THEME[type] ?? THEME.primary;
-  const build = process.env.BOT_BUILD || process.env.npm_package_version || 'SK';
+  const build = process.env.BOT_BUILD || process.env.npm_package_version || 'SK build';
   return createEmbed({
     title,
     description,
@@ -101,6 +102,7 @@ export function statusEmbed(type, title, description, {
     authorName: authorName || 'SK MODERATOR • SHADOW KINGS',
     iconURL: avatar,
     thumbnailURL: thumbnail ? avatar : undefined,
+    footerIconURL: avatar,
     footer: footer || 'Dev by Abdelalim • ' + build,
     fields,
   });
@@ -120,7 +122,7 @@ export function overviewHelpEmbed({ prefix, commandCount, groups, client }) {
     'Moderation, channel controls, live player tracking, and server operations.\n\n' +
     'Prefix: `' + String(prefix) + '`  ·  Commands: `' + String(commandCount) +
     '`  ·  Details: `' + String(prefix) + 'help <command>`',
-    { client, thumbnail: true, fields, footer: 'Dev by Abdelalim • SK Moderator' });
+    { client, thumbnail: true, fields });
 }
 
 export function categoryHelpEmbed({ category, prefix, entries, client }) {
