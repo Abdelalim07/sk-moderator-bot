@@ -11,7 +11,7 @@ export const CATEGORY_ICONS = Object.freeze({
   moderation: '◆',
   members: '▦',
   tools: '⌘',
-  administration: '▣',
+  admin: '▣',
 });
 
 export function statusTypeFromColor(color) {
