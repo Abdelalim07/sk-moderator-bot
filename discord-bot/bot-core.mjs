@@ -82,16 +82,11 @@ async function reply(message, title, description, color = THEME.primary, fields 
   );
   const compactText = truncateText(
     [title, description, ...detailLines].filter(Boolean).join('\n\n')
-      .replace(/@everyone/giu, '@\\u200beveryone')
-      .replace(/@here/giu, '@\\u200bhere'),
+      .replace(/@everyone/giu, '@\u200beveryone')
+      .replace(/@here/giu, '@\u200bhere'),
     1900
   );
-  let canEmbed = !message.guild;
-  if (message.guild) {
-    const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
-    const permissions = botMember ? message.channel?.permissionsFor?.(botMember) : null;
-    canEmbed = permissions?.has(PermissionFlagsBits.EmbedLinks) === true;
-  }
+  const canEmbed = await hasEmbedLinksPermission(message);
   const payload = canEmbed
     ? { embeds: [embed(title, description, color, message.client, fields)] }
     : { content: compactText };
@@ -170,6 +165,13 @@ function configuredHelpGroups(config) {
     });
     return { ...group, commands, displayCommands, count: commands.length };
   });
+}
+
+async function hasEmbedLinksPermission(message) {
+  if (!message.guild) return true;
+  const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+  const permissions = botMember ? message.channel?.permissionsFor?.(botMember) : null;
+  return permissions?.has(PermissionFlagsBits.EmbedLinks) === true;
 }
 
 function helpPayload(category, config, ownerId, guild, client) {
@@ -254,6 +256,17 @@ function attachHelpCollector(sentMessage, ownerId) {
 }
 
 async function sendHelpCard(message, config, category = 'overview') {
+  if (!await hasEmbedLinksPermission(message)) {
+    const prefix = String(config.prefix || '!');
+    const groups = configuredHelpGroups(config);
+    const summary = groups.map(group => group.label + ': ' + group.commands.join(', ')).join('\n');
+    return message.reply({
+      content: truncateText('SK Command Center · Prefix: ' + prefix + ' · Commands: ' +
+        Object.keys(aliases).filter(name => name !== 'help').length + '\n' + summary +
+        '\nUse ' + prefix + 'help <command> for details.', 1900),
+      allowedMentions: { parse: [] },
+    });
+  }
   const sent = await message.reply(helpPayload(category, config, message.author.id, message.guild, message.client));
   attachHelpCollector(sent, message.author.id);
   return sent;
@@ -314,6 +327,12 @@ async function helpReply(message, config, args = []) {
     aliases: [...new Set([...builtIn, ...configured])],
     client: message.client,
   });
+  if (!await hasEmbedLinksPermission(message)) {
+    return reply(message, String(config.prefix || '!') + canonical, doc.summary +
+      '\nSyntax: ' + String(config.prefix || '!') + cleanUsage +
+      '\nAccess: ' + doc.access +
+      '\nExample: ' + String(config.prefix || '!') + cleanExample, THEME.primary);
+  }
   return message.reply({ embeds: [card], allowedMentions: { parse: [] } });
 }
 
@@ -412,7 +431,7 @@ async function punish(message, config, commandName, label, member, reason, opera
   try {
     await operation();
     const dm = await sendSafeDM(member, {
-      embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, 0xf59e0b)],
+      embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, 0xf59e0b, message.client)],
     }, { enabled: config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false });
     const dmStatus = dm.status === 'sent' ? 'delivered'
       : dm.status === 'disabled' ? 'disabled in server settings'
@@ -907,7 +926,17 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       });
       await persist();
       recordAudit(message.client, { type: 'tracker-start', guildId: message.guild.id, action: 'track', executorId: message.author.id, playerName, destination, count: forever ? null : count }, { title: 'Player tracking started', description: '**' + playerName + '** · ' + destination.toUpperCase() + ' notifications requested by <@' + message.author.id + '>.', color: 0x23a55a });
-      return reply(message, 'Tracking Activated', 'Monitoring **' + playerName + '**.\n**Duration:** ' + (forever ? 'Unlimited' : count + ' join notification(s)') + '\n**Delivery:** ' + destination.toUpperCase() + (deliveryChannel ? ' → <#' + deliveryChannel.id + '>' : '') + (channelWarning ? '\n\n⚠️ ' + channelWarning : ''), channelWarning ? 0xf59e0b : 0x23a55a);
+      return reply(message, 'Player tracking started',
+        'SK Live Radar is now watching this player.',
+        channelWarning ? THEME.warning : THEME.success,
+        [
+          { name: 'Player', value: '`' + playerName + '`' },
+          { name: 'Status', value: '`WATCHING / OFFLINE`' },
+          { name: 'Duration', value: forever ? 'Unlimited' : '`' + count + '` join notification(s)' },
+          { name: 'Delivery', value: destination.toUpperCase() },
+          { name: 'Alert channel', value: deliveryChannel ? '<#' + deliveryChannel.id + '>' : destination === 'dm' ? 'Direct message' : 'Saved default channel' },
+          ...(channelWarning ? [{ name: 'Notice', value: channelWarning }] : []),
+        ]);
     }
     if (cmd.name === 'trackchannel') {
       const reference = String(cmd.args[0] || '').trim();
@@ -922,7 +951,20 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         { name: 'Permissions', value: '`View Channel` · `Send Messages` · `Embed Links` verified' },
       ]);
     }
-    if (cmd.name === 'tracklist') return reply(message, 'Active Player Trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => '**' + item.playerName + '** · ' + (item.forever ? 'Unlimited' : item.remaining + ' notification(s) remaining') + ' · ' + String(item.destination || 'both').toUpperCase() + (item.channelId ? ' → <#' + item.channelId + '>' : '') + ' · ' + (item.status || 'WATCHING / OFFLINE')).join('\n') || 'No active trackers.'), 0x8b93ff);
+    if (cmd.name === 'tracklist') {
+      const rows = getState().trackers.filter(item => item.guildId === message.guild.id);
+      const trackerFields = rows.slice(0, 20).map((item, index) => ({
+        name: (index + 1) + '  ·  ' + truncateText(item.playerName, 200),
+        value: '**Status:** `' + String(item.status || 'WATCHING / OFFLINE') + '`  ·  **Limit:** ' +
+          (item.forever ? 'Unlimited' : String(item.remaining) + ' remaining') +
+          '\n**Delivery:** ' + String(item.destination || 'both').toUpperCase() +
+          (item.channelId ? '  ·  <#' + item.channelId + '>' : ''),
+        inline: false,
+      }));
+      return reply(message, 'Player trackers', rows.length
+        ? 'Active watches for this server · showing ' + Math.min(rows.length, 20) + ' of ' + rows.length + '.'
+        : 'No active player trackers are configured.', THEME.primary, trackerFields);
+    }
     if (cmd.name === 'untrack') {
       const playerName = String(cmd.args[0] || '').trim();
       const normalized = normalizePlayerName(playerName);
