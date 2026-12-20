@@ -25,16 +25,32 @@ test('central embed factory obeys Discord per-field and aggregate content limits
     })),
   }).toJSON();
 
+  const fields = card.fields || [];
   assert.ok(card.title.length <= EMBED_LIMITS.title);
   assert.ok((card.description || '').length <= EMBED_LIMITS.description);
   assert.ok(card.author.name.length <= EMBED_LIMITS.author);
   assert.ok(card.footer.text.length <= EMBED_LIMITS.footer);
-  assert.ok(card.fields.length <= EMBED_LIMITS.fields);
-  for (const field of card.fields) {
+  assert.ok(fields.length <= EMBED_LIMITS.fields);
+  for (const field of fields) {
     assert.ok(field.name.length <= EMBED_LIMITS.fieldName);
     assert.ok(field.value.length <= EMBED_LIMITS.fieldValue);
   }
   assert.ok(textLength(card) <= EMBED_LIMITS.total);
+
+  const dense = createEmbed({
+    title: 'Tracker details',
+    description: 'Safe compact description.',
+    fields: Array.from({ length: 40 }, (_, index) => ({
+      name: 'N'.repeat(500) + index,
+      value: 'V'.repeat(1800),
+    })),
+  }).toJSON();
+  assert.ok((dense.fields || []).length <= EMBED_LIMITS.fields);
+  for (const field of dense.fields || []) {
+    assert.ok(field.name.length <= EMBED_LIMITS.fieldName);
+    assert.ok(field.value.length <= EMBED_LIMITS.fieldValue);
+  }
+  assert.ok(textLength(dense) <= EMBED_LIMITS.total);
 });
 
 test('status embeds use the semantic theme colors and dynamic bot avatar', () => {
