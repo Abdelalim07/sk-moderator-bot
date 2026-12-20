@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, Partials, EmbedBuilder, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ChannelType, PermissionFlagsBits, MessageFlags } from 'discord.js';
+import { Client, GatewayIntentBits, Partials, EmbedBuilder, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, ComponentType, ChannelType, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -16,6 +16,8 @@ import { parseRoleOperations, resolveRoleOperations, roleHierarchyError, applyRo
 import { createAIAssistant, isAIEnabled } from '../src/ai/index.mjs';
 import { getAIConfig } from '../src/ai/config.mjs';
 import { createBotOwnerAuthority } from './bot-owner.mjs';
+import { THEME, statusTypeFromColor } from './embed-theme.mjs';
+import { statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, truncateText } from './embed-factory.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -70,79 +72,60 @@ const slashCommands = [
   ] : []),
 ].map(command => command.toJSON());
 const parse = (message, config) => parseCommand(message.content, config, aliases);
-const embed = (title, description, color = 0x09090b) => new EmbedBuilder()
-  .setAuthor({ name: 'SK MODERATOR • SHADOW KINGS' })
-  .setTitle(title)
-  .setDescription(description)
-  .setColor(Number.isInteger(color) ? color : 0x09090b)
-  .setTimestamp()
-  .setFooter({ text: 'SK Moderator • Dev by Abdelalim' });
-const reply = (message, title, description, color) => message.reply({ embeds: [embed(title, description, color)] }).catch(() => message.channel.send({ embeds: [embed(title, description, color)] }));
-const helpCategories = {
-  overview: {
-    title: 'Command Center',
-    description: config => '**SHADOW KINGS / OPERATIONS**\nAll commands, permissions and live operations in one place.\n\n**Prefix:** **' + config.prefix + '**\n**Quick lookup:** ' + config.prefix + 'help <command>\n**Access:** Public tracking · Moderators · Administrators.',
-    fields: [
-      { name: 'Moderation', value: 'ban\nunban\nkick\nmute\nunmute\nwarn\nwarnings\nremovewarn' },
-      { name: 'Members & channels', value: 'clear\nlock\nunlock\nslowmode\nnick\nrole\ngive\nmove' },
-      { name: 'SK tools', value: 'track\ntracklist\nuntrack\nduel\nping\nai-access' },
-      { name: 'Administration', value: 'announce\nlogs\nlogchannel\nprefix\nalias\nnewgamedetect' },
-    ],
+
+const embed = (title, description, color = THEME.primary, client = null, fields = []) =>
+  statusEmbed(statusTypeFromColor(color), title, description, { client, fields });
+
+async function reply(message, title, description, color = THEME.primary, fields = []) {
+  const detailLines = (Array.isArray(fields) ? fields : []).map(field =>
+    '**' + String(field.name || 'Details') + ':** ' + String(field.value || '—')
+  );
+  const compactText = truncateText(
+    [title, description, ...detailLines].filter(Boolean).join('\n\n')
+      .replace(/@everyone/giu, '@\\u200beveryone')
+      .replace(/@here/giu, '@\\u200bhere'),
+    1900
+  );
+  let canEmbed = !message.guild;
+  if (message.guild) {
+    const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+    const permissions = botMember ? message.channel?.permissionsFor?.(botMember) : null;
+    canEmbed = permissions?.has(PermissionFlagsBits.EmbedLinks) === true;
+  }
+  const payload = canEmbed
+    ? { embeds: [embed(title, description, color, message.client, fields)] }
+    : { content: compactText };
+  payload.allowedMentions = { parse: [] };
+
+  try {
+    return await message.reply(payload);
+  } catch {
+    if (message.commandName) {
+      return message.reply({ content: compactText, allowedMentions: { parse: [] } }).catch(() => null);
+    }
+    return message.channel?.send?.({ ...payload, content: payload.content || undefined }).catch(() => null);
+  }
+}
+
+const HELP_GROUPS = [
+  {
+    key: 'moderation', label: 'Moderation', access: 'Staff',
+    commands: ['ban', 'unban', 'kick', 'mute', 'unmute', 'warn', 'warnings', 'removewarn'],
   },
-  moderation: {
-    title: 'Moderation Suite',
-    description: 'ban\nunban\nkick\nmute\nunmute\nwarn\nwarnings\nremovewarn',
-    fields: [
-      { name: 'Examples', value: '!ban @user spam\n!mute @user 10 repeated spam\n!warn @user Follow the rules' },
-      { name: 'Access & safety', value: 'Configured Moderators or Manage Server. Discord actor and bot role hierarchy is checked. The server owner is protected.' },
-    ],
+  {
+    key: 'members', label: 'Members & Channels', access: 'Staff',
+    commands: ['clear', 'lock', 'unlock', 'slowmode', 'nick', 'role', 'move'],
   },
-  members: {
-    title: 'Members & Channels',
-    description: 'clear\nlock\nunlock\nslowmode\nnick\nrole\ngive\nmove',
-    fields: [
-      { name: 'Examples', value: '!clear 20\n!nick @user New Name\n!role @user +Leader -Guest Member\n!give @user +Verified\n!move @user #voice' },
-      { name: 'Role safety', value: 'Role batches support + add, - remove, and unsigned toggle. Administrator roles can be changed only by the actual server owner. Bot hierarchy and protected-role rules always apply.' },
-    ],
+  {
+    key: 'tools', label: 'SK Tools', access: 'Public / Mixed',
+    commands: ['track', 'tracklist', 'untrack', 'trackchannel', 'duel', 'ping', 'ai-access'],
   },
-  tracking: {
-    title: 'SK Tracking & Radar',
-    description: 'track\ntracklist\nuntrack\ntrackchannel\ntrack clean all\nnewgamedetect',
-    fields: [
-      { name: 'Examples', value: '!track "Player" forever dm\n!track "Player" 3 channel #alerts\n!track "Player" forever both #alerts\n!trackchannel #alerts\n!untrack "Player"' },
-      { name: 'Access', value: 'Tracking commands are available to server members. You may remove your own trackers; Moderators and Administrators may remove any tracker in this server.' },
-    ],
+  {
+    key: 'admin', label: 'Administration', access: 'Admin',
+    commands: ['announce', 'logs', 'logchannel', 'prefix', 'alias', 'newgamedetect'],
   },
-  admin: {
-    title: 'Admin & Audit',
-    description: 'announce\nlogs\nlogchannel',
-    fields: [
-      { name: 'Examples', value: '!announce channel #news Maintenance starts now\n!announce dm @user Please read the update\n!logs moderation\n!logs export duel\n!logchannel moderation #mod-logs' },
-      { name: 'Access', value: 'Server owner, native Administrator, or a role configured under Administrator Roles. User and role mentions are allowlisted; @here and @everyone require explicit --mass.' },
-    ],
-  },
-  settings: {
-    title: 'Server Configuration',
-    description: 'prefix\nalias\nnewgamedetect',
-    fields: [
-      { name: 'Examples', value: '!prefix ?\n!alias clear Cls add\n!alias clear Cls remove\n!newgamedetect on' },
-      { name: 'Access', value: 'Configured Moderators or members with Manage Server. Protected roles and log destinations are managed in the authenticated dashboard.' },
-    ],
-  },
-  diagnostics: {
-    title: 'Diagnostics',
-    description: 'ping',
-    fields: [{ name: 'Usage', value: '!ping or /ping' }, { name: 'Metrics', value: 'Live Discord Gateway heartbeat and bot-side command handling time. Unavailable measurements are shown as —, never fabricated.' }],
-  },
-  fleet: {
-    title: 'SK Fleet Duel',
-    description: 'duel info\nduel host\nduel access grant\nduel access revoke\nduel access list',
-    fields: [
-      { name: 'Examples', value: '!duel host EU\n!duel host EU --channel-name "SK Scrim"\n!duel host US\n!duel host Asia\n!duel access grant @user\n!duel access revoke @role\n!duel access list' },
-      { name: 'Access & privacy', value: 'Only the server owner and owner-authorized users/roles can host. Rooms use the existing private Fleet backend and retain launch limits and retry safety.' },
-    ],
-  },
-};
+];
+
 const commandHelp = {
   help: { summary: 'Open the command directory or inspect one command.', usage: 'help [command]', access: 'Everyone', example: '!help role' },
   ping: { summary: 'Show the live Discord WebSocket heartbeat ping and this command handler response time.', usage: 'ping', access: 'Everyone', example: '!ping' },
@@ -175,46 +158,165 @@ const commandHelp = {
   duel: { summary: 'Host the existing SK Fleet Duel presets and manage owner grants.', usage: 'duel info | duel host <preset> [--channel-name "name"] | duel access grant|revoke|list', access: 'Server owner or owner-authorized user/role', example: '!duel host EU --channel-name "SK Scrim"' },
   'ai-access': { summary: 'Control who may message the SK AI Assistant.', usage: 'ai-access add|remove @user | ai-access list | ai-access on|off', access: 'Server Administrator only', example: '!ai-access add @user' },
 };
-function helpPayload(category, config, ownerId) {
-  const selected = helpCategories[category] || helpCategories.overview;
+
+function configuredHelpGroups(config) {
+  return HELP_GROUPS.map(group => {
+    const commands = group.commands.filter(name => Object.hasOwn(aliases, name));
+    const displayCommands = commands.flatMap(name => {
+      const builtIn = (aliases[name] || []).filter(alias =>
+        alias !== name && /^[a-z][a-z0-9-]*$/iu.test(alias)
+      );
+      return [name, ...builtIn];
+    });
+    return { ...group, commands, displayCommands, count: commands.length };
+  });
+}
+
+function helpPayload(category, config, ownerId, guild, client) {
+  const prefix = String(config.prefix || '!');
+  const groups = configuredHelpGroups(config);
+  const selected = groups.find(group => group.key === category);
+  const commandCount = Object.keys(aliases).filter(name => name !== 'help').length;
+  const card = selected
+    ? categoryHelpEmbed({
+        category: selected.label,
+        prefix,
+        client,
+        entries: selected.commands.map(name => {
+          const doc = commandHelp[name] || {};
+          const configured = Array.isArray(config.aliases?.[name]) ? config.aliases[name] : [];
+          const builtIn = (aliases[name] || []).filter(alias => alias !== name);
+          const cleanSyntax = String(doc.usage || name).replace(/^[!$?]+/u, '');
+          const cleanExample = String(doc.example || cleanSyntax).replace(/^[!$?]+/u, '');
+          return {
+            name,
+            summary: doc.summary || 'Run the ' + name + ' command.',
+            usage: cleanSyntax,
+            access: doc.access || 'Configured server permissions',
+            example: cleanExample,
+            aliases: [...new Set([...builtIn, ...configured])],
+          };
+        }),
+      })
+    : overviewHelpEmbed({
+        prefix,
+        commandCount,
+        groups,
+        client,
+      });
+
   const menu = new StringSelectMenuBuilder()
     .setCustomId('sk-help:' + ownerId)
-    .setPlaceholder('Browse command categories')
+    .setPlaceholder('Browse command details')
     .addOptions(
-      { label: 'Overview', value: 'overview', description: 'All command groups' },
-      { label: 'Moderation', value: 'moderation', description: 'Moderation and safety' },
-      { label: 'Members & Channels', value: 'members', description: 'Member and role tools' },
-      { label: 'SK Tracking & Radar', value: 'tracking', description: 'Track and remove players' },
-      { label: 'Admin & Audit', value: 'admin', description: 'Announcements and searchable logs' },
-      { label: 'Server Configuration', value: 'settings', description: 'Prefix, aliases and policies' },
-      { label: 'Diagnostics', value: 'diagnostics', description: 'Gateway and runtime health' },
-      { label: 'SK Fleet Duel', value: 'fleet', description: 'Private Duel hosting' },
+      { label: 'Overview', value: 'overview', description: 'Command Center overview' },
+      { label: 'Moderation', value: 'moderation', description: 'Member moderation commands' },
+      { label: 'Members & Channels', value: 'members', description: 'Channel and member controls' },
+      { label: 'SK Tools', value: 'tools', description: 'Tracking, Duel and diagnostics' },
+      { label: 'Administration', value: 'admin', description: 'Server settings and audit tools' },
     )
     .setMinValues(1)
     .setMaxValues(1);
-  const card = new EmbedBuilder()
-    .setAuthor({ name: 'SK MODERATOR  /  SHADOW KINGS' })
-    .setTitle('SK  /  ' + selected.title)
-    .setDescription(typeof selected.description === 'function' ? selected.description(config) : selected.description)
-    .setColor(0x941b2b)
-    .addFields(selected.fields.map(field => ({ name: field.name, value: field.value, inline: false })))
-    .setTimestamp()
-    .setFooter({ text: 'DEV BY ABDELALIM  •  PREMIUM COMMAND INTERFACE' });
-  return { embeds: [card], components: [new ActionRowBuilder().addComponents(menu)] };
+
+  const rows = [new ActionRowBuilder().addComponents(menu)];
+  // This URL is already the configured SK server-radar endpoint used by the tracker.
+  rows.push(new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setLabel('SK Server Radar')
+      .setStyle(ButtonStyle.Link)
+      .setURL('https://sk-serverlist.pages.dev/')
+  ));
+
+  return { embeds: [card], components: rows, allowedMentions: { parse: [] } };
 }
-function helpReply(message, config, args = []) {
-  const query = String(args[0] || '').trim().toLowerCase();
-  if (query) {
-    const canonical = commandMap.get(query) || query;
-    if (helpCategories[canonical]) return message.reply(helpPayload(canonical, config, message.author.id));
-    const doc = commandHelp[canonical];
-    if (!doc) return reply(message, 'Command not found', 'No command documentation for **' + query + '**. Use ' + config.prefix + 'help to browse all categories.', 0xef4444);
-    const text = '**' + config.prefix + canonical + '**\n' + doc.summary + '\n\n**Usage**\n' + config.prefix + doc.usage +
-      '\n\n**Permission**\n' + doc.access + '\n\n**Example**\n' + config.prefix + doc.example;
-    return message.reply({ embeds: [embed('COMMAND DIRECTORY / ' + canonical.toUpperCase(), text, 0x941b2b)] });
+
+function attachHelpCollector(sentMessage, ownerId) {
+  if (typeof sentMessage?.createMessageComponentCollector !== 'function') return null;
+  const collector = sentMessage.createMessageComponentCollector({
+    componentType: ComponentType.StringSelect,
+    time: 120_000,
+  });
+  collector.on('end', async () => {
+    try {
+      const rows = (sentMessage.components || []).map(row => {
+        const select = row.components?.find(component => component.type === ComponentType.StringSelect);
+        if (!select) return ActionRowBuilder.from(row);
+        return new ActionRowBuilder().addComponents(
+          StringSelectMenuBuilder.from(select).setDisabled(true)
+        );
+      });
+      await sentMessage.edit({ components: rows });
+    } catch {
+      // Deleted messages and expired ephemeral responses need no further cleanup.
+    }
+  });
+  return collector;
+}
+
+async function sendHelpCard(message, config, category = 'overview') {
+  const sent = await message.reply(helpPayload(category, config, message.author.id, message.guild, message.client));
+  attachHelpCollector(sent, message.author.id);
+  return sent;
+}
+
+function editDistance(left, right) {
+  const a = String(left || ''), b = String(right || '');
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    let diagonal = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, diagonal + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diagonal = above;
+    }
   }
-  return message.reply(helpPayload('overview', config, message.author.id)).catch(() => {});
+  return row[b.length];
 }
+
+function closestCommands(query) {
+  return Object.keys(aliases)
+    .filter(name => name !== 'help')
+    .map(name => ({ name, distance: editDistance(query, name) }))
+    .filter(item => item.distance <= Math.max(2, Math.floor(String(query).length / 3)))
+    .sort((a, b) => a.distance - b.distance)
+    .slice(0, 3)
+    .map(item => item.name);
+}
+
+async function helpReply(message, config, args = []) {
+  const query = String(args[0] || '').trim().toLowerCase();
+  if (!query) return sendHelpCard(message, config, 'overview');
+
+  const canonical = commandMap.get(query) || query;
+  const selectedGroup = HELP_GROUPS.find(group => group.key === canonical);
+  if (selectedGroup) return sendHelpCard(message, config, canonical);
+
+  const doc = commandHelp[canonical];
+  if (!doc || !Object.hasOwn(aliases, canonical)) {
+    const suggestions = closestCommands(query);
+    const suggestionText = suggestions.length
+      ? '\n\nClosest matches: ' + suggestions.map(name => '`' + name + '`').join(' · ')
+      : '';
+    return reply(message, 'Command not found',
+      'No command named `' + query + '` is registered. Use `' + config.prefix + 'help` to browse the command center.' + suggestionText,
+      THEME.warning);
+  }
+
+  const builtIn = (aliases[canonical] || []).filter(alias => alias !== canonical);
+  const configured = Array.isArray(config.aliases?.[canonical]) ? config.aliases[canonical] : [];
+  const cleanUsage = String(doc.usage || canonical).replace(/^[!$?]+/u, '');
+  const cleanExample = String(doc.example || cleanUsage).replace(/^[!$?]+/u, '');
+  const card = commandHelpEmbed({
+    name: canonical,
+    prefix: String(config.prefix || '!'),
+    doc: { ...doc, usage: cleanUsage, example: cleanExample },
+    aliases: [...new Set([...builtIn, ...configured])],
+    client: message.client,
+  });
+  return message.reply({ embeds: [card], allowedMentions: { parse: [] } });
+}
+
 const moderator = (message, config) => message.isBotOwner === true || isModerator(message.member, config);
 const administrator = (message, config) => message.isBotOwner === true || isAdmin(message.member, config, message.guild?.ownerId);
 const allowed = (message, config, name) => isCommandAllowed(message, config, name);
@@ -252,7 +354,7 @@ async function sendAuditLog(client, guildId, kind, title, description, color = 0
   if (!guild) return;
   const config = guildConfig(guildId);
   const channel = channelFor(guild, config.logChannels?.[kind] || config.logChannels?.all);
-  if (channel?.isTextBased()) await channel.send({ embeds: [embed(title, description, color)] }).catch(() => {});
+  if (channel?.isTextBased()) await channel.send({ embeds: [embed(title, description, color, client)] , allowedMentions: { parse: [] } }).catch(() => {});
 }
 function auditCategory(entry) {
   const type = String(entry?.type || '').toLowerCase();
@@ -493,7 +595,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       if (!aiAssistant) return reply(message, 'SK AI UNAVAILABLE', 'The AI module is not initialized.', 0xef4444);
       try {
         const result = await aiAssistant.manageAccess({ guild: message.guild, actorId: message.author.id, action: cmd.args?.[0], targetId: message.mentions.users.first()?.id });
-        return message.reply({ content: result, allowedMentions: { parse: [] } });
+        return reply(message, 'SK AI access updated', result, THEME.success);
       } catch (error) {
         return reply(message, 'AI ACCESS UPDATE FAILED', String(error.message || 'Could not update AI access.'), 0xef4444);
       }
@@ -505,10 +607,10 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         ? Number((performance.now() - message.commandStartedAt).toFixed(2)) : null;
       const gatewayLabel = gatewayPing === null ? '— (not available yet)' : gatewayPing + ' ms';
       const responseLabel = responseMs === null ? '—' : responseMs + ' ms';
-      return message.reply({ embeds: [embed('SK MODERATOR / PING',
-        '**Discord Gateway**\n' + gatewayLabel + '\n\n**Bot Response**\n' + responseLabel +
-        '\n\n' + (gatewayPing === null ? 'Gateway heartbeat measurement is not available yet.' : 'Live heartbeat measurement from Discord.js.') +
-        '\nBot response measures local command handling up to this reply; it is not a round-trip network benchmark.', 0x941b2b)] });
+      return reply(message, 'Gateway diagnostics',
+        'Live Discord connection and local command response measurements.', THEME.primary,
+        [{ name: 'Discord Gateway', value: gatewayLabel }, { name: 'Bot Response', value: responseLabel },
+          { name: 'Measurement', value: gatewayPing === null ? 'Gateway heartbeat is not available yet.' : 'Gateway heartbeat from Discord.js; bot response is local handling time, not a network benchmark.' }]);
     }
     if (cmd.name === 'duel') {
       const args = cmd.args || [];
@@ -585,7 +687,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       config.duelLaunchAttempts[message.author.id] = attempt;
       await persist();
       const progressMessage = message.commandName ? null : await message.reply({
-        embeds: [embed('SK FLEET DUEL REQUEST RECEIVED', 'Fleet is preparing your private room. I will update this message when the result is confirmed.', 0x941b2b)],
+        embeds: [embed('Fleet Duel · Request received', 'Fleet is preparing your private room. This card will update when the result is confirmed.', THEME.primary, message.client)],
       }).catch(() => null);
       const finishDuelReply = (title, description, color) => progressMessage
         ? progressMessage.edit({ embeds: [embed(title, description, color)] }).catch(() => reply(message, title, description, color))
@@ -630,7 +732,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       }
       const rows = entries.slice(0, 10).map(auditEntryLine);
       const description = rows.length ? rows.join('\n\n').slice(0, 3900) : 'No matching audit entries.';
-      return message.reply({ embeds: [embed('AUDIT LOGS · ' + category.toUpperCase(), description, 0x941b2b)] });
+      return reply(message, 'Audit logs · ' + category, description, THEME.primary);
     }
     if (cmd.name === 'logchannel') {
       const category = String(cmd.args[0] || '').toLowerCase();
@@ -764,7 +866,11 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         }
         await persist();
         recordAudit(message.client, { type: 'tracker-remove', guildId: message.guild.id, action: 'track-clean-all', executorId: message.author.id, count: removed, scope: privileged ? 'guild' : 'requester' }, { title: 'All player trackers cleaned', description: removed + ' tracker(s) removed by <@' + message.author.id + '>.', color: 0xf59e0b });
-        return reply(message, 'Trackers cleaned', 'Removed **' + removed + '** tracker(s).' + (privileged ? ' All trackers in this server were cleared.' : ' Your trackers were cleared.'), 0x23a55a);
+        return reply(message, 'Trackers cleaned', 'The selected tracker records have been removed.', THEME.success, [
+          { name: 'Removed', value: '`' + removed + '` tracker(s)' },
+          { name: 'Scope', value: privileged ? 'All trackers in this server' : 'Your trackers only' },
+          { name: 'Requested by', value: '<@' + message.author.id + '>' },
+        ]);
       }
       const playerName = String(cmd.args[0] || '').trim();
       if (!isValidTrackerName(playerName)) return reply(message, 'Player name required', 'Use ' + config.prefix + 'track "PlayerName" [forever|count] [channel|dm|both] [#channel].\nTo remove every tracker you own: ' + config.prefix + 'track clean all', 0xef4444);
@@ -811,7 +917,10 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       if (!selected) return reply(message, 'Tracking channel rejected', 'Choose a text channel in this server where the bot has View Channel, Send Messages and Embed Links permissions. The saved default was not changed.', 0xef4444);
       config.tracking = { ...(config.tracking || {}), defaultChannelId: selected.id };
       await persist();
-      return reply(message, 'Default tracking channel updated', 'New player trackers without an explicit channel will use <#' + selected.id + '>. The bot verified the channel type and required permissions.', 0x23a55a);
+      return reply(message, 'Tracking channel updated', 'New trackers will use the verified alert destination.', THEME.success, [
+        { name: 'Default destination', value: '<#' + selected.id + '>' },
+        { name: 'Permissions', value: '`View Channel` · `Send Messages` · `Embed Links` verified' },
+      ]);
     }
     if (cmd.name === 'tracklist') return reply(message, 'Active Player Trackers', (getState().trackers.filter(item => item.guildId === message.guild.id).map(item => '**' + item.playerName + '** · ' + (item.forever ? 'Unlimited' : item.remaining + ' notification(s) remaining') + ' · ' + String(item.destination || 'both').toUpperCase() + (item.channelId ? ' → <#' + item.channelId + '>' : '') + ' · ' + (item.status || 'WATCHING / OFFLINE')).join('\n') || 'No active trackers.'), 0x8b93ff);
     if (cmd.name === 'untrack') {
@@ -829,7 +938,11 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       const removed = before - getState().trackers.length;
       await persist();
       recordAudit(message.client, { type: 'tracker-remove', guildId: message.guild.id, action: 'untrack', executorId: message.author.id, playerName, count: removed }, { title: 'Player tracking removed', description: '**' + playerName + '** · ' + removed + ' tracker(s) removed by <@' + message.author.id + '>.', color: 0xf59e0b });
-      return reply(message, 'Tracking removed', 'Removed **' + removed + '** tracker(s) for **' + playerName + '**.', 0x23a55a);
+      return reply(message, 'Player tracking removed', 'The matching tracker subscriptions have been removed.', THEME.success, [
+        { name: 'Player', value: '`' + playerName + '`' },
+        { name: 'Subscriptions removed', value: '`' + removed + '`' },
+        { name: 'Scope', value: privileged ? 'All matching server trackers' : 'Your matching trackers' },
+      ]);
     }
     if (cmd.name === 'newgamedetect') { const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(cmd.args[0]).toLowerCase()); config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
     if (cmd.name === 'prefix') { const value = String(cmd.args[0] || '').trim(); if (!/^[^\s]{1,3}$/u.test(value)) return reply(message, 'Invalid prefix', 'Use one to three non-space characters, for example `!`, `?`, or `sk!`.', 0xef4444); config.prefix = value; await persist(); return reply(message, 'Prefix updated', `The server prefix is now **${value}**.`, 0x23a55a); }
@@ -925,10 +1038,10 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('sk-help:')) {
       const ownerId = interaction.customId.slice('sk-help:'.length);
       if (interaction.user.id !== ownerId) {
-        await interaction.reply({ content: 'This command menu belongs to another user.', flags: MessageFlags.Ephemeral }).catch(() => {});
+        await interaction.reply({ content: 'This command menu belongs to another user.', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
-      await interaction.update(helpPayload(interaction.values[0], guildConfig(interaction.guildId), ownerId)).catch(async () => {
+      await interaction.update(helpPayload(interaction.values[0], guildConfig(interaction.guildId), ownerId, interaction.guild, interaction.client)).catch(async () => {
         if (!interaction.replied && !interaction.deferred) await interaction.reply({ content: 'This menu has expired. Run /help again.', flags: MessageFlags.Ephemeral }).catch(() => {});
       });
       return;
