@@ -41,3 +41,40 @@ test('player session duration uses first and last observed presence timestamps',
   assert.equal(trackerSessionDurationMs({ observedAt: 'invalid', lastSeenAt: 'invalid' }), 0);
   assert.equal(formatDuration(123000), '00:02:03');
 });
+
+
+test('tracker notices use the joined/left states and retain the verified game link', () => {
+  const room = {
+    id: '741@203.0.113.12:443',
+    roomId: '741',
+    name: 'Tracking Test Room',
+    mode: 'team',
+    region: 'Europe',
+    count: 45,
+    link: 'https://starblast.io/#741@203.0.113.12:443',
+    durationSeconds: 628,
+  };
+  const observedAt = '2026-12-21T00:00:00.000Z';
+  const joined = trackerNotice(null, room, 'MO KOKO', observedAt);
+  const joinedEmbed = joined.embeds[0].toJSON();
+
+  assert.equal(joinedEmbed.title, 'Player Joined');
+  assert.equal(joinedEmbed.color, 0x2600ff);
+  assert.equal(joinedEmbed.fields.find(field => field.name === 'GAME LINK')?.value,
+    '[Open Game Room](' + room.link + ')');
+  assert.equal(joined.components[0].toJSON().components[0].url, room.link);
+  assert.equal(joined.components[0].toJSON().components[0].label, 'Join Game');
+
+  const left = trackerNotice(null, room, 'MO KOKO', observedAt, {
+    left: true,
+    sessionDurationMs: 628000,
+  });
+  const leftEmbed = left.embeds[0].toJSON();
+
+  assert.equal(leftEmbed.title, 'Player Left');
+  assert.equal(leftEmbed.color, 0x2600ff);
+  assert.equal(leftEmbed.fields.find(field => field.name === 'GAME LINK')?.value,
+    '[Open Game Room](' + room.link + ')');
+  assert.equal(left.components[0].toJSON().components[0].url, room.link);
+  assert.equal(left.components[0].toJSON().components[0].label, 'Open Game');
+});
