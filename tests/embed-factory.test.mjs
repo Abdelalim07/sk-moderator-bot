@@ -61,6 +61,8 @@ test('status embeds use the semantic theme colors and dynamic bot avatar', () =>
   assert.equal(success.color, THEME.success);
   assert.equal(danger.color, THEME.danger);
   assert.equal(success.author.icon_url, 'https://cdn.example/avatar.png');
+  assert.equal(success.footer.icon_url, 'https://cdn.example/avatar.png');
+  assert.match(success.footer.text, /Dev by Abdelalim/u);
 });
 
 test('help overview reflects the live prefix and dynamic command count', () => {
