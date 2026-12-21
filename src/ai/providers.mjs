@@ -1,6 +1,20 @@
 import { reserveGroqRequest, reconcileGroqRequest, releaseGroqRequest, reserveCloudflareRequest, estimateCloudflareNeurons, reserveAnthropicRequest, reconcileAnthropicRequest } from './quota.mjs';
 import { createProviderHealth, createTokenBucket } from './engineering.mjs';
 
+
+const DEFAULT_TASK_AFFINITY = Object.freeze({ groq: 0.5, cloudflare: 0.5 });
+const TASK_AFFINITY = Object.freeze({
+  casual: Object.freeze({ groq: 0.58, cloudflare: 0.52 }),
+  multilingual: Object.freeze({ groq: 0.52, cloudflare: 0.60 }),
+  technical: Object.freeze({ groq: 0.66, cloudflare: 0.50 }),
+  administration: Object.freeze({ groq: 0.66, cloudflare: 0.50 }),
+  research: Object.freeze({ groq: 0.58, cloudflare: 0.58 })
+});
+
+export function getProviderTaskAffinity(taskClass) {
+  return TASK_AFFINITY[String(taskClass || '').toLowerCase()] || DEFAULT_TASK_AFFINITY;
+}
+
 function estimateTokens(messages, tools = [], maxTokens = 450) {
   const messageCharacters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
   const toolCharacters = Array.isArray(tools) && tools.length ? JSON.stringify(tools).length : 0;
@@ -771,9 +785,10 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         const used = Number(db.getUsage(provider, metric, period)) || 0;
         return Math.max(0, Math.min(1, (maximum - used) / maximum));
       };
+      const taskAffinity = getProviderTaskAffinity(options?.taskClass);
       const scoreOptions = {
-        groq: { quotaHeadroom: remainingRatio('groq', 'requests', utcDay, config.groqDailyLimit), costEfficiency: 1 },
-        cloudflare: { quotaHeadroom: remainingRatio('cloudflare', 'neurons', utcDay, config.cfDailyNeuronLimit), costEfficiency: 1 }
+        groq: { quotaHeadroom: remainingRatio('groq', 'requests', utcDay, config.groqDailyLimit), costEfficiency: 1, taskAffinity: taskAffinity.groq },
+        cloudflare: { quotaHeadroom: remainingRatio('cloudflare', 'neurons', utcDay, config.cfDailyNeuronLimit), costEfficiency: 1, taskAffinity: taskAffinity.cloudflare }
       };
       const ranked = providerHealth.rank(freeCandidates, scoreOptions);
       for (const provider of ranked) {

@@ -301,3 +301,23 @@ test('provider router skips an open circuit and serves fallback without another 
   assert.equal(cloudflareCalls, 2);
   assert.equal(router.getHealthSnapshot().providers.cloudflare.circuit, 'CLOSED');
 });
+
+
+test('provider task affinity is a small tie-breaker and cannot beat an open circuit', () => {
+  const health = createProviderHealth();
+  const casual = {
+    groq: { taskAffinity: 0.48 },
+    cloudflare: { taskAffinity: 0.62 }
+  };
+  const technical = {
+    groq: { taskAffinity: 0.66 },
+    cloudflare: { taskAffinity: 0.50 }
+  };
+  assert.equal(health.rank(['groq', 'cloudflare'], casual)[0], 'cloudflare');
+  assert.equal(health.rank(['cloudflare', 'groq'], technical)[0], 'groq');
+
+  health.recordFailure('cloudflare', 900, { category: 'timeout', status: 503 }, 1);
+  health.recordFailure('cloudflare', 900, { category: 'timeout', status: 503 }, 2);
+  health.recordFailure('cloudflare', 900, { category: 'timeout', status: 503 }, 3);
+  assert.equal(health.rank(['cloudflare', 'groq'], casual)[0], 'groq');
+});

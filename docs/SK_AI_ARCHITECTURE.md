@@ -101,9 +101,9 @@ For each configured provider, the router first checks hard eligibility: configur
 
 Eligible ordinary-turn providers are ranked with:
 
-`score = wA × availability + wR × recentSuccess + wL × latencyScore + wQ × quotaEfficiency`
+`healthScore = wA × availability + wR × recentSuccess + wL × latencyScore + wQ × quotaEfficiency`\n\n`score = healthScore + (taskAffinity − 0.5) × 0.06`
 
-where the default weights are 0.30, 0.35, 0.20, and 0.15 (sum = 1). Availability is successes / observed attempts; recent success and latency use EWMA with alpha 0.25; latency score is `1 - clamp(EWMA_latency / latency_target, 0, 1)`; quota efficiency combines remaining daily headroom and a provider cost-efficiency factor. Stable input order breaks exact ties, so Groq remains the initial primary until observations justify a change. Hard-turn Anthropic preference is preserved and does not compete with the free-provider ranking.
+where the default weights are 0.30, 0.35, 0.20, and 0.15 (sum = 1). Availability is successes / observed attempts; recent success and latency use EWMA with alpha 0.25; latency score is `1 - clamp(EWMA_latency / latency_target, 0, 1)`; quota efficiency combines remaining daily headroom and a provider cost-efficiency factor. Stable input order breaks exact ties, so Groq remains the initial primary until observations justify a change. The additional task-affinity adjustment is clamped to [0, 1], contributes at most ±0.03, and is neutral when no task class is supplied. Hard-turn Anthropic preference is preserved and does not compete with the free-provider ranking.
 
 Provider calls retain the existing bounded retry policy, jitter, and Retry-After handling. A separate token bucket (default capacity 4; refill 2 requests/second) bounds each provider's outbound attempt rate. Durable quota reservations distinguish definitive HTTP rejections from ambiguous transport failures: an explicit HTTP response without usage can release the rolling TPM estimate for a bounded retry, while a timeout/network failure retains its estimate until expiry because the remote service may have processed the request.
 
@@ -163,3 +163,10 @@ Web research uses bounded query expansion, URL deduplication, source ranking, DN
 ## Wispbyte persistence and migration safety
 
 The runtime uses the persistent directory configured by `BOT_DATA_DIR`; no Wispbyte mount path is assumed by the application. Before an additive schema release, create a SQLite-safe online backup while the database is open (for example, SQLite CLI `.backup` against the canonical database) and run `PRAGMA integrity_check` against the backup. Do not copy only the main `.sqlite` file while WAL writes may be active. Keep the previous database and legacy migration inputs until the release and restart checks have passed.
+
+
+### Task-aware provider tie-breaking and compact conversation recap
+
+The free provider router receives a deterministic task class (research, technical, administration, multilingual, or casual). Task affinity is a deliberately small score adjustment used only after provider eligibility; hard circuit states, measured success, latency, and remaining quota remain dominant. Unknown task classes use neutral affinity. This is a heuristic preference, not a claim of a measured model benchmark.
+
+Conversation storage keeps the newest complete dialogue turns and carries older turns into a bounded, extractive recap labelled as context rather than instructions. The recap is created locally without another model call, redacts common secrets and Discord identifiers, and remains scoped to the same guild, channel, requester, and existing TTL. The latest turns remain verbatim. This keeps useful older context without growing provider prompts indefinitely.
