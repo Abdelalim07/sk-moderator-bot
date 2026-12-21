@@ -143,7 +143,12 @@ function trackerNotice(tracker, room, playerName, observedAt, { left = false, se
         new ButtonBuilder()
           .setLabel(left ? 'Open Game' : 'Join Game')
           .setStyle(ButtonStyle.Link)
-          .setURL(joinUrl)
+          .setURL(joinUrl),
+        new ButtonBuilder()
+          .setCustomId('sk-tracker-copy-link')
+          .setLabel('Copy')
+          .setEmoji('📋')
+          .setStyle(ButtonStyle.Secondary)
       )]
     : [];
 
