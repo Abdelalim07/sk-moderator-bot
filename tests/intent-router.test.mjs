@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseFastIntent, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
-  buildIntentCatalog, classifyAssistantTask, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, countNumberedListItems, selectReasoningEffort, parseFastIntent
+  buildIntentCatalog, classifyAssistantTask, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, countNumberedListItems, selectReasoningEffort
 } from '../src/ai/intent-router.mjs';
 
 test('public-chat fast path handles owner phrasing and Arabic toggle language', () => {
