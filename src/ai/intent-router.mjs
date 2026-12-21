@@ -111,6 +111,23 @@ export function explicitTimeoutDurationSeconds(input) {
   if (!parsed) throw new Error('The explicit timeout duration could not be parsed. Use 3s, 10m, 2h, or 1d.');
   return parsed.milliseconds / 1_000;
 }
+function splitBanDmSuffix(value) {
+  const patterns = [
+    /\\s+--dm(?:-message)?\\s+(.+)$/iu,
+    /\\s+(?:and\\s+)?(?:dm(?:\\s+message)?|direct\\s+message)\\s*[:=]\\s*(.+)$/iu,
+    /\\s+and\\s+send\\s+(?:(?:him|her|them)\\s+)?(?:this\\s+)?(?:dm|direct\\s+message)\\s*[:=]\\s*(.+)$/iu,
+    /\\s+and\\s+send\\s+in\\s+(?:his|her|their)\\s+dm\\s+(.+)$/iu
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(String(value || ''));
+    if (!match) continue;
+    const dmMessage = normalize(match[1]).replace(/^["'`]|["'`]$/gu, '').trim();
+    if (!dmMessage) return null;
+    return { commandText: normalize(String(value).slice(0, match.index)), dmMessage };
+  }
+  return { commandText: normalize(value), dmMessage: '' };
+}
+
 export function parseFastIntent(input) {
   const text = normalize(input).replace(/^<@!?\d{17,22}>\s*/u, '');
   const memoryMatch = /^(?:please\s+)?(?:remember|save|store)\s+(?:this|that|the following|in memory)?\s*[:—-]?\s*(.+)$/iu.exec(text);
@@ -158,11 +175,16 @@ export function parseFastIntent(input) {
     match = command.re.exec(text);
     if (!match) continue;
     const operation = command.operation || command.names[match[1].toLowerCase()];
-    const parsed = parseTarget(match[command.operation ? 1 : 2], operation === 'timeout');
+    const dmSuffix = operation === 'ban'
+      ? splitBanDmSuffix(match[command.operation ? 1 : 2])
+      : { commandText: match[command.operation ? 1 : 2], dmMessage: '' };
+    if (!dmSuffix) return null;
+    const parsed = parseTarget(dmSuffix.commandText, operation === 'timeout');
     if (!parsed) return null;
     return { intent: 'moderate_member', args: {
       member_name: parsed.target, operation, reason: parsed.reason,
-      ...(operation === 'timeout' ? { duration_seconds: parsed.durationSeconds } : {})
+      ...(operation === 'timeout' ? { duration_seconds: parsed.durationSeconds } : {}),
+      ...(operation === 'ban' && dmSuffix.dmMessage ? { dm_message: dmSuffix.dmMessage } : {})
     } };
   }
   return null;
