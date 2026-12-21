@@ -321,3 +321,30 @@ test('provider task affinity is a small tie-breaker and cannot beat an open circ
   health.recordFailure('cloudflare', 900, { category: 'timeout', status: 503 }, 3);
   assert.equal(health.rank(['cloudflare', 'groq'], casual)[0], 'groq');
 });
+
+
+test('persisted authentication hard-block allows one controlled probe after restart and re-blocks on failure', () => {
+  const original = createProviderHealth();
+  original.recordFailure('groq', 12, { category: 'authentication', status: 401 }, 100);
+
+  const restored = createProviderHealth({ now: () => 500 });
+  restored.restore(original.snapshot(), { probeAuthenticationBlocks: true });
+
+  const state = restored.snapshot().providers.groq;
+  assert.equal(state.hardBlockedReason, null);
+  assert.equal(state.circuit, 'HALF_OPEN');
+  assert.deepEqual(restored.canAttempt('groq', 500), { allowed: true, state: 'HALF_OPEN' });
+  assert.deepEqual(restored.canAttempt('groq', 501), {
+    allowed: false,
+    state: 'HALF_OPEN',
+    reason: 'probe_in_flight'
+  });
+
+  restored.recordFailure('groq', 12, { category: 'authentication', status: 401 }, 600);
+  assert.equal(restored.snapshot().providers.groq.hardBlockedReason, 'authentication');
+  assert.deepEqual(restored.canAttempt('groq', 700), {
+    allowed: false,
+    state: 'OPEN',
+    reason: 'authentication'
+  });
+});
