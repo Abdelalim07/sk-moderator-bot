@@ -130,9 +130,9 @@ export function parseFastIntent(input) {
   if (/^(?:list|show|get)\s+(?:the\s+)?(?:active\s+)?fleet rooms?$/iu.test(text)) return { intent: 'get_fleet_rooms', args: {} };
 
   const commands = [
-    { re: /^(?:please\s+)?(ban|kick|unban)\s+(.+)$/iu, names: { ban: 'ban', kick: 'kick', unban: 'unban' } },
-    { re: /^(?:please\s+)?(mute|timeout)\s+(.+)$/iu, names: { mute: 'timeout', timeout: 'timeout' } },
-    { re: /^(?:please\s+)?(unmute|untimeout|remove\s+timeout)\s+(.+)$/iu, names: { unmute: 'remove_timeout', untimeout: 'remove_timeout', 'remove timeout': 'remove_timeout' } },
+    { re: /^(?:please\s+)?(?:bot\s+)?(ban|kick|unban)\s+(.+)$/iu, names: { ban: 'ban', kick: 'kick', unban: 'unban' } },
+    { re: /^(?:please\s+)?(?:bot\s+)?(mute|timeout)\s+(.+)$/iu, names: { mute: 'timeout', timeout: 'timeout' } },
+    { re: /^(?:please\s+)?(?:bot\s+)?(unmute|untimeout|remove\s+timeout)\s+(.+)$/iu, names: { unmute: 'remove_timeout', untimeout: 'remove_timeout', 'remove timeout': 'remove_timeout' } },
     { re: /^(احظر|حظر|باند|اطرد|طرد)\s+(.+)$/iu, names: { احظر: 'ban', حظر: 'ban', باند: 'ban', اطرد: 'kick', طرد: 'kick' } },
     { re: /^(اسكت|ميوت)\s+(.+)$/iu, names: { اسكت: 'timeout', ميوت: 'timeout' } },
     { re: /^(?:فك\s+الميوت|الغاء\s+الميوت|إلغاء\s+الميوت)\s+(.+)$/iu, operation: 'remove_timeout' }
