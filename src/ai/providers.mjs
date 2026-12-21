@@ -744,7 +744,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         }
       };
 
-      const hardTurn = Boolean(config.anthropicKey && config.anthropicModel &&
+      const hardTurn = Boolean(config.anthropicEnabled === true && config.anthropicKey && config.anthropicMonthlyCapMicros > 0 && config.anthropicModel &&
         !options?.jsonMode && !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools));
       if (hardTurn && eligible('anthropic')) {
         const result = await runProvider(
@@ -831,7 +831,8 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         }, config.requestTimeoutMs);
         providerSlot.commit();
         const label = String(result.choices?.[0]?.message?.content || '').trim().toUpperCase();
-        return { signal: /SUSPICIOUS|UNSAFE|INJECTION/u.test(label) ? 'suspicious' : 'unverified', label: label.slice(0, 30) };
+        const signal = label === 'SAFE' ? 'safe' : /SUSPICIOUS|UNSAFE|INJECTION/u.test(label) ? 'suspicious' : 'unverified';
+        return { signal, label: label.slice(0, 30) };
       } catch {
         // The request may have reached the provider; preserve the reservation conservatively.
         if (providerSlot) (requestSent ? providerSlot.commit() : providerSlot.rollback());

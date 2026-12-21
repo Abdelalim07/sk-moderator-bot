@@ -4,10 +4,10 @@ Terms and limits can change. Verify provider dashboards before enabling the feat
 
 ## Groq primary
 
-- Model: openai/gpt-oss-120b.
+- Model: `openai/gpt-oss-20b` (matches the runtime and `.env.example`).
 - Endpoint: Groq OpenAI-compatible chat completions.
 - Groq's published rate-limit table lists 1,000 requests/day and 8,000 tokens/minute for this model in the Developer-plan table. This is not a guarantee for the Free plan. The exact account limits are visible in the account console and are returned in rate-limit headers.
-- The application uses conservative local caps and reads provider rate-limit headers. It stops at 90% of the known limit where available.
+- The application uses a conservative local default of 90 requests/day (90% of the public 100-RPD Free allowance) and 7,200 TPM, then tightens limits to 90% of the account's observed headers. It never assumes Developer-plan limits apply to a Free account.
 - Enable Zero Data Retention manually in Groq Console > Data Controls. ZDR is not activated by the API key. Verify that the account shows ZDR enabled before using real Discord content. The application ignores GROQ_API_KEY unless SK_AI_GROQ_ZDR_CONFIRMED=true, so no prompt is sent to Groq before the owner explicitly confirms the setting.
 - Prompt Guard model: meta-llama/llama-prompt-guard-2-86m. It is a signal only, not a policy gate, and its Arabic performance is not assumed.
 
@@ -21,7 +21,7 @@ Official references:
 - Model: `claude-sonnet-5-5`, selected only when `ANTHROPIC_API_KEY` is set and the request is classified as a hard turn (long/code-heavy requests or technical terms such as debug, architecture, implementation, regression, security review, and troubleshooting). Simple chat continues on the configured free providers.
 - Uses the Anthropic Messages API (`POST /v1/messages`) and converts the existing tool schema and tool-result protocol; application-side authorization still runs before any Discord or Fleet mutation.
 - Prompt caching is requested for the stable system instructions/tool schema. Cache use depends on Anthropic's API cache eligibility and usage response; actual cached-token counts reconcile the local spend counter.
-- The monthly soft spend ceiling defaults to USD 5 (`SK_AI_ANTHROPIC_MONTHLY_CAP_USD`, maximum USD 100). Set it to `0` to disable Anthropic without deleting the key. A conservative estimated reservation is recorded before each request, then reconciled against actual input/output/cache usage. When the cap is reached or Anthropic fails, the router falls back to Groq and then Cloudflare.
+- Anthropic is disabled by default. It is eligible only when `SK_AI_ANTHROPIC_ENABLED=true`, `ANTHROPIC_API_KEY` is present, and `SK_AI_ANTHROPIC_MONTHLY_CAP_USD` is a valid positive value (maximum USD 100). Missing or invalid caps resolve to USD 0. A conservative estimated reservation is recorded before each request, then reconciled against actual input/output/cache usage. When disabled, capped, or unavailable, the router remains on Groq and Cloudflare.
 - This is an optional paid provider: usage can incur charges with the linked Anthropic account. The bot does not enable billing or add a payment method. Never add the API key to source control.
 
 Official references:
@@ -80,3 +80,12 @@ Official references:
 ## Important shared-account limitation
 
 Local counters measure usage made by this bot only. Other applications using the same provider account can consume shared quotas. Provider headers are used where available; dashboard monitoring remains necessary.
+
+ 
+## Production hardening addendum
+
+The runtime default remains Groq `openai/gpt-oss-20b`, then Cloudflare `@cf/openai/gpt-oss-20b` using health, latency, and quota-headroom ranking. The local Groq daily admission fallback is now **90 requests/day** pending live account headers; this is a conservative application guard, not a vendor entitlement. Groq's actual organization limits must be read from response headers and the provider console. Groq remains disabled unless `SK_AI_GROQ_ZDR_CONFIRMED=true`.
+
+Anthropic Sonnet 5.5 is opt-in only. The router requires `SK_AI_ANTHROPIC_ENABLED=true`, a non-empty `ANTHROPIC_API_KEY`, and a positive `SK_AI_ANTHROPIC_MONTHLY_CAP_USD`. Missing or invalid caps mean zero spend. Keep the flag false and cap at zero for a no-paid-inference deployment. The API version remains `2026-10-21`; temperature and top_p are omitted from Anthropic Messages requests.
+
+Tavily, Exa Lite, and Jina use atomic SQLite quota admission. Search expansion is limited to the original query plus at most two variants. Tavily is primary; Exa is the fallback when the primary fails or returns no usable result. Jina reads selected public pages after redirect/DNS validation. Only pages with a successful read and explicit SAFE Prompt Guard result are passed to the summarizer. Search snippets alone are never cited.

@@ -533,6 +533,8 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
   const botOwnerAuthority = createBotOwnerAuthority({ dataRoot });
   const isBotOwner = botOwnerAuthority.isBotOwner;
+  const isActualGuildOwner = botOwnerAuthority.isActualGuildOwner;
+  const isAuthorizedBotOperator = botOwnerAuthority.isAuthorizedBotOperator;
   const isAdminForBot = (member, config, guildOwnerId) => isBotOwner(member, member?.guild) || isAdmin(member, config, guildOwnerId);
   let trackerTimer;
   let aiAssistant;
@@ -546,7 +548,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     if (isAIEnabled()) {
       onStatus({ aiState: { enabled: true, status: 'starting', checkedAt: new Date().toISOString() } });
       try {
-        aiAssistant = await createAIAssistant({ client, dataRoot, getGuildConfig: guildConfig, isAdmin: isAdminForBot, isBotOwner });
+        aiAssistant = await createAIAssistant({ client, dataRoot, getGuildConfig: guildConfig, isAdmin: isAdminForBot, isBotOwner, isActualGuildOwner, isAuthorizedBotOperator });
         onStatus({ aiState: { enabled: true, status: aiAssistant ? 'ready' : 'disabled', checkedAt: new Date().toISOString(), errorCode: null } });
         console.log('[SK AI] Assistant module initialized.');
       } catch (error) {

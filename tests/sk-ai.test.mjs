@@ -11,9 +11,59 @@ import { reserveGroqRequest, reconcileGroqRequest, reserveTavilyCredit, reserveE
 import { createPendingAction, confirmPendingAction, cancelPendingAction } from '../src/ai/actions.mjs';
 import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter, isHardTurnForAnthropic } from '../src/ai/providers.mjs';
-import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
+import { randomUUID } from 'node:crypto';
+import { AI_TOOL_ALLOWLIST, createToolExecutor as createToolExecutorImpl, executeConfirmedAction as executeConfirmedActionImpl } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
 import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools } from '../src/ai/assistant.mjs';
+
+
+const mockActionRuns = new Map();
+const mockActionLedger = {
+  createActionRun({ id = randomUUID(), guildId, requesterId, steps, ttlMs = 120000, now = Date.now() } = {}) {
+    if (!guildId || !requesterId || !Array.isArray(steps) || !steps.length || steps.length > 3) throw new Error('Invalid mock action run.');
+    const run = {
+      id: String(id), guildId: String(guildId), requesterId: String(requesterId),
+      status: 'prepared', expiresAt: now + ttlMs,
+      steps: steps.map((step, index) => ({
+        id: randomUUID(), index, action: String(step.action), args: structuredClone(step.args),
+        idempotencyKey: randomUUID(), status: 'prepared', result: null, errorCode: null
+      }))
+    };
+    mockActionRuns.set(run.id, run);
+    return structuredClone(run);
+  },
+  getActionRun(id) {
+    const run = mockActionRuns.get(String(id));
+    return run ? structuredClone(run) : null;
+  },
+  updateActionStep(runId, stepIndex, status, { result = null, errorCode = null } = {}) {
+    const run = mockActionRuns.get(String(runId));
+    const step = run?.steps.find(item => item.index === Number(stepIndex));
+    if (!step) throw new Error('Mock action-run step not found.');
+    step.status = status;
+    if (result !== null) step.result = structuredClone(result);
+    if (errorCode !== null) step.errorCode = String(errorCode);
+    run.status = run.steps.some(item => item.status === 'outcome_unknown') ? 'outcome_unknown'
+      : run.steps.some(item => item.status === 'failed') ? 'failed'
+      : run.steps.every(item => item.status === 'succeeded') ? 'succeeded'
+      : run.steps.some(item => item.status === 'executing') ? 'executing' : 'prepared';
+    return structuredClone(run);
+  },
+  listActionRuns({ guildId, status = null, limit = 20 } = {}) {
+    return [...mockActionRuns.values()].filter(run => run.guildId === String(guildId) && (!status || run.status === status))
+      .sort((a, b) => b.expiresAt - a.expiresAt).slice(0, limit).map(run => structuredClone(run));
+  }
+};
+function durableTestDb(db) {
+  if (typeof db?.createActionRun === 'function' && typeof db?.getActionRun === 'function' && typeof db?.updateActionStep === 'function') return db;
+  return { ...(db && typeof db === 'object' ? db : {}), ...mockActionLedger };
+}
+function createToolExecutor(options = {}) {
+  return createToolExecutorImpl({ ...options, db: durableTestDb(options.db) });
+}
+function executeConfirmedAction(options = {}) {
+  return executeConfirmedActionImpl({ ...options, db: durableTestDb(options.db) });
+}
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
@@ -45,17 +95,22 @@ test('AI feature is disabled by default and uses only the approved model default
   assert.equal(isAIEnabled({ SK_AI_ENABLED: 'true' }), true);
   const config = getAIConfig({});
   assert.equal(config.groqModel, 'openai/gpt-oss-20b');
+  assert.equal(config.groqDailyLimit, 90);
   assert.equal(config.cloudflareModel, '@cf/openai/gpt-oss-20b');
   assert.equal(config.anthropicKey, '');
   assert.equal(config.anthropicModel, 'claude-sonnet-5-5');
-  assert.equal(config.anthropicMonthlyCapMicros, 5_000_000);
-  const anthropicConfig = getAIConfig({
-    ANTHROPIC_API_KEY: 'test-anthropic-key',
-    SK_AI_ANTHROPIC_MODEL: 'claude-sonnet-5-5',
-    SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '2.5'
-  });
-  assert.equal(anthropicConfig.anthropicKey, 'test-anthropic-key');
-  assert.equal(anthropicConfig.anthropicMonthlyCapMicros, 2_500_000);
+  assert.equal(config.anthropicMonthlyCapMicros, 0);
+  assert.equal(config.anthropicEnabled, false);
+  const keyWithoutOptIn = getAIConfig({ ANTHROPIC_API_KEY: 'test-anthropic-key', SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '2.5' });
+  assert.equal(keyWithoutOptIn.anthropicKey, '');
+  assert.equal(keyWithoutOptIn.anthropicEnabled, false);
+  const optedInAnthropic = getAIConfig({ SK_AI_ANTHROPIC_ENABLED: 'true', ANTHROPIC_API_KEY: 'test-anthropic-key', SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '2.5' });
+  assert.equal(optedInAnthropic.anthropicKey, 'test-anthropic-key');
+  assert.equal(optedInAnthropic.anthropicEnabled, true);
+  assert.equal(optedInAnthropic.anthropicMonthlyCapMicros, 2_500_000);
+  const invalidAnthropicCap = getAIConfig({ SK_AI_ANTHROPIC_ENABLED: 'true', ANTHROPIC_API_KEY: 'test', SK_AI_ANTHROPIC_MONTHLY_CAP_USD: 'broken' });
+  assert.equal(invalidAnthropicCap.anthropicMonthlyCapMicros, 0);
+  assert.equal(invalidAnthropicCap.anthropicKey, '');
   assert.equal(getAIConfig({ SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '0' }).anthropicMonthlyCapMicros, 0);
   assert.equal(config.publicChatChannelId, '1579967386025468025');
   assert.equal(getAIConfig({ SK_AI_PUBLIC_CHAT_CHANNEL_ID: '1579967386025468030' }).publicChatChannelId, '1579967386025468030');
@@ -63,10 +118,10 @@ test('AI feature is disabled by default and uses only the approved model default
   assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key', SK_AI_GROQ_ZDR_CONFIRMED: 'true' }).groqKey, 'placeholder-key');
 });
 
-test('SK AI personality permits community-wide reciprocal roasts and profanity while preserving safety boundaries', () => {
+test('SK AI personality permits community-wide witty comebacks without profanity or personal abuse', () => {
   assert.match(SYSTEM_INSTRUCTION, /applies across the whole server.*NOT owner-only/iu);
   assert.match(SYSTEM_INSTRUCTION, /When a user insults, mocks, or mouths off.*sharp, proportionate comeback/iu);
-  assert.match(SYSTEM_INSTRUCTION, /ordinary profanity and curse words.*are permitted/iu);
+  assert.match(SYSTEM_INSTRUCTION, /profanity, slurs, harassment, and personal abuse are prohibited/iu);
   assert.match(SYSTEM_INSTRUCTION, /MULTILINGUAL SLANG AND LOCALIZED ROASTS/iu);
   assert.match(SYSTEM_INSTRUCTION, /Detect the language and likely dialect.*same language and register/iu);
   assert.match(SYSTEM_INSTRUCTION, /Egyptian Arabic.*Turkish.*French.*Spanish.*Brazilian Portuguese/iu);
@@ -74,6 +129,12 @@ test('SK AI personality permits community-wide reciprocal roasts and profanity w
   assert.match(SYSTEM_INSTRUCTION, /do not randomly attack or humiliate/iu);
   assert.match(SYSTEM_INSTRUCTION, /attacks on protected traits or personal vulnerabilities/iu);
   assert.match(SYSTEM_INSTRUCTION, /switch immediately to respectful, supportive language/iu);
+});
+
+test('Egyptian Arabic code-switching keeps the Arabic dialect and administrative intent', () => {
+  const sample = 'يا اسطى make the scrim channel private وخلي role الفريق يدخل بس';
+  assert.equal(detectAssistantLanguage(sample), 'ar');
+  assert.match(SYSTEM_INSTRUCTION, /natural local Discord\/gaming slang/u);
 });
 
 test('language detection and localized fallbacks cover every advertised language', () => {
@@ -94,7 +155,9 @@ test('language detection and localized fallbacks cover every advertised language
     ['pl', 'cześć, ale odklejony pomysł'],
     ['ja', 'いや、その作戦はひどいね'],
     ['ko', '와, 그건 정말 어이없네'],
-    ['zh', '这操作也太离谱了吧']
+    ['zh', '这操作也太离谱了吧'],
+    ['nl', 'bro, wat een rare zet'],
+    ['nl', 'bro, wat een rare zet']
   ];
   for (const [language, sample] of samples) {
     assert.equal(detectAssistantLanguage(sample), language, 'language detection for ' + language);
@@ -119,10 +182,10 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     inspect.close();
     const applicationTables = tables.filter(name => !name.startsWith('ai_search_documents_fts_'));
     assert.deepEqual(applicationTables.sort(), [
-      'ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_channel_access_settings',
-      'ai_confirmation_settings', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings',
-      'ai_jobs', 'ai_provider_health', 'ai_quota_reservations', 'ai_search_documents',
-      'ai_search_documents_fts', 'ai_server_memory', 'ai_usage', 'app_data_migrations', 'sqlite_sequence'
+      'ai_access_settings', 'ai_action_runs', 'ai_action_steps', 'ai_allowed_senders', 'ai_audit', 'ai_channel_access_settings',
+      'ai_confirmation_settings', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings', 'ai_jobs', 'ai_provider_health',
+      'ai_quota_reservations', 'ai_search_documents', 'ai_search_documents_fts', 'ai_server_memory', 'ai_server_memory_conflicts',
+      'ai_usage', 'app_data_migrations', 'sqlite_sequence'
     ].sort());
   });
 });
@@ -186,12 +249,13 @@ test('SQLite persists bounded conversation history across restarts with guild, c
     const now = Date.now();
     const messages = Array.from({ length: 20 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'message-' + index }));
     db = await openAIDatabase(directory);
-    assert.equal(db.saveConversation({ ...scope, messages, now }), 16);
+    assert.equal(db.saveConversation({ ...scope, messages, now }), 8);
     db.close();
     db = await openAIDatabase(directory);
-    assert.equal(db.loadConversation({ ...scope, now: now + 1_000 }).length, 16);
+    assert.equal(db.loadConversation({ ...scope, now: now + 1_000 }).length, 8);
     assert.equal(db.loadConversation({ guildId: 'guild-2', channelId: 'channel-1', userId: 'user-1', now: now + 1_000 }).length, 0);
     assert.equal(db.loadConversation({ ...scope, now: now + 1_000 }).at(-1).content, 'message-19');
+    assert.equal(db.loadConversation({ ...scope, now: now + 1_000 })[0].content, 'message-12');
     assert.equal(db.loadConversation({ ...scope, now: now + 30 * 60_000 + 1 }).length, 0);
     assert.equal(db.clearConversation(scope), false);
   } finally {
@@ -661,6 +725,7 @@ test('assistant tool schemas are scoped to public capabilities and privileged re
 test('Claude Sonnet 5.5 handles hard turns with cached tool schemas; simple turns stay on free providers', async () => {
   await withDatabase(async db => {
     const config = {
+      anthropicEnabled: true,
       anthropicKey: 'mock-anthropic-key',
       anthropicModel: 'claude-sonnet-5-5',
       anthropicMonthlyCapMicros: 1_000_000,
@@ -2402,8 +2467,8 @@ test('configured ai-chat requires a mention by default, including from the owner
     assert.equal(requests.length, 1);
     assert.equal(requests[0].messages[0].role, 'system');
     assert.match(requests[0].messages[0].content, /You are SK Moderator/u);
-    assert.equal(requests[0].temperature, 0);
-    assert.equal(requests[0].top_p, 1);
+    assert.equal(requests[0].temperature, 0.75, 'casual chat uses the relaxed casual sampling profile.');
+    assert.equal(requests[0].top_p, 0.92);
     assert.equal(requests[0].tools, undefined, 'free-form chat is tool-free; administrative actions use deterministic intent routing.');
     assert.equal(requests[0].reasoning_effort, 'medium');
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?', 'the bot mention is stripped before sending the prompt to the model.');
