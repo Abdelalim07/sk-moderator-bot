@@ -7,6 +7,7 @@ import { startTracker } from './tracker.mjs';
 import { normalizePlayerName, isValidTrackerName, extractVerifiedGameLink } from './tracker-core.mjs';
 import { isModerator, isAdmin, isCommandAllowed, hasTimeoutPermission, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
+import { parseBanCommandArguments } from './ban-args.mjs';
 import { createCommunityManager, formatVoiceDuration } from './community.mjs';
 import { parseDuration, parseDurationPrefix, extractDuration, parseTimeoutCommand, timeoutExpiryTimestamp } from './duration.mjs';
 import { parsePurgeArguments, purgeMessages, MAX_PURGE_COUNT } from './purge.mjs';
@@ -64,7 +65,7 @@ const buildNewGameDetectSlash = name => new SlashCommandBuilder().setName(name).
 const slashCommands = [
   new SlashCommandBuilder().setName('help').setDescription('Browse commands or inspect one command').addStringOption(option => option.setName('command').setDescription('Command to inspect')),
   new SlashCommandBuilder().setName('ping').setDescription('Show live Discord gateway ping and bot response time'),
-  new SlashCommandBuilder().setName('ban').setDescription('Ban a member').addUserOption(option => option.setName('user').setDescription('Member to ban').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('ban').setDescription('Ban a member').addUserOption(option => option.setName('user').setDescription('Member to ban').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')).addStringOption(option => option.setName('dm_message').setDescription('Optional custom DM sent after the ban').setMaxLength(1800)),
   new SlashCommandBuilder().setName('unban').setDescription('Unban a user ID').addStringOption(option => option.setName('user_id').setDescription('User ID').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('kick').setDescription('Kick a member').addUserOption(option => option.setName('user').setDescription('Member to kick').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('mute').setDescription('Timeout a member').addUserOption(option => option.setName('user').setDescription('Member to mute').setRequired(true)).addStringOption(option => option.setName('duration').setDescription('3s, 10m, 2h, 1d, 1w, 1mo, 1y; a bare number means minutes').setMaxLength(40)).addStringOption(option => option.setName('reason').setDescription('Reason')),
@@ -198,7 +199,7 @@ const commandHelp = {
   help: { summary: 'Open the command directory or inspect one command.', usage: 'help [command]', access: 'Everyone', example: '!help role' },
   ping: { summary: 'Show the live Discord WebSocket heartbeat ping and this command handler response time.', usage: 'ping', access: 'Everyone', example: '!ping' },
   memory: { summary: 'Privately list, add, edit or remove persistent shared server memory.', usage: 'memory <list|add|edit|remove> [key] [content]', access: 'Server Administrator', example: '!memory list' },
-  ban: { summary: 'Ban a server member.', usage: 'ban @user [reason]', access: 'Moderator; hierarchy enforced', example: '!ban @user repeated spam' },
+  ban: { summary: 'Ban a server member and optionally send a custom DM notice.', usage: 'ban @user [reason] [--dm "message"]', access: 'Moderator; hierarchy enforced', example: '!ban @user repeated spam --dm "You were banned for repeated spam."' },
   unban: { summary: 'Remove a ban using the Discord user ID.', usage: 'unban <user-id> [reason]', access: 'Moderator', example: '!unban 123456789012345678 appeal accepted' },
   kick: { summary: 'Remove a member from the server.', usage: 'kick @user [reason]', access: 'Moderator; hierarchy enforced', example: '!kick @user disruption' },
   mute: { summary: 'Apply a Discord timeout using s, m, h, d, w, mo or y. A bare number means minutes.', usage: 'mute @user <duration> [reason]', access: 'Moderator; hierarchy enforced', example: '!mute @user 3s spamming' },
@@ -494,7 +495,7 @@ function auditEntryLine(entry, index) {
   return '**' + (index + 1) + '. ' + String(entry.action || entry.type || 'event').slice(0, 80) +
     '**\n' + when + actor + subject + detail + reason;
 }
-async function punish(message, config, commandName, label, member, reason, operation) {
+async function punish(message, config, commandName, label, member, reason, operation, dmMessage = '') {
   if (!member) return reply(message, 'Target required', 'Mention a valid member or provide a valid member ID.', 0xef4444);
   const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
   const safetyError = targetSafetyError({
@@ -506,9 +507,10 @@ async function punish(message, config, commandName, label, member, reason, opera
   const safeReason = String(reason || 'No reason provided').trim().slice(0, 450) || 'No reason provided';
   try {
     await operation();
-    const dm = await sendSafeDM(member, {
-      embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, THEME.warning, message.client)],
-    }, { enabled: config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false });
+    const dmPayload = dmMessage
+      ? { content: dmMessage, allowedMentions: { parse: [], users: [], roles: [], repliedUser: false } }
+      : { embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\\nReason: ${safeReason}`, THEME.warning, message.client)] };
+    const dm = await sendSafeDM(member, dmPayload, { enabled: config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false });
     const dmStatus = dm.status === 'sent' ? 'delivered'
       : dm.status === 'disabled' ? 'disabled in server settings'
       : dm.status === 'recipient-unavailable' ? 'not delivered (recipient DMs closed)'
@@ -542,7 +544,11 @@ async function interactionAsMessage(interaction, actorMember) {
   const name = interaction.commandName === 'newdetect' ? 'newgamedetect' : interaction.commandName;
   let args = [];
   if (name === 'help') args = [options.getString('command') || ''];
-  if (['ban', 'kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
+  if (name === 'ban') {
+    const dmMessage = options.getString('dm_message') || '';
+    args = [targetMember?.id, options.getString('reason') || 'No reason provided', ...(dmMessage ? ['--dm', dmMessage] : [])];
+  }
+  else if (['kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
   else if (name === 'mute') args = [targetMember?.id, options.getString('duration') || '10m', options.getString('reason') || 'No reason provided'];
   else if (name === 'unban') args = [options.getString('user_id'), options.getString('reason') || 'No reason provided'];
   else if (['unmute', 'warnings'].includes(name)) args = [targetMember?.id];
@@ -919,11 +925,14 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     const roleActionOffset = cmd.name === 'role' && ['add', 'remove', 'del', 'toggle'].includes(String(cmd.args[0] || '').toLowerCase()) ? 1 : 0;
     const member = await target(message, cmd.args[roleActionOffset]);
     if (cmd.name === 'ban') {
-      const reason = why(cmd.args);
+      let parsedBan;
+      try { parsedBan = parseBanCommandArguments(cmd.args); }
+      catch (error) { return reply(message, 'Ban command syntax', error.message, THEME.danger); }
+      const reason = parsedBan.reason;
       if (reason && extractDuration(reason)) {
         return reply(message, 'Timed bans unavailable', 'This **ban** command is permanent. A duration such as **3s** is not an expiry time. Use **mute** for a timed restriction; timed-ban expiry is not configured.', THEME.danger);
       }
-      return punish(message, config, 'ban', 'ban', member, reason, () => member.ban({ reason }));
+      return punish(message, config, 'ban', 'ban', member, reason, () => member.ban({ reason }), parsedBan.dmMessage);
     }
     if (cmd.name === 'kick') return punish(message, config, 'kick', 'kick', member, why(cmd.args), () => member.kick(why(cmd.args)));
     if (cmd.name === 'mute') {
