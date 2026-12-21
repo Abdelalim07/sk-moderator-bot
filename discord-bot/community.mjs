@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
+import { parseDuration } from './duration.mjs';
 
 const DAY_MS = 86_400_000;
 const MAX_REMINDER_MS = 365 * DAY_MS;
@@ -7,17 +8,13 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const emptyData = () => ({ version: 1, guilds: {}, reminders: [] });
 const utcDay = timestamp => new Date(timestamp).toISOString().slice(0, 10);
 
-const TIME_UNITS = Object.freeze({
-  s: 1000, m: 60_000, h: 3_600_000, d: DAY_MS, w: 7 * DAY_MS, mo: 30 * DAY_MS, y: 365 * DAY_MS,
-});
-
 export function parseReminderDuration(input) {
-  const value = String(input || '').trim().toLowerCase();
-  if (!value || !/^(?:\d+\s*(?:mo|y|w|d|h|m|s)\s*)+$/u.test(value)) {
-    throw new Error('Use a time such as 10m, 2h, 1d, 1w, 1mo, 1y, or 1d2h.');
+  let milliseconds;
+  try {
+    milliseconds = parseDuration(input, { minMs: 0 });
+  } catch {
+    throw new Error('Use a time such as 10s, 10m, 2h, 1d, 1w, 1mo, 1y, or 1d2h.');
   }
-  const tokens = [...value.matchAll(/(\d+)\s*(mo|y|w|d|h|m|s)/gu)];
-  const milliseconds = tokens.reduce((total, token) => total + Number(token[1]) * TIME_UNITS[token[2]], 0);
   if (!Number.isSafeInteger(milliseconds) || milliseconds < 10_000 || milliseconds > MAX_REMINDER_MS) {
     throw new Error('Reminder time must be at least 10 seconds and no more than 365 days.');
   }

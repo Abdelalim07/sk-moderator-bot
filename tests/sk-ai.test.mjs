@@ -2090,6 +2090,69 @@ test('AI channel permission tool resolves channel and role names, then applies o
   assert.equal(overwrite.targetId, role.id);
 });
 
+test('AI timeouts preserve exact second values and timed-ban requests fail closed', async () => {
+  const actor = {
+    id: 'admin-timeout-units',
+    permissions: { has: permission => [PermissionFlagsBits.Administrator, PermissionFlagsBits.ModerateMembers, PermissionFlagsBits.BanMembers].includes(permission) },
+    roles: { highest: { position: 10 } },
+  };
+  const bot = {
+    id: 'bot-timeout-units',
+    permissions: { has: permission => permission === PermissionFlagsBits.ModerateMembers || permission === PermissionFlagsBits.BanMembers },
+    roles: { highest: { position: 20 } },
+  };
+  const target = {
+    id: '12345678901234567',
+    displayName: 'Ace',
+    user: { username: 'aceone' },
+    roles: { highest: { position: 1 } },
+  };
+  const guild = {
+    id: 'guild-timeout-units',
+    ownerId: 'owner-timeout-units',
+    members: {
+      cache: new Map([[actor.id, actor], [target.id, target]]),
+      fetch: async ({ user }) => user === actor.id ? actor : user === target.id ? target : null,
+      fetchMe: async () => bot,
+    },
+    channels: { cache: new Map() },
+    roles: { cache: new Map() },
+  };
+  const getGuildConfig = () => ({});
+  const isAdmin = member => member?.id === actor.id;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+
+  const timeout = await executor('moderate_member', JSON.stringify({
+    member_name: 'Ace',
+    operation: 'timeout',
+    duration_seconds: 3,
+  }), context);
+  assert.equal(timeout.status, 'awaiting_confirmation');
+  let confirmedTimeoutArgs;
+  const confirmedTimeout = await confirmPendingAction({
+    id: timeout.pendingAction.id,
+    guildId: guild.id,
+    requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: async item => { confirmedTimeoutArgs = item.args; return {}; },
+  });
+  assert.equal(confirmedTimeout.ok, true);
+  assert.equal(confirmedTimeoutArgs.durationSeconds, 3);
+
+  await assert.rejects(() => executor('moderate_member', JSON.stringify({
+    member_name: 'Ace',
+    operation: 'ban',
+    duration_seconds: 3,
+  }), context), /Only member timeouts accept a duration/u);
+
+  await assert.rejects(() => executor('moderate_member', JSON.stringify({
+    member_name: 'Ace',
+    operation: 'ban',
+    reason: '3s spam',
+  }), context), /Only member timeouts accept a duration/u);
+});
+
 test('AI moderation can unban a user by account name with Administrator and bot permission checks', async () => {
   const actor = { id: 'admin-unban', permissions: { has: permission => [PermissionFlagsBits.Administrator, PermissionFlagsBits.BanMembers].includes(permission) }, roles: { highest: { position: 10 } } };
   const bot = { id: 'bot-unban', permissions: { has: permission => permission === PermissionFlagsBits.BanMembers }, roles: { highest: { position: 20 } } };

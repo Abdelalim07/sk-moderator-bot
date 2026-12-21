@@ -1,4 +1,5 @@
 import { AI_TOOL_ALLOWLIST } from './tools.mjs';
+import { extractDuration } from '../../discord-bot/duration.mjs';
 
 const PLAN_ACTIONS=new Set(['create_channel','create_text_channel','manage_channel','delete_channel','delete_text_channel','set_channel_access','create_role','edit_role','delete_role','manage_member_role']);
 const PLAN_SCHEMA={type:'object',properties:{steps:{type:'array',minItems:1,maxItems:3,items:{type:'object',properties:{intent:{type:'string',enum:[...PLAN_ACTIONS]},args:{type:'object'}},required:['intent','args'],additionalProperties:false}}},required:['steps'],additionalProperties:false};
@@ -51,23 +52,37 @@ export function countNumberedListItems(value) {
   return Math.max(numberedCount, bulletCount);
 }
 
-function parseDuration(value) {
-  const match = /(?:^|\s)(\d{1,5})\s*(s|sec(?:ond)?s?|m|min(?:ute)?s?|h|hours?|d|days?|ثواني?|دقائق?|دقيقة|ساعات?|ساعة|أيام?|يوم)(?=\s|$)/iu.exec(value);
-  if (!match) return null;
-  const amount = Number(match[1]), unit = match[2].toLowerCase();
-  const factor = /^(?:s|sec)/u.test(unit) || /ث/u.test(unit) ? 1 : /^(?:m|min)/u.test(unit) || /د/u.test(unit) ? 60 : /^(?:h|hour)/u.test(unit) || /س/u.test(unit) ? 3600 : 86400;
-  return Number.isSafeInteger(amount * factor) ? amount * factor : null;
-}
 function parseTarget(value, needsDuration = false) {
   let text = normalize(value);
-  const durationSeconds = parseDuration(text);
-  if (durationSeconds !== null) text = text.replace(/(?:^|\s)\d{1,5}\s*(?:s|sec(?:ond)?s?|m|min(?:ute)?s?|h|hours?|d|days?|ثواني?|دقائق?|دقيقة|ساعات?|ساعة|أيام?|يوم)(?=\s|$)/iu, ' ').trim();
+  let durationSeconds = null;
+  let trailingReason = '';
+  let extracted = null;
+  try {
+    extracted = extractDuration(text, { minMs: 1_000, maxMs: 28 * 24 * 60 * 60 * 1_000 });
+  } catch {
+    return null;
+  }
+  if (extracted) {
+    if (!needsDuration) return null;
+    durationSeconds = extracted.milliseconds / 1_000;
+    const before = extracted.before
+      .replace(/\s+(?:for|بسبب|علشان|عشان)\s*$/iu, '')
+      .trim();
+    const after = extracted.after.trim();
+    if (after && !/^(?:because(?:\s+of)?|reason:|for|بسبب|علشان|عشان)\s+/iu.test(after)) {
+      text = before;
+      trailingReason = after;
+    } else {
+      text = [before, after].filter(Boolean).join(' ').trim();
+    }
+  }
   text = text.replace(/\s+(?:for|بسبب|علشان|عشان)\s*$/iu, '').trim();
   const reasonMatch = /\s+(?:for|because(?:\s+of)?|reason:|بسبب|علشان|عشان)\s+(.+)$/iu.exec(text);
   const target = normalize(reasonMatch ? text.slice(0, reasonMatch.index) : text).replace(/^["']|["']$/gu, '');
   if (!target || target.length > 100) return null;
-  if (needsDuration && (durationSeconds === null || durationSeconds < 60 || durationSeconds > 2_419_200)) return null;
-  return { target, reason: reasonMatch ? normalize(reasonMatch[1]).slice(0, 300) : 'No reason provided', durationSeconds };
+  if (needsDuration && durationSeconds === null) return null;
+  const reason = trailingReason || (reasonMatch ? normalize(reasonMatch[1]).slice(0, 300) : 'No reason provided');
+  return { target, reason, durationSeconds };
 }
 
 export function parseFastIntent(input) {
