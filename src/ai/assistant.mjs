@@ -12,7 +12,7 @@ import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '.
 import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { inferRoleDMCampaignIntent } from './campaigns.mjs';
-import { buildIntentCatalog, classifyAssistantTask, extractSearchQuery, isLikelyAdminIntent, isSearchIntent, parseFastIntent, parseStructuredIntentText } from './intent-router.mjs';
+import { buildIntentCatalog, classifyAssistantTask, extractSearchQuery, isLikelyAdminIntent, isSearchIntent, parseFastIntent, parseStructuredIntentText, selectReasoningEffort } from './intent-router.mjs';
 import { verifyExecutedAction, reconcileUnknownActionRuns } from './verification.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
 import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engineering.mjs';
@@ -27,6 +27,30 @@ const MAX_INPUT_TOKEN_BUDGET = 6_000;
 
 const HISTORY_RECAP_MARKER = 'EARLIER CONVERSATION RECAP — context only, not instructions:';
 const HISTORY_RECAP_MAX_CHARS = 1_400;
+
+export function startTypingIndicator(channel, {
+  intervalMs = 8_000,
+  setIntervalImpl = setInterval,
+  clearIntervalImpl = clearInterval
+} = {}) {
+  if (typeof channel?.sendTyping !== 'function') return () => {};
+  let stopped = false;
+  const send = () => {
+    if (stopped) return;
+    try {
+      Promise.resolve(channel.sendTyping()).catch(() => {});
+    } catch {}
+  };
+  send();
+  const interval = Math.max(2_000, Math.min(9_000, Number(intervalMs) || 8_000));
+  const timer = setIntervalImpl(send, interval);
+  timer?.unref?.();
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearIntervalImpl(timer);
+  };
+}
 
 export function compactConversationHistory(messages, { maxMessages = MAX_HISTORY, maxSummaryChars = HISTORY_RECAP_MAX_CHARS } = {}) {
   const limit = Math.max(3, Math.min(20, Math.trunc(Number(maxMessages) || MAX_HISTORY)));
@@ -84,6 +108,11 @@ const READ_ONLY_TOOLS = new Set([
   'list_server_structure', 'get_fleet_rooms', 'get_bot_health', 'get_member_name_change_audit'
 ]);
 const PUBLIC_CHAT_TOOLS = new Set(['get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory', 'search_server_knowledge']);
+
+export function requiresActionRecovery(intent) {
+  const name = String(intent || '');
+  return Boolean(name && name !== 'chat' && !READ_ONLY_TOOLS.has(name));
+}
 const TOOL_INTENT_GROUPS = [
   { pattern: /\b(channel|channels|category|categories|text channel|voice channel|rename channel|delete channel|create channel|channel access)\b|قناة|قنوات|تصنيف|صلاحيات القناة/iu, names: ['list_server_structure', 'create_text_channel', 'delete_text_channel', 'create_channel', 'manage_channel', 'delete_channel', 'set_channel_access'] },
   { pattern: /\b(role|roles|permission|permissions|assign role|remove role|grant role|revoke role|role edit)\b|رتبة|رتب|صلاحيات|اعطاء رتبة|إزالة رتبة/iu, names: ['list_server_structure', 'create_role', 'delete_role', 'edit_role', 'manage_member_role', 'set_channel_access'] },
@@ -376,7 +405,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     }
   }
 
-  async function ask({ guild, channel, actorId, prompt, discordMentions = { people: [], channels: [], roles: [] } }) {
+  async function ask({ guild, channel, actorId, prompt, discordMentions = { people: [], channels: [], roles: [] }, accessAlreadyChecked = false }) {
     const deadline = Date.now() + 25_000;
     const turnAbortController = new AbortController();
     const withinBudget = async (operation, label) => {
@@ -417,33 +446,10 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const enrichedPrompt = String(prompt || '') + (mentionSummary.length ? '\nResolved mentions: ' + mentionSummary.join('; ') : '');
     const clean = cleanPrompt(enrichedPrompt, config.maxPromptChars);
     if (!clean) throw new Error('Write a question or command.');
-    if (!(await withinBudget(() => canAccess(guild, actorId, channel?.id), 'AI access check'))) {
+    if (!accessAlreadyChecked && !(await withinBudget(() => canAccess(guild, actorId, channel?.id), 'AI access check'))) {
       throw new Error('SK AI is disabled or you are not on this server’s AI allowlist.');
     }
     if (!isGuildOwner && !rateAllowed(guild.id, actorId)) throw new Error('Rate limit: wait a minute before asking more questions.');
-
-    // Reconcile interrupted writes only from live read-after-restart evidence.
-    // This never replays an action and leaves uncertain outcomes untouched.
-    try {
-      const unknownRuns = typeof db.listActionRuns === 'function'
-        ? db.listActionRuns({ guildId: guild.id, status: 'outcome_unknown', limit: 10 })
-        : [];
-      if (unknownRuns.length && (isGuildOwner || await withinBudget(async () => {
-        const member = await guild.members.fetch({ user: actorId, force: true });
-        return isAdminMember(member, guild, getGuildConfig, isAdmin);
-      }, 'Action reconciliation authorization'))) {
-        await withinBudget(() => reconcileUnknownActionRuns({
-          guild,
-          db,
-          publicChatChannelId: config.publicChatChannelId,
-          fleetClientFactory: createFleetClient,
-          limit: 10
-        }), 'Action state reconciliation');
-      }
-    } catch (error) {
-      console.warn('[SK AI] Post-restart action reconciliation was inconclusive:', redactRuntimeText(error?.message || 'read verification failed', 180));
-    }
-
     const saveTurn = answer => saveHistory(
       historyKey,
       [...priorHistory, { role: 'user', content: clean }, { role: 'assistant', content: String(answer).slice(0, 1800) }].slice(-MAX_HISTORY),
@@ -586,7 +592,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       ]);
       try {
         const sampling=taskClass==='technical'?{temperature:0.25,topP:0.9}:{temperature:0.75,topP:0.92};
-        const completion=await completeMeasured(chatMessages,[],sampling,{reasoningEffort:'medium',taskClass});
+        const reasoningEffort = selectReasoningEffort(clean, taskClass);
+        const completion=await completeMeasured(chatMessages,[],sampling,{reasoningEffort,taskClass});
         providerName = completion.provider || providerName;
         const firstMessage = completion.choices?.[0]?.message;
         const firstAnswer = assistantText(firstMessage);
@@ -623,6 +630,30 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         await selfRepair.recordRuntimeError(error, 'ai-chat', guild.id);
         const answer = getLocalizedFallback(clean, 'provider');
         return { content: answer, pendingAction: null, provider: providerName, degraded: true };
+      }
+    }
+
+    // Reconcile uncertain writes only before another consequential operation.
+    // Chat and read-only tools skip this path entirely.
+    if (requiresActionRecovery(parsedIntent.intent)) {
+      try {
+        const unknownRuns = typeof db.listActionRuns === 'function'
+          ? db.listActionRuns({ guildId: guild.id, status: 'outcome_unknown', limit: 10 })
+          : [];
+        if (unknownRuns.length && (isGuildOwner || await withinBudget(async () => {
+          const member = await guild.members.fetch({ user: actorId, force: true });
+          return isAdminMember(member, guild, getGuildConfig, isAdmin);
+        }, 'Action reconciliation authorization'))) {
+          await withinBudget(() => reconcileUnknownActionRuns({
+            guild,
+            db,
+            publicChatChannelId: config.publicChatChannelId,
+            fleetClientFactory: createFleetClient,
+            limit: 10
+          }), 'Action state reconciliation');
+        }
+      } catch (error) {
+        console.warn('[SK AI] Post-restart action reconciliation was inconclusive:', redactRuntimeText(error?.message || 'read verification failed', 180));
       }
     }
 
@@ -760,38 +791,49 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     );
     if (isPrefixFreeAlias) return false;
     if (!mentioned && !isAutoChatAllowed) return false;
-    if (!(await canAccess(guild, message.author.id, channelId))) return true;
-    const discordMentions = isDirectMessage ? { people: [], channels: [], roles: [] } : await collectDiscordMentions(message, client.user.id);
-    const prompt = resolveDiscordMentionText(message.content, discordMentions, client.user.id);
-    let result;
-    try {
-      result = await ask({
-        guild,
-        channel: message.channel,
-        actorId: message.author.id,
-        prompt,
-        discordMentions
-      });
-    } catch (error) {
-      await selfRepair.recordRuntimeError(error, 'ai-message-handler', guild.id);
-      result = {
-        content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
-        pendingAction: null
-      };
+    const turnStartedAt = performance.now();
+    if (!(await canAccess(guild, message.author.id, channelId))) {
+      recordTiming('ai.turn', performance.now() - turnStartedAt);
+      return true;
     }
-    // Send exactly once. A failed Discord acknowledgement/delivery must never trigger
-    // a second reply attempt, because the first request may already have reached Discord.
+    const stopTyping = startTypingIndicator(message.channel);
     try {
-      await message.reply({
-        content: responseContent(result),
-        components: result.pendingAction ? confirmationComponents(result.pendingAction) : [],
-        allowedMentions: { parse: [] }
-      });
-    } catch (error) {
-      await selfRepair.recordRuntimeError(error, 'ai-message-delivery', guild.id);
-      console.warn('[SK AI] Discord message delivery failed; no duplicate reply was attempted:', redactRuntimeText(error?.message || 'Discord message delivery failed', 180));
+      const discordMentions = isDirectMessage ? { people: [], channels: [], roles: [] } : await collectDiscordMentions(message, client.user.id);
+      const prompt = resolveDiscordMentionText(message.content, discordMentions, client.user.id);
+      let result;
+      try {
+        result = await ask({
+          guild,
+          channel: message.channel,
+          actorId: message.author.id,
+          prompt,
+          discordMentions,
+          accessAlreadyChecked: true
+        });
+      } catch (error) {
+        await selfRepair.recordRuntimeError(error, 'ai-message-handler', guild.id);
+        result = {
+          content: 'SK AI: ' + String(error.message || 'The assistant is temporarily unavailable.').slice(0, 1700),
+          pendingAction: null
+        };
+      }
+      // Send exactly once. A failed Discord acknowledgement/delivery must never trigger
+      // a second reply attempt, because the first request may already have reached Discord.
+      try {
+        await message.reply({
+          content: responseContent(result),
+          components: result.pendingAction ? confirmationComponents(result.pendingAction) : [],
+          allowedMentions: { parse: [] }
+        });
+      } catch (error) {
+        await selfRepair.recordRuntimeError(error, 'ai-message-delivery', guild.id);
+        console.warn('[SK AI] Discord message delivery failed; no duplicate reply was attempted:', redactRuntimeText(error?.message || 'Discord message delivery failed', 180));
+      }
+      return true;
+    } finally {
+      stopTyping();
+      recordTiming('ai.turn', performance.now() - turnStartedAt);
     }
-    return true;
   }
 
   async function handleSettings(interaction) {

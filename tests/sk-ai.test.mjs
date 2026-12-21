@@ -14,7 +14,7 @@ import { createProviderRouter, isHardTurnForAnthropic } from '../src/ai/provider
 import { randomUUID } from 'node:crypto';
 import { AI_TOOL_ALLOWLIST, createToolExecutor as createToolExecutorImpl, executeConfirmedAction as executeConfirmedActionImpl } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
-import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools } from '../src/ai/assistant.mjs';
+import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools, startTypingIndicator, requiresActionRecovery } from '../src/ai/assistant.mjs';
 
 
 const mockActionRuns = new Map();
@@ -89,6 +89,47 @@ function quotaConfig(overrides = {}) {
     ...overrides
   };
 }
+
+test('action recovery is skipped for every read-only route and included for new write tools by default', () => {
+  assert.equal(requiresActionRecovery('chat'), false);
+  assert.equal(requiresActionRecovery('get_server_overview'), false);
+  assert.equal(requiresActionRecovery('search_web'), false);
+  assert.equal(requiresActionRecovery('get_bot_health'), false);
+  assert.equal(requiresActionRecovery('list_server_structure'), false);
+  assert.equal(requiresActionRecovery('create_code_change_pr'), true);
+  assert.equal(requiresActionRecovery('set_owner_auto_confirm'), true);
+  assert.equal(requiresActionRecovery('send_role_dm_campaign'), true);
+  assert.equal(requiresActionRecovery('future_write_tool'), true);
+  assert.equal(requiresActionRecovery(''), false);
+});
+
+test('Discord typing indicator refreshes while a chat turn is pending and stops cleanly', () => {
+  let sends = 0;
+  let callback;
+  let configuredDelay = 0;
+  let cleared = false;
+  let unreferenced = false;
+  const timer = { unref() { unreferenced = true; } };
+  const stop = startTypingIndicator({
+    sendTyping() { sends += 1; return Promise.resolve(); }
+  }, {
+    intervalMs: 8_000,
+    setIntervalImpl(fn, delay) { callback = fn; configuredDelay = delay; return timer; },
+    clearIntervalImpl(value) { assert.equal(value, timer); cleared = true; }
+  });
+  assert.equal(sends, 1);
+  assert.equal(configuredDelay, 8_000);
+  assert.equal(unreferenced, true);
+  callback();
+  assert.equal(sends, 2);
+  stop();
+  assert.equal(cleared, true);
+  callback();
+  assert.equal(sends, 2);
+  stop();
+  assert.equal(cleared, true);
+  assert.doesNotThrow(() => startTypingIndicator({}));
+});
 
 test('AI feature is disabled by default and uses only the approved model defaults', () => {
   assert.equal(isAIEnabled({}), false);
@@ -2732,7 +2773,7 @@ test('configured ai-chat requires a mention by default, including from the owner
     assert.equal(requests[0].temperature, 0.75, 'casual chat uses the relaxed casual sampling profile.');
     assert.equal(requests[0].top_p, 0.92);
     assert.equal(requests[0].tools, undefined, 'free-form chat is tool-free; administrative actions use deterministic intent routing.');
-    assert.equal(requests[0].reasoning_effort, 'medium');
+    assert.equal(requests[0].reasoning_effort, 'low', 'short casual chat uses the fast reasoning profile.');
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?', 'the bot mention is stripped before sending the prompt to the model.');
 
     assert.equal(await assistant.handleMessage(makeMessage({ authorId: ownerId, content: '!help' })), false);

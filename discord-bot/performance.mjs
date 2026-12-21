@@ -19,6 +19,7 @@ const TIMING_NAMES = new Set([
   'moderation.operation',
   'campaign.delivery',
   'ai.request',
+  'ai.turn',
   'ai.tool',
   'self_repair.attempt',
   'self_repair.queue',
