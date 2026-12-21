@@ -2129,12 +2129,14 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
     roles: { highest: { position: 20 } },
   };
   let appliedTimeout = null;
+  let appliedBan = null;
   const target = {
     id: '12345678901234567',
     displayName: 'Ace',
     user: { username: 'aceone' },
     roles: { highest: { position: 1 } },
     disableCommunicationUntil: async (expiry, reason) => { appliedTimeout = { expiry, reason }; },
+    ban: async options => { appliedBan = options; },
   };
   const guild = {
     id: 'guild-timeout-units',
@@ -2178,12 +2180,32 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
   assert.ok(appliedTimeout.expiry.getTime() - confirmedAt <= 3_100, 'confirmed timeout must not fall back to 600 seconds');
   assert.equal(confirmedTimeout.result.message, 'timeout applied to Ace for 3 seconds');
 
-  await assert.rejects(() => executor('moderate_member', JSON.stringify({
+  // The shared model schema exposes the timeout field. Ignore it if the
+  // classifier mistakenly fills it for an ordinary permanent ban.
+  const ban = await executor('moderate_member', JSON.stringify({
     member_name: 'Ace',
     operation: 'ban',
     duration_seconds: 3,
-  }), context), /Only member timeouts accept a duration/u);
+    durationSeconds: 6,
+  }), context);
+  assert.equal(ban.status, 'awaiting_confirmation');
+  let confirmedBanArgs;
+  const confirmedBan = await confirmPendingAction({
+    id: ban.pendingAction.id,
+    guildId: guild.id,
+    requesterId: actor.id,
+    authorize: async () => ({ ok: true }),
+    execute: item => {
+      confirmedBanArgs = item.args;
+      return executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} });
+    },
+  });
+  assert.equal(confirmedBan.ok, true);
+  assert.equal(Object.hasOwn(confirmedBanArgs, 'durationSeconds'), false);
+  assert.deepEqual(appliedBan, { reason: 'SK AI moderation action', deleteMessageSeconds: 0 });
+  assert.equal(appliedTimeout?.expiry instanceof Date, true, 'ban must not route through the timeout API');
 
+  // A duration in the actual ban reason remains a timed-ban safeguard.
   await assert.rejects(() => executor('moderate_member', JSON.stringify({
     member_name: 'Ace',
     operation: 'ban',
