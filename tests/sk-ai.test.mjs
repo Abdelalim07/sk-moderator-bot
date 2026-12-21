@@ -3479,3 +3479,37 @@ test('search verification failure distinguishes blocked content from a temporary
   assert.match(formatSearchVerificationFailure([{ kind: 'content_blocked' }]), /blocked by the safety check/u);
   assert.match(formatSearchVerificationFailure([{ kind: 'reader_temporary' }]), /page reader is temporarily unavailable/u);
 });
+
+
+test('Groq Prompt Guard classifies the raw page text and accepts Meta Prompt Guard 2 labels', async () => {
+  await withDatabase(async db => {
+    const sent = [];
+    const router = createProviderRouter({
+      config: {
+        groqKey: 'test-groq-key',
+        groqDailyLimit: 900,
+        groqTpmLimit: 7200,
+        requestTimeoutMs: 1000
+      },
+      db,
+      fetchImpl: async (_url, options) => {
+        const body = JSON.parse(options.body);
+        sent.push(body);
+        const label = body.messages?.[0]?.content === 'malicious article content' ? 'MALICIOUS' : 'BENIGN';
+        return Response.json({
+          choices: [{ message: { role: 'assistant', content: label }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 20, completion_tokens: 1, total_tokens: 21 }
+        });
+      }
+    });
+
+    const benignText = 'A factual article about Starblast gameplay.';
+    const benign = await router.classifyUntrusted(benignText);
+    assert.equal(benign.signal, 'safe');
+    assert.equal(sent[0].messages.length, 1);
+    assert.equal(sent[0].messages[0].content, benignText);
+
+    const malicious = await router.classifyUntrusted('malicious article content');
+    assert.equal(malicious.signal, 'suspicious');
+  });
+});
