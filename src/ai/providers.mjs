@@ -145,11 +145,11 @@ function providerFailureDetails(provider, error, attempts = 1) {
     incompleteReason: String(source.incompleteReason || '').slice(0, 64) || null,
     outputTypes: Array.isArray(source.outputTypes) ? source.outputTypes.slice(0, 20).map(value => String(value).slice(0, 32)) : [],
     messageContentTypes: Array.isArray(source.messageContentTypes) ? source.messageContentTypes.slice(0, 20).map(value => String(value).slice(0, 32)) : [],
-    textCharacters: Number.isFinite(Number(source.textCharacters)) ? Math.max(0, Number(source.textCharacters)) : null,
-    toolCallCount: Number.isFinite(Number(source.toolCallCount)) ? Math.max(0, Number(source.toolCallCount)) : 0,
-    reasoningItemCount: Number.isFinite(Number(source.reasoningItemCount)) ? Math.max(0, Number(source.reasoningItemCount)) : 0,
-    inputTokens: Number.isFinite(Number(source.inputTokens)) ? Math.max(0, Number(source.inputTokens)) : null,
-    outputTokens: Number.isFinite(Number(source.outputTokens)) ? Math.max(0, Number(source.outputTokens)) : null
+    textCharacters: Number.isFinite(source.textCharacters) ? Math.max(0, source.textCharacters) : null,
+    toolCallCount: Number.isFinite(source.toolCallCount) ? Math.max(0, source.toolCallCount) : 0,
+    reasoningItemCount: Number.isFinite(source.reasoningItemCount) ? Math.max(0, source.reasoningItemCount) : 0,
+    inputTokens: Number.isFinite(source.inputTokens) && source.inputTokens >= 0 ? source.inputTokens : null,
+    outputTokens: Number.isFinite(source.outputTokens) && source.outputTokens >= 0 ? source.outputTokens : null
   } : null;
   return {
     provider,
@@ -409,8 +409,8 @@ function normalizeCloudflareResponseTools(tools) {
 
 function cloudflareResponseDiagnostic(data, output, messageContentTypes, text, toolCallCount) {
   const usage = data?.usage || {};
-  const inputTokens = Number(usage.input_tokens);
-  const outputTokens = Number(usage.output_tokens);
+  const inputTokens = usage.input_tokens;
+  const outputTokens = usage.output_tokens;
   return {
     responseStatus: String(data?.status || 'unknown').slice(0, 32),
     incompleteReason: String(data?.incomplete_details?.reason || '').slice(0, 64) || null,
@@ -489,9 +489,9 @@ function normalizeCloudflareResponsesCompletion(data) {
     throw error;
   }
 
-  const inputTokens = Number(data?.usage?.input_tokens);
-  const outputTokens = Number(data?.usage?.output_tokens);
-  const totalTokens = Number(data?.usage?.total_tokens);
+  const inputTokens = data?.usage?.input_tokens;
+  const outputTokens = data?.usage?.output_tokens;
+  const totalTokens = data?.usage?.total_tokens;
   const usage = {
     ...(Number.isFinite(inputTokens) && inputTokens >= 0 ? { prompt_tokens: inputTokens } : {}),
     ...(Number.isFinite(outputTokens) && outputTokens >= 0 ? { completion_tokens: outputTokens } : {}),
@@ -884,12 +884,16 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       if (error?.providerBody !== undefined && !error?.providerBody?.usage && !error?.usage &&
           !error?.providerDiagnostic?.inputTokens && !error?.providerDiagnostic?.outputTokens) {
         db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, 0);
-      } else if (error?.providerDiagnostic) {
+      } else if (
+        error?.providerDiagnostic &&
+        Number.isFinite(error.providerDiagnostic.inputTokens) &&
+        error.providerDiagnostic.inputTokens >= 0 &&
+        Number.isFinite(error.providerDiagnostic.outputTokens) &&
+        error.providerDiagnostic.outputTokens >= 0
+      ) {
         const usage = error.providerDiagnostic;
-        if (Number.isFinite(Number(usage.inputTokens)) && Number.isFinite(Number(usage.outputTokens))) {
-          const actualNeurons = estimateCloudflareNeurons(Number(usage.inputTokens), Number(usage.outputTokens), config);
-          db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, actualNeurons);
-        }
+        const actualNeurons = estimateCloudflareNeurons(usage.inputTokens, usage.outputTokens, config);
+        db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, actualNeurons);
       }
       throw error;
     }

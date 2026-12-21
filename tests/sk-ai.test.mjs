@@ -799,11 +799,13 @@ test('Cloudflare GPT-OSS JSON mode requests JSON output and incomplete reasoning
       cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
     };
     let requests = 0;
+    const requestBodies = [];
     const router = createProviderRouter({
       config, db, sleepImpl: async () => {},
       fetchImpl: async (_url, options) => {
         requests += 1;
         const body = JSON.parse(options.body);
+        requestBodies.push(body);
         if (body.text?.format?.type === 'json_object') {
           return Response.json({
             id: 'resp_gpt_oss_json', status: 'completed', model: config.cloudflareModel,
@@ -811,16 +813,18 @@ test('Cloudflare GPT-OSS JSON mode requests JSON output and incomplete reasoning
             usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28 }
           });
         }
-        return Response.json({
+        const incomplete = {
           id: 'resp_gpt_oss_incomplete',
           status: 'incomplete',
           incomplete_details: { reason: 'max_output_tokens' },
           output: [{
             type: 'reasoning',
             summary: [{ type: 'summary_text', text: 'hidden private chain of thought' }]
-          }],
-          usage: { input_tokens: 30, output_tokens: 80, total_tokens: 110 }
-        });
+          }]
+        };
+        return requests === 2
+          ? Response.json({ ...incomplete, usage: { input_tokens: 30, output_tokens: 80, total_tokens: 110 } })
+          : Response.json(incomplete);
       }
     });
 
@@ -842,6 +846,27 @@ test('Cloudflare GPT-OSS JSON mode requests JSON output and incomplete reasoning
       return true;
     });
     assert.equal(requests, 2, 'output-budget exhaustion is classified and falls back without a futile retry');
+
+    const usagePeriod = new Date().toISOString().slice(0, 10);
+    const usedBeforeMissingUsage = db.getUsage('cloudflare', 'neurons', usagePeriod);
+    await assert.rejects(router.complete([{ role: 'user', content: 'explain carefully without usage metadata' }], []), error => {
+      assert.equal(error.code, 'ERR_ALL_PROVIDERS_FAILED');
+      const diagnostic = error.providerFailures[0].diagnostic;
+      assert.equal(diagnostic.inputTokens, null);
+      assert.equal(diagnostic.outputTokens, null);
+      assert.doesNotMatch(JSON.stringify(error.providerFailures), /hidden private chain of thought/u);
+      return true;
+    });
+    const usedAfterMissingUsage = db.getUsage('cloudflare', 'neurons', usagePeriod);
+    const inputCharacters = requestBodies[2].input.reduce((sum, item) => sum + String(item.content || '').length, 0);
+    const estimatedInputTokens = Math.ceil(inputCharacters * 2) + 800;
+    const expectedReservation = Math.max(1, Math.ceil(
+      estimatedInputTokens * config.cfInputNeuronsPerMillion / 1_000_000 +
+      config.maxOutputTokens * config.cfOutputNeuronsPerMillion / 1_000_000
+    ));
+    assert.equal(usedAfterMissingUsage - usedBeforeMissingUsage, expectedReservation,
+      'missing usage metadata must retain the full conservative reservation instead of reconciling null to zero');
+    assert.equal(requests, 3);
   });
 });
 
