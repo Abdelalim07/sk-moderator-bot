@@ -52,8 +52,14 @@ test('moderation fast path parses Egyptian Arabic', () => {
   });
 });
 
-test('ordinary remember/forget chat is not mistaken for server-memory administration', () => {
-  assert.equal(isLikelyAdminIntent('remember this verified detail'), false);
+test('explicit remember/save/forget requests route to persistent server memory', () => {
+  assert.deepEqual(parseFastIntent('remember this verified detail'), { intent: 'remember_server_fact', args: { key: 'note-verified-detail', content: 'verified detail' } });
+  assert.deepEqual(parseFastIntent('save this: The event starts at 7 PM'), { intent: 'remember_server_fact', args: { key: 'note-the-event-starts-at-7-pm', content: 'The event starts at 7 PM' } });
+  const arabicMemory = parseFastIntent('\u0627\u062d\u0641\u0638 \u062f\u0647: \u0642\u0648\u0627\u0639\u062f \u0627\u0644\u0633\u064a\u0631\u0641\u0631 \u062a\u0645\u0646\u0639 \u0627\u0644\u0633\u0628');
+  assert.equal(arabicMemory?.intent, 'remember_server_fact');
+  assert.equal(arabicMemory?.args?.content, '\u0642\u0648\u0627\u0639\u062f \u0627\u0644\u0633\u064a\u0631\u0641\u0631 \u062a\u0645\u0646\u0639 \u0627\u0644\u0633\u0628');
+  assert.deepEqual(parseFastIntent('forget note-verified-detail'), { intent: 'forget_server_fact', args: { key: 'note-verified-detail' } });
+  assert.equal(isLikelyAdminIntent('remember this verified detail'), true);
   assert.equal(isLikelyAdminIntent('What should I remember about this?'), false);
   assert.equal(isLikelyAdminIntent('remember this as a server fact'), true);
   assert.equal(isLikelyAdminIntent('forget the guild setting'), true);

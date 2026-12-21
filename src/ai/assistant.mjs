@@ -237,6 +237,7 @@ export function requiresActionRecovery(intent) {
   return Boolean(name && name !== 'chat' && !READ_ONLY_TOOLS.has(name));
 }
 const TOOL_INTENT_GROUPS = [
+  { pattern: /\b(delete|remove|purge|clear)\b.{0,60}\b(messages?|chat|history)\b|\b(messages?|chat)\b.{0,60}\b(delete|remove|purge|clear)\b/iu, names: ['delete_messages'] },
   { pattern: /\b(channel|channels|category|categories|text channel|voice channel|rename channel|delete channel|create channel|channel access)\b|قناة|قنوات|تصنيف|صلاحيات القناة/iu, names: ['list_server_structure', 'create_text_channel', 'delete_text_channel', 'create_channel', 'manage_channel', 'delete_channel', 'set_channel_access'] },
   { pattern: /\b(role|roles|permission|permissions|assign role|remove role|grant role|revoke role|role edit)\b|رتبة|رتب|صلاحيات|اعطاء رتبة|إزالة رتبة/iu, names: ['list_server_structure', 'create_role', 'delete_role', 'edit_role', 'manage_member_role', 'set_channel_access'] },
   { pattern: /\b(kick|ban|unban|timeout|mute|warn|moderate|moderation)\b|طرد|حظر|باند|تايم اوت|كتم|تحذير/iu, names: ['moderate_member'] },
@@ -453,7 +454,10 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     if (isGuildOwner || access.allowedUserIds.includes(String(actorId))) return true;
     try {
       const member = await guild.members.fetch({ user: actorId, force: true });
-      return isAdminMember(member, guild, getGuildConfig, isAdmin);
+      if (isAdminMember(member, guild, getGuildConfig, isAdmin)) return true;
+      // Permission-scoped entry only: validateAction still checks the exact operation and bot permission.
+      return [PermissionFlagsBits.ModerateMembers, PermissionFlagsBits.BanMembers, PermissionFlagsBits.KickMembers, PermissionFlagsBits.ManageMessages, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles]
+        .some(permission => member.permissions?.has?.(permission));
     } catch {
       return false;
     }

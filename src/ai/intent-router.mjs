@@ -1,5 +1,6 @@
 import { AI_TOOL_ALLOWLIST } from './tools.mjs';
 import { extractDuration } from '../../discord-bot/duration.mjs';
+import { createHash } from 'node:crypto';
 
 const PLAN_ACTIONS=new Set(['create_channel','create_text_channel','manage_channel','delete_channel','delete_text_channel','set_channel_access','create_role','edit_role','delete_role','manage_member_role']);
 const PLAN_SCHEMA={type:'object',properties:{steps:{type:'array',minItems:1,maxItems:3,items:{type:'object',properties:{intent:{type:'string',enum:[...PLAN_ACTIONS]},args:{type:'object'}},required:['intent','args'],additionalProperties:false}}},required:['steps'],additionalProperties:false};
@@ -8,7 +9,7 @@ SCHEMAS.set('execute_plan',PLAN_SCHEMA);
 const INTENTS = Object.freeze([
   'get_server_overview', 'get_bot_health', 'get_fleet_rooms', 'list_server_structure',
   'get_member_name_change_audit', 'set_public_chat_access', 'set_owner_auto_confirm',
-  'moderate_member', 'manage_member_role', 'create_channel', 'manage_channel',
+  'moderate_member', 'manage_member_role', 'delete_messages', 'create_channel', 'manage_channel',
   'delete_channel', 'delete_text_channel', 'create_text_channel', 'set_channel_access',
   'edit_role', 'create_role', 'delete_role', 'send_channel_message',
   'send_direct_message', 'send_role_dm_campaign', 'fleet_room_action', 'fleet_host_duel',
@@ -87,6 +88,27 @@ function parseTarget(value, needsDuration = false) {
 
 export function parseFastIntent(input) {
   const text = normalize(input).replace(/^<@!?\d{17,22}>\s*/u, '');
+  const memoryMatch = /^(?:please\s+)?(?:remember|save|store)\s+(?:this|that|the following|in memory)?\s*[:—-]?\s*(.+)$/iu.exec(text);
+  if (memoryMatch) {
+    const content = normalize(memoryMatch[1]).replace(/^["']|["']$/gu, '');
+    if (content.length >= 5 && content.length <= 1000) {
+      const slug = content.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 40) || createHash('sha256').update(content).digest('hex').slice(0, 12);
+      return { intent: 'remember_server_fact', args: { key: 'note-' + slug, content } };
+    }
+  }
+  const arabicMemoryMatch = /^(?:\u0627\u062d\u0641\u0638|\u0627\u0641\u062a\u0643\u0631|\u062a\u0630\u0643\u0631|\u0633\u062c\u0644)\s+(?:(?:\u062f\u0647|\u062f\u064a|\u0627\u0646|\u0625\u0646|\u0639\u0646\u062f\u0643)\s*)?[:—-]?\s*(.+)$/iu.exec(text);
+  if (arabicMemoryMatch) {
+    const content = normalize(arabicMemoryMatch[1]);
+    if (content.length >= 5 && content.length <= 1000) {
+      const slug = content.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 40) || createHash('sha256').update(content).digest('hex').slice(0, 12);
+      return { intent: 'remember_server_fact', args: { key: 'note-' + slug, content } };
+    }
+  }
+  const forgetMatch = /^(?:please\s+)?(?:forget|delete from memory|remove from memory)\s+(?:this|that|the note|the memory)?\s*[:—-]?\s*(.+)$/iu.exec(text);
+  if (forgetMatch) {
+    const key = normalize(forgetMatch[1]).toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 64);
+    if (key.length >= 2) return { intent: 'forget_server_fact', args: { key } };
+  }
   let match = /^(?:please\s+)?(?:turn|switch|set)\s+(?:the\s+)?public\s+chat\s+(off|on|disable|enable)$/iu.exec(text);
   if (match) return { intent: 'set_public_chat_access', args: { enabled: /^(?:on|enable)$/iu.test(match[1]) } };
   if (/^(?:اقفل|عطّل|عطل|وقف)\s+(?:الشات|الدردشة)\s+(?:العام|العامة)$/iu.test(text)) return { intent: 'set_public_chat_access', args: { enabled: false } };
@@ -144,7 +166,7 @@ export function selectReasoningEffort(input, taskClass = classifyAssistantTask(i
 
 export function isLikelyAdminIntent(input) {
   const text = normalize(input);
-  const explicitServerMemoryIntent = /\b(?:remember|save|store)\b.{0,80}\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b|\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b.{0,80}\b(?:remember|save|store)\b|\b(?:forget|delete)\b.{0,80}\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b/iu.test(text);
+  const explicitServerMemoryIntent = /^(?:please\s+)?(?:remember|save|store|forget)\b/iu.test(text) || /\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b/iu.test(text);
   const englishAdministrativeIntent = /\b(?:ban|kick|unban|mute|timeout|role|permission|channel|announce|broadcast|fleet|duel|moderate|delete|create|rename|lock|unlock|nickname|health|diagnostic|status|repair)\b/iu.test(text);
   const arabicAdministrativeIntent = /(?:\u062d\u0638\u0631|\u0627\u062d\u0638\u0631|\u0628\u0627\u0646\u062f|\u0637\u0631\u062f|\u0627\u0637\u0631\u062f|\u0627\u0633\u0643\u062a|\u0645\u064a\u0648\u062a|\u0631\u062a\u0628\u0629|\u0635\u0644\u0627\u062d\u064a\u0629|\u0642\u0646\u0627\u0629|\u0627\u0639\u0644\u0627\u0646|\u0625\u0639\u0644\u0627\u0646|\u062f\u0648\u064a\u0644|\u0631\u0648\u0645|\u063a\u0631\u0641\u0629|\u062a\u062a\u0628\u0639|\u0633\u062c\u0644\u0627\u062a|\u0635\u062d\u0629\s+\u0627\u0644\u0628\u0648\u062a)/u.test(text);
   return englishAdministrativeIntent || arabicAdministrativeIntent || explicitServerMemoryIntent;

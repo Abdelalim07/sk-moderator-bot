@@ -9,6 +9,7 @@ import { resolveNamedEntity, normalizeEntityName, inferChannelName } from './nam
 import { validateCodeChangeProposal, createCodeChangePullRequest, createCodeChangeRollbackPullRequest } from './self-modify.mjs';
 import { verifyExecutedAction } from './verification.mjs';
 import { extractDuration } from '../../discord-bot/duration.mjs';
+import { purgeMessages } from '../../discord-bot/purge.mjs';
 const PLAN_ACTIONS=new Set(['create_channel','create_text_channel','manage_channel','delete_channel','delete_text_channel','set_channel_access','create_role','edit_role','delete_role','manage_member_role']);
 
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
@@ -279,6 +280,14 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
   {
     type: 'function',
     function: {
+      name: 'delete_messages',
+      description: 'Prepare deleting messages from one named text channel. The requester and SK Moderator must both have Manage Messages in that channel. Supports any, links, invites, images, mentions, embeds, bots, humans, or text filters and a count from 1 to 1000. Always requires confirmation.',
+      parameters: { type: 'object', properties: { channel_name: { type: 'string', minLength: 1, maxLength: 100 }, count: { type: 'integer', minimum: 1, maximum: 1000 }, filter: { type: 'string', enum: ['any','links','invites','images','mentions','embeds','bots','humans','text'] } }, required: ['channel_name','count'], additionalProperties: false }
+    }
+  },
+  {
+    type: 'function',
+    function: {
       name: 'send_channel_message',
       description: 'Prepare a channel message. It will not be sent until the requester confirms. Mentions are always disabled.',
       parameters: {
@@ -379,7 +388,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     type: 'function',
     function: {
       name: 'moderate_member',
-      description: 'Prepare kicking, banning, unbanning a previously banned user, timing out or un-timing-out a member, or changing/resetting a nickname. Requires Administrator authorization, Discord permissions, role hierarchy checks, and confirmation.',
+      description: 'Prepare kicking, banning, unbanning a previously banned user, timing out or un-timing-out a member, or changing/resetting a nickname. Requires the exact native Discord permission for the selected operation; Administrator is not required when that specific permission is present. SK Moderator must also have the matching permission. Role hierarchy checks and confirmation still apply.',
       parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name or banned account name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'unban', 'timeout', 'remove_timeout', 'nickname', 'reset_nickname'] }, nickname: { type: 'string', maxLength: 32 }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 1, maximum: 2419200, description: 'Discord timeout length in seconds; accepted from 1 second up to 28 days.' } }, required: ['member_name', 'operation'], additionalProperties: false }
     }
   },
@@ -573,7 +582,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     }
     return { args: { enabled: args.enabled, channelId, channelName: String(channel.name || context.publicChatChannelName || 'ai-chat') }, actor, botMember, config };
   }
-  if (!serverAdmin && !fleetRoomAction) throw new Error('Administrator access is required for this action.');
+  // Authorization is enforced by each action below using its exact Discord permission.
 
   if (action === 'create_channel') {
     if (!actorHasPermission(PermissionFlagsBits.ManageChannels) || !hasPermission(botMember, PermissionFlagsBits.ManageChannels)) {
@@ -811,6 +820,19 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     return { args: { channelId: channel.id, channelName: channel.name }, actor, botMember, config };
   }
 
+  if (action === 'delete_messages') {
+    const channels = collectionValues(guild.channels.cache).filter(channel => channel.isTextBased?.() && channel.messages?.fetch && channel.bulkDelete);
+    const channel = resolveNamed(channels, args.channel_name || args.channelName, 'text channel', item => item.name);
+    if (channel.guildId !== guild.id) throw new Error('Choose a text channel in this server.');
+    if (!channel.permissionsFor(actor)?.has?.(PermissionFlagsBits.ViewChannel) || !channel.permissionsFor(actor)?.has?.(PermissionFlagsBits.ManageMessages)) throw new Error('You need View Channel and Manage Messages in #' + channel.name + '.');
+    if (!channel.permissionsFor(botMember)?.has?.(PermissionFlagsBits.ViewChannel) || !channel.permissionsFor(botMember)?.has?.(PermissionFlagsBits.ManageMessages)) throw new Error('SK Moderator needs View Channel and Manage Messages in #' + channel.name + '.');
+    const count = Number(args.count);
+    if (!Number.isInteger(count) || count < 1 || count > 1000) throw new Error('Message count must be between 1 and 1,000.');
+    const filter = String(args.filter || 'any');
+    if (!['any','links','invites','images','mentions','embeds','bots','humans','text'].includes(filter)) throw new Error('Unsupported message filter.');
+    return { args: { channelId: channel.id, channelName: channel.name, count, filter }, actor, botMember, config };
+  }
+
   if (action === 'create_role') {
     if (!actorHasPermission(PermissionFlagsBits.ManageRoles) || !hasPermission(botMember, PermissionFlagsBits.ManageRoles)) throw new Error('Manage Roles is required for both you and SK Moderator.');
     const name = String(args.name || '').replace(/[\u0000-\u001f\u007f]/gu, ' ').trim().slice(0, 100);
@@ -966,7 +988,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const channel = args.channelId ? await guild.channels.fetch(String(args.channelId), { force: true }) : resolveNamed(collectionValues(guild.channels.cache).filter(item => item.isTextBased?.()), args.channel_name || args.channelName, 'channel');
     if (channel.guildId !== guild.id || !channel.send) throw new Error('Choose a text channel belonging to this server.');
     const actorPermissions = channel.permissionsFor(actor);
-    if (!actorIsOwner && (!actorPermissions?.has(PermissionFlagsBits.ViewChannel) || !actorPermissions?.has(PermissionFlagsBits.ManageMessages))) throw new Error('Your Discord account needs View Channel and Manage Messages in the destination.');
+    if (!actorIsOwner && (!actorPermissions?.has(PermissionFlagsBits.ViewChannel) || !actorPermissions?.has(PermissionFlagsBits.SendMessages) || !actorPermissions?.has(PermissionFlagsBits.ManageMessages))) throw new Error('Your Discord account needs View Channel, Send Messages and Manage Messages in the destination.');
     const botPermissions = channel.permissionsFor(botMember);
     if (!botPermissions?.has(PermissionFlagsBits.ViewChannel) || !botPermissions?.has(PermissionFlagsBits.SendMessages)) throw new Error('SK Moderator needs View Channel and Send Messages in the selected channel.');
     const content = String(args.content || '').replace(/\u0000/gu, '').trim();
@@ -975,6 +997,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'send_direct_message') {
+    if (!serverAdmin) throw new Error('Only the server owner or a native Discord Administrator can send direct messages through SK AI.');
     const member = args.memberId
       ? await guild.members.fetch({ user: String(args.memberId), force: true })
       : await resolveMemberByName(guild, args.member_name || args.memberName);
@@ -988,6 +1011,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'send_role_dm_campaign') {
+    if (!serverAdmin) throw new Error('Only the server owner or a native Discord Administrator can start a role DM campaign.');
     const activeOnly = args.active_only ?? args.activeOnly;
     const personalizeMention = args.personalize_mention ?? args.personalizeMention;
     if (typeof activeOnly !== 'boolean' || typeof personalizeMention !== 'boolean') {
@@ -1031,6 +1055,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'remember_server_fact') {
+    if (!serverAdmin) throw new Error('Only the server owner or a native Discord Administrator can change shared server memory.');
     const key = String(args.key || '').trim().toLowerCase();
     const content = String(args.content || '').replace(/\u0000/gu, '').trim();
     if (!/^[a-z0-9][a-z0-9_-]{1,63}$/u.test(key) || /(member|user|profile|personal|private)/iu.test(key)) throw new Error('Use a neutral server-wide memory key, not a member or personal-data key.');
@@ -1040,6 +1065,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   }
 
   if (action === 'forget_server_fact') {
+    if (!serverAdmin) throw new Error('Only the server owner or a native Discord Administrator can change shared server memory.');
     const key = String(args.key || '').trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{1,63}$/u.test(key) || /(member|user|profile|personal|private)/iu.test(key)) throw new Error('Use a neutral server-wide memory key.');
     if (!db?.hasGuildMemory?.(guild.id, key)) throw new Error('No server memory item exists with that key.');
@@ -1476,6 +1502,12 @@ async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig
     const channel = await guild.channels.fetch(validated.args.channelId, { force: true });
     await channel.delete('SK AI Assistant action confirmed by ' + actorId);
     return { message: 'Deleted channel #' + validated.args.channelName, channelId: validated.args.channelId };
+  }
+  if (item.action === 'delete_messages') {
+    const channel = await guild.channels.fetch(validated.args.channelId, { force: true });
+    const outcome = await purgeMessages(channel, { type: validated.args.filter, count: validated.args.count });
+    if (outcome.failed > 0) throw Object.assign(new Error('Deleted ' + outcome.deleted + ' message(s), but ' + outcome.failed + ' could not be deleted. Do not retry blindly; inspect the channel first.'), { code: 'ERR_PURGE_PARTIAL' });
+    return { message: 'Deleted ' + outcome.deleted + ' message(s) from #' + validated.args.channelName + '.', deleted: outcome.deleted, matched: outcome.matched, scanned: outcome.scanned, channelId: validated.args.channelId };
   }
   if (item.action === 'create_role') {
     const role = await guild.roles.create({ name: validated.args.name, color: validated.args.color, reason: 'SK AI Assistant action confirmed by ' + actorId });

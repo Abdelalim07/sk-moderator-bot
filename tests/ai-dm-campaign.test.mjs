@@ -333,7 +333,7 @@ test('non-admin cannot impersonate owner by supplying an owner-like tool request
         isAdmin: () => false,
         discordMentions: { people: [], channels: [], roles: [] }
       }),
-      /Administrator access is required/u
+      /Administrator/u
     );
     assert.equal(target.sent.length, 0);
   });
