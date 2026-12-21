@@ -275,7 +275,7 @@ export function createWebResearch({
         signal: requestSignal({ signal, deadline }, config.requestTimeoutMs || 10_000)
       });
       if (!response.ok) fail('Jina Reader returned HTTP ' + response.status, 'ERR_JINA_HTTP_' + response.status, response.status);
-      const text = String(await response.text()).slice(0, 9000);
+      const text = String(await response.text()).slice(0, 6000);
       if (!text.trim()) {
         return {
           url: canonicalUrl, canonicalUrl, text: '', read: false, readAt: null,
@@ -286,8 +286,8 @@ export function createWebResearch({
 
       // Prompt Guard 2 has a 512-token context window. Scan bounded, overlapping
       // chunks so an injection later in the extracted page cannot bypass the check.
-      const chunkSize = 1200;
-      const chunkStep = 1040;
+      const chunkSize = 1000;
+      const chunkStep = 880;
       const chunksScanned = [];
       for (let offset = 0; offset < text.length; offset += chunkStep) {
         const chunk = text.slice(offset, offset + chunkSize);
