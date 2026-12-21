@@ -91,12 +91,14 @@ export function isTimedBanRequest(input) {
   const text = normalize(input);
   const ban = /\bban\b/iu.exec(text);
   if (!ban) return false;
+  const banEnd = ban.index + ban[0].length;
+  const dmSuffix = splitBanDmSuffix(text.slice(banEnd));
+  const dmStart = dmSuffix?.dmMessage ? banEnd + dmSuffix.suffixIndex : Number.POSITIVE_INFINITY;
   const durationPattern = /\b\d+\s*(?:mo|months?|mos|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|y|yrs?|years?)\b/giu;
   for (const match of text.matchAll(durationPattern)) {
-    if (match.index <= ban.index) continue;
-    const between = text.slice(ban.index + ban[0].length, match.index);
-    // Do not mistake a separately sequenced follow-up ("ban X and DM in 3s")
-    // for a timed ban. A duration attached to the ban target/reason is rejected.
+    if (match.index <= ban.index || match.index >= dmStart) continue;
+    const between = text.slice(banEnd, match.index);
+    // A duration in the explicitly separated DM body is not a ban expiry.
     if (/\b(?:and|then|after|later)\b/iu.test(between)) continue;
     return true;
   }
@@ -123,7 +125,7 @@ function splitBanDmSuffix(value) {
     if (!match) continue;
     const dmMessage = normalize(match[1]).replace(/^["']|["']$/gu, '').trim();
     if (!dmMessage) return null;
-    return { commandText: normalize(String(value).slice(0, match.index)), dmMessage };
+    return { commandText: normalize(String(value).slice(0, match.index)), dmMessage, suffixIndex: match.index };
   }
   return { commandText: normalize(value), dmMessage: '' };
 }
