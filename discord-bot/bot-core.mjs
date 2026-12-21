@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, Partials, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, ComponentType, ChannelType, PermissionFlagsBits, MessageFlags } from 'discord.js';
+import { Client, AttachmentBuilder, SlashCommandBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, ComponentType, ChannelType, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -21,6 +21,7 @@ import { parseRoleOperations, resolveRoleOperations, roleHierarchyError, applyRo
 import { createAIAssistant, isAIEnabled } from '../src/ai/index.mjs';
 import { getAIConfig } from '../src/ai/config.mjs';
 import { createBotOwnerAuthority } from './bot-owner.mjs';
+import { createDiscordClientOptions } from './client-options.mjs';
 import { THEME, statusTypeFromColor } from './embed-theme.mjs';
 import { statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, shadowKingsTagEmbed, truncateText } from './embed-factory.mjs';
 import { isTagRequest, SHADOW_KINGS_TAG } from './tag-trigger.mjs';
@@ -599,7 +600,7 @@ async function interactionAsMessage(interaction, actorMember) {
   };
 }
 export function createDiscordBot({ onStatus = () => {} } = {}) {
-  const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences, GatewayIntentBits.GuildVoiceStates], partials: [Partials.User, Partials.Message, Partials.Channel] });
+  const client = new Client(createDiscordClientOptions());
   const community = createCommunityManager({ client, dataFile: path.join(dataRoot, 'community.json') });
   let communityAvailable = false;
   const communityReady = community.initialize().then(() => { communityAvailable = true; return true; }).catch(error => {
