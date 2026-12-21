@@ -124,16 +124,16 @@ function splitBanDmSuffix(value) {
   if (emptyMarkers.some(pattern => pattern.test(text))) return null;
   const patterns = [
     /\s+--dm(?:-message)?\s+(.+)$/iu,
-    /\s+(?:and\s+)?(?:dm(?:\s+message)?|direct\s+message)\s*[:=]\s*(.+)$/iu,
+    /\s+and\s+send\s+in\s+(?:his|her|their)\s+dm(?:\s*[:=]\s*|\s+)(.+)$/iu,
     /\s+and\s+send\s+(?:(?:him|her|them)\s+)?(?:this\s+)?(?:dm|direct\s+message)\s*[:=]\s*(.+)$/iu,
-    /\s+and\s+send\s+in\s+(?:his|her|their)\s+dm(?:\s*[:=]\s*|\s+)(.+)$/iu
+    /\s+(?:and\s+)?(?:dm(?:\s+message)?|direct\s+message)\s*[:=]\s*(.+)$/iu
   ];
   for (const pattern of patterns) {
-    const match = pattern.exec(String(value || ''));
+    const match = pattern.exec(text);
     if (!match) continue;
     const dmMessage = normalize(match[1]).replace(/^["']|["']$/gu, '').trim();
     if (!dmMessage) return null;
-    return { commandText: normalize(String(value).slice(0, match.index)), dmMessage, suffixIndex: match.index };
+    return { commandText: normalize(text.slice(0, match.index)), dmMessage, suffixIndex: match.index };
   }
   return { commandText: normalize(value), dmMessage: '' };
 }
