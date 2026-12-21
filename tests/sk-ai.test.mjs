@@ -2189,16 +2189,19 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
     durationSeconds: 6,
   }), context);
   assert.equal(ban.status, 'awaiting_confirmation');
-  assert.equal(Object.hasOwn(ban.pendingAction.args, 'durationSeconds'), false);
-
+  let confirmedBanArgs;
   const confirmedBan = await confirmPendingAction({
     id: ban.pendingAction.id,
     guildId: guild.id,
     requesterId: actor.id,
     authorize: async () => ({ ok: true }),
-    execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} }),
+    execute: item => {
+      confirmedBanArgs = item.args;
+      return executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} });
+    },
   });
   assert.equal(confirmedBan.ok, true);
+  assert.equal(Object.hasOwn(confirmedBanArgs, 'durationSeconds'), false);
   assert.deepEqual(appliedBan, { reason: 'SK AI moderation action', deleteMessageSeconds: 0 });
   assert.equal(appliedTimeout?.expiry instanceof Date, true, 'ban must not route through the timeout API');
 
