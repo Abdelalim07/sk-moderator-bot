@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildHealthResponse } from '../discord-bot/health.mjs';
+import { buildHealthResponse, resolveReleaseCommitSha } from '../discord-bot/health.mjs';
 
 test('readiness rejects startup, missing-token and reconnecting bot states', () => {
   for (const botState of [
@@ -50,4 +50,16 @@ test('health exposes disabled, initializing and failed AI states without changin
     assert.equal(result.statusCode, 200);
     assert.deepEqual(result.body.aiState, aiState);
   }
+});
+
+test('release health identity prefers Wispbyte SHA and validates fallbacks', () => {
+  const a = 'a'.repeat(40);
+  const b = 'b'.repeat(40);
+  const c = 'c'.repeat(40);
+  assert.equal(resolveReleaseCommitSha({ SK_RELEASE_SHA: a, GITHUB_SHA: b }), a);
+  assert.equal(resolveReleaseCommitSha({ GITHUB_SHA: b }), b);
+  assert.equal(resolveReleaseCommitSha({ RAILWAY_GIT_COMMIT_SHA: c }), c);
+  assert.equal(resolveReleaseCommitSha({ SK_RELEASE_SHA: 'not-a-sha', GITHUB_SHA: b }), b);
+  assert.equal(resolveReleaseCommitSha({ SK_RELEASE_SHA: 'a'.repeat(39) }), null);
+  assert.equal(resolveReleaseCommitSha({}), null);
 });

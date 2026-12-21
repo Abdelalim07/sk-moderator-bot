@@ -22,8 +22,9 @@
 3. The current `server.mjs` loads the root `.env` before importing application modules, so module-level AI configuration sees the values.
 4. Keep Wispbyte's assigned port intact. The server binds to `SERVER_PORT` first, then `PORT`, and only then falls back to 3000. Do not replace the host-assigned port with an assumed value.
 5. Set `SK_AI_ENABLED=true` only after at least one inference provider is configured. Restart the server after changing environment variables.
-6. Check the host's public `/health` endpoint. Require `bot.ready=true`, `aiState.enabled=true`, and `aiState.status=ready`. Then check `/ready` returns HTTP 200. An `aiState.status=error` value means the bot can be online while the AI provider/module is not healthy.
-7. Mention the bot in a private test channel and send a harmless question. The public channel still requires a mention unless the authorized owner/admin explicitly opts in to unprompted replies.
+6. Set **SK_RELEASE_SHA** in Wispbyte Startup -> Environment Variables to the full 40-character Git commit SHA being deployed. The /health and /ready endpoints then report it as commitSha; GITHUB_SHA and the historical RAILWAY_GIT_COMMIT_SHA are accepted as fallbacks. Update this variable on every release so production version checks remain exact.
+7. Check the host's public `/health` endpoint. Require `bot.ready=true`, `aiState.enabled=true`, and `aiState.status=ready`. Then check `/ready` returns HTTP 200. An `aiState.status=error` value means the bot can be online while the AI provider/module is not healthy.
+8. Mention the bot in a private test channel and send a harmless question. The public channel still requires a mention unless the authorized owner/admin explicitly opts in to unprompted replies.
 
 ## Existing persistent storage
 
