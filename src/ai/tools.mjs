@@ -426,8 +426,8 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     type: 'function',
     function: {
       name: 'moderate_member',
-      description: 'Prepare kicking, banning, unbanning a previously banned user, timing out or un-timing-out a member, or changing/resetting a nickname. Requires the exact native Discord permission for the selected operation; Administrator is not required when that specific permission is present. SK Moderator must also have the matching permission. Role hierarchy checks and confirmation still apply.',
-      parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name or banned account name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'unban', 'timeout', 'remove_timeout', 'nickname', 'reset_nickname'] }, nickname: { type: 'string', maxLength: 32 }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 1, maximum: 2419200, description: 'Discord timeout length in seconds; accepted from 1 second up to 28 days.' } }, required: ['member_name', 'operation'], additionalProperties: false }
+      description: 'Prepare kicking, banning (optionally with a custom DM sent after a successful ban), unbanning a previously banned user, timing out or un-timing-out a member, or changing/resetting a nickname. Requires the exact native Discord permission for the selected operation; Administrator is not required when that specific permission is present. SK Moderator must also have the matching permission. Role hierarchy checks and confirmation still apply.',
+      parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name or banned account name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'unban', 'timeout', 'remove_timeout', 'nickname', 'reset_nickname'] }, nickname: { type: 'string', maxLength: 32 }, reason: { type: 'string', maxLength: 300 }, dm_message: { type: 'string', maxLength: 1800, description: 'Optional custom direct-message text, sent only after a successful ban; mention parsing is disabled.' }, duration_seconds: { type: 'integer', minimum: 1, maximum: 2419200, description: 'Discord timeout length in seconds; accepted from 1 second up to 28 days.' } }, required: ['member_name', 'operation'], additionalProperties: false }
     }
   },
   {
@@ -890,6 +890,13 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
 
   if (action === 'moderate_member') {
     const operation = String(args.operation || '');
+    const hasDmMessage = Object.hasOwn(args, 'dm_message') || Object.hasOwn(args, 'dmMessage');
+    const rawDmMessage = args.dm_message ?? args.dmMessage;
+    if (hasDmMessage && operation !== 'ban') throw new Error('A custom DM message is only supported for a ban.');
+    if (hasDmMessage && typeof rawDmMessage !== 'string') throw new Error('The custom ban DM message must be plain text.');
+    const dmMessage = hasDmMessage ? rawDmMessage.replace(/\u0000/gu, '').trim() : '';
+    if (hasDmMessage && !dmMessage) throw new Error('The custom ban DM message cannot be empty.');
+    if (dmMessage.length > 1800) throw new Error('The custom ban DM message must be at most 1800 characters.');
     const permissions = {
       kick: PermissionFlagsBits.KickMembers,
       ban: PermissionFlagsBits.BanMembers,
@@ -939,7 +946,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       if (!Number.isSafeInteger(requestedDurationSeconds) || requestedDurationSeconds < 1 || requestedDurationSeconds > 2_419_200) throw new Error('Timeout duration must be a whole number of seconds from 1 to 2,419,200 (28 days).');
       durationSeconds = requestedDurationSeconds;
     }
-    return { args: { memberId: member.id, memberLabel: member.displayName, operation, reason, durationSeconds }, actor, botMember, config };
+    return { args: { memberId: member.id, memberLabel: member.displayName, operation, reason, durationSeconds, ...(dmMessage ? { dmMessage } : {}) }, actor, botMember, config };
   }
 
   if (action === 'fleet_host_duel') {
@@ -1580,8 +1587,34 @@ async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig
     else if (operation === 'remove_timeout') await member.timeout(null, reason);
     else if (operation === 'nickname' || operation === 'reset_nickname') await member.setNickname(validated.args.nickname, reason);
     else throw new Error('Unsupported member moderation operation.');
+    let dmStatus;
+    if (operation === 'ban' && validated.args.dmMessage) {
+      if (validated.config?.dmPunishments === false || validated.config?.commands?.ban?.dm === false) {
+        dmStatus = 'disabled';
+      } else if (typeof member.user?.send !== 'function') {
+        dmStatus = 'unavailable';
+      } else {
+        try {
+          await member.user.send({
+            content: validated.args.dmMessage,
+            allowedMentions: { parse: [], users: [], roles: [], repliedUser: false }
+          });
+          dmStatus = 'sent';
+        } catch (error) {
+          dmStatus = Number(error?.code ?? error?.rawError?.code) === 50007 ? 'recipient-unavailable' : 'failed';
+        }
+      }
+    }
     const durationSuffix = operation === 'timeout' ? ' for ' + validated.args.durationSeconds + ' seconds' : '';
-    return { message: operation + ' applied to ' + validated.args.memberLabel + durationSuffix, memberId: validated.args.memberId };
+    const dmSuffix = dmStatus === 'sent' ? ' Custom DM sent.'
+      : dmStatus === 'disabled' ? ' Custom DM disabled by server settings.'
+      : dmStatus === 'recipient-unavailable' ? ' Custom DM not delivered (recipient DMs closed).'
+      : dmStatus === 'unavailable' || dmStatus === 'failed' ? ' Custom DM was not delivered.' : '';
+    return {
+      message: operation + ' applied to ' + validated.args.memberLabel + durationSuffix + dmSuffix,
+      memberId: validated.args.memberId,
+      ...(dmStatus ? { dmStatus } : {})
+    };
   }
   if (item.action === 'fleet_host_duel') {
     const room = await fleetHostDuel({ preset: validated.args.preset, channelName: validated.args.channelName, guildId: guild.id, discordUserId: actorId, requestId: item.id });

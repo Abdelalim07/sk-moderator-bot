@@ -91,12 +91,14 @@ export function isTimedBanRequest(input) {
   const text = normalize(input);
   const ban = /\bban\b/iu.exec(text);
   if (!ban) return false;
+  const banEnd = ban.index + ban[0].length;
+  const dmSuffix = splitBanDmSuffix(text.slice(banEnd));
+  const dmStart = dmSuffix?.dmMessage ? banEnd + dmSuffix.suffixIndex : Number.POSITIVE_INFINITY;
   const durationPattern = /\b\d+\s*(?:mo|months?|mos|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|y|yrs?|years?)\b/giu;
   for (const match of text.matchAll(durationPattern)) {
-    if (match.index <= ban.index) continue;
-    const between = text.slice(ban.index + ban[0].length, match.index);
-    // Do not mistake a separately sequenced follow-up ("ban X and DM in 3s")
-    // for a timed ban. A duration attached to the ban target/reason is rejected.
+    if (match.index <= ban.index || match.index >= dmStart) continue;
+    const between = text.slice(banEnd, match.index);
+    // A duration in the explicitly separated DM body is not a ban expiry.
     if (/\b(?:and|then|after|later)\b/iu.test(between)) continue;
     return true;
   }
@@ -111,6 +113,31 @@ export function explicitTimeoutDurationSeconds(input) {
   if (!parsed) throw new Error('The explicit timeout duration could not be parsed. Use 3s, 10m, 2h, or 1d.');
   return parsed.milliseconds / 1_000;
 }
+function splitBanDmSuffix(value) {
+  const text = String(value || '');
+  const emptyMarkers = [
+    /\s+--dm(?:-message)?\s*$/iu,
+    /\s+(?:and\s+)?(?:dm(?:\s+message)?|direct\s+message)\s*[:=]?\s*$/iu,
+    /\s+and\s+send\s+(?:(?:him|her|them)\s+)?(?:this\s+)?(?:dm|direct\s+message)\s*[:=]?\s*$/iu,
+    /\s+and\s+send\s+in\s+(?:his|her|their)\s+dm\s*$/iu
+  ];
+  if (emptyMarkers.some(pattern => pattern.test(text))) return null;
+  const patterns = [
+    /\s+--dm(?:-message)?\s+(.+)$/iu,
+    /\s+and\s+send\s+in\s+(?:his|her|their)\s+dm(?:\s*[:=]\s*|\s+)(.+)$/iu,
+    /\s+and\s+send\s+(?:(?:him|her|them)\s+)?(?:this\s+)?(?:dm|direct\s+message)\s*[:=]\s*(.+)$/iu,
+    /\s+(?:and\s+)?(?:dm(?:\s+message)?|direct\s+message)\s*[:=]\s*(.+)$/iu
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(text);
+    if (!match) continue;
+    const dmMessage = normalize(match[1]).replace(/^["']|["']$/gu, '').trim();
+    if (!dmMessage) return null;
+    return { commandText: normalize(text.slice(0, match.index)), dmMessage, suffixIndex: match.index };
+  }
+  return { commandText: normalize(value), dmMessage: '' };
+}
+
 export function parseFastIntent(input) {
   const text = normalize(input).replace(/^<@!?\d{17,22}>\s*/u, '');
   const memoryMatch = /^(?:please\s+)?(?:remember|save|store)\s+(?:this|that|the following|in memory)?\s*[:—-]?\s*(.+)$/iu.exec(text);
@@ -158,11 +185,16 @@ export function parseFastIntent(input) {
     match = command.re.exec(text);
     if (!match) continue;
     const operation = command.operation || command.names[match[1].toLowerCase()];
-    const parsed = parseTarget(match[command.operation ? 1 : 2], operation === 'timeout');
+    const dmSuffix = operation === 'ban'
+      ? splitBanDmSuffix(match[command.operation ? 1 : 2])
+      : { commandText: match[command.operation ? 1 : 2], dmMessage: '' };
+    if (!dmSuffix) return null;
+    const parsed = parseTarget(dmSuffix.commandText, operation === 'timeout');
     if (!parsed) return null;
     return { intent: 'moderate_member', args: {
       member_name: parsed.target, operation, reason: parsed.reason,
-      ...(operation === 'timeout' ? { duration_seconds: parsed.durationSeconds } : {})
+      ...(operation === 'timeout' ? { duration_seconds: parsed.durationSeconds } : {}),
+      ...(operation === 'ban' && dmSuffix.dmMessage ? { dm_message: dmSuffix.dmMessage } : {})
     } };
   }
   return null;

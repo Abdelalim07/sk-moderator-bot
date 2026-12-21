@@ -65,7 +65,7 @@ function describeAction(action, args) {
   if (action === 'moderate_member') {
     const operation = String(args.operation || 'moderate');
     const target = args.memberLabel || args.memberId;
-    return operation + ' member ' + target + (operation === 'timeout' ? ' for ' + formatDuration(args.durationSeconds) : '');
+    return operation + ' member ' + target + (operation === 'timeout' ? ' for ' + formatDuration(args.durationSeconds) : '') + (args.dmMessage ? ' and send a custom DM notice' : '');
   }
   if (action === 'fleet_host_duel') return 'Host private SK Duel room in ' + (args.regionName || args.preset) + (args.channelName ? ' named ' + args.channelName : '');
   if (action === 'fleet_room_action') return 'Fleet room ' + (args.roomName || args.roomId) + ': ' + args.fleetAction;
