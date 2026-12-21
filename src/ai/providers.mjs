@@ -724,6 +724,23 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       refillPerSecond: Number(config.providerBucketRefillPerSecond) >= 0 ? config.providerBucketRefillPerSecond : 2
     })
   ]));
+  // Prompt Guard can scan one page as several bounded chunks. Give this
+  // lightweight classifier a separate shared limiter so chunk scans do not
+  // consume the ordinary chat-completion burst allowance.
+  const promptGuardBucket = createTokenBucket({ capacity: 8, refillPerSecond: 4 });
+
+  function reservePromptGuardSlot() {
+    const reservation = promptGuardBucket.reserve();
+    if (!reservation.allowed) {
+      const error = new Error('Prompt Guard local request-rate limit reached.');
+      error.code = 'ERR_PROVIDER_LOCAL_RATE_LIMIT';
+      throw error;
+    }
+    return {
+      rollback: () => promptGuardBucket.rollback(reservation),
+      commit: () => promptGuardBucket.commit(reservation)
+    };
+  }
 
   function reserveProviderSlot(provider) {
     const bucket = providerBuckets.get(provider);
@@ -1055,7 +1072,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       let providerSlot = null;
       let requestSent = false;
       try {
-        providerSlot = reserveProviderSlot('groq');
+        providerSlot = reservePromptGuardSlot();
         const reservation = reserveGroqRequest(db, estimateTokens(messages, 32), config);
         if (!reservation.allowed) {
           providerSlot.rollback();
