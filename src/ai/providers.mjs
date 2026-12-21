@@ -1158,7 +1158,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         directPromptGuardModelSupported = true;
         return direct;
       }
-      if (direct.reason === 'model_unavailable') directPromptGuardModelSupported = false;
+      if (['model_unavailable', 'unknown_classifier_label', 'authentication', 'rate_limit'].includes(direct.reason)) directPromptGuardModelSupported = false;
     }
 
     const gateway = await ensureCloudflarePromptGuardGateway();
