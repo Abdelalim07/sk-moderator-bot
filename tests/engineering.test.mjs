@@ -380,10 +380,18 @@ test('provider probe waiters remain queued through a retryable failure until the
 });
 
 test('provider probe waiters time out without releasing the active probe lease', async () => {
-  const health = createProviderHealth({ probeTimeoutMs: 5_000 });
-  health.canAttempt('groq', 1_000);
+  let now = 1_000;
+  const health = createProviderHealth({
+    failureThreshold: 1,
+    cooldownMs: 1_000,
+    probeTimeoutMs: 5_000,
+    now: () => now
+  });
+  health.recordFailure('groq', 10, { category: 'transient_http', status: 503 }, now);
+  now = 2_001;
+  assert.deepEqual(health.canAttempt('groq', now), { allowed: true, state: 'HALF_OPEN' });
   assert.equal(await health.waitForProbe('groq', 5), false);
-  assert.deepEqual(health.canAttempt('groq', 1_001), {
+  assert.deepEqual(health.canAttempt('groq', now + 1), {
     allowed: false,
     state: 'HALF_OPEN',
     reason: 'probe_in_flight'
