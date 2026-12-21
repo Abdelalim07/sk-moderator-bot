@@ -466,7 +466,8 @@ test('SK Moderator system instruction and language detection match the community
   assert.match(SYSTEM_INSTRUCTION, /You are SK Moderator/u);
   assert.match(SYSTEM_INSTRUCTION, /Starblast gamer/u);
   assert.match(SYSTEM_INSTRUCTION, /few-shot style calibration/iu);
-  assert.match(SYSTEM_INSTRUCTION, /Never claim to be human/u);\n  assert.match(SYSTEM_INSTRUCTION, /explicitly requests a list.*complete requested structure and count/iu);
+  assert.match(SYSTEM_INSTRUCTION, /Never claim to be human/u);
+  assert.match(SYSTEM_INSTRUCTION, /explicitly requests a list.*complete requested structure and count/iu);
   assert.equal(detectAssistantLanguage('gg 1v1 bro'), 'en');
   assert.equal(detectAssistantLanguage('ты не вывез'), 'ru');
   assert.equal(detectAssistantLanguage('kanka boş yapma'), 'tr');
