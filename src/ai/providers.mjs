@@ -4,7 +4,7 @@ import { createProviderHealth, createTokenBucket } from './engineering.mjs';
 
 const DEFAULT_TASK_AFFINITY = Object.freeze({ groq: 0.5, cloudflare: 0.5 });
 const TASK_AFFINITY = Object.freeze({
-  casual: Object.freeze({ groq: 0.48, cloudflare: 0.62 }),
+  casual: Object.freeze({ groq: 0.58, cloudflare: 0.52 }),
   multilingual: Object.freeze({ groq: 0.52, cloudflare: 0.60 }),
   technical: Object.freeze({ groq: 0.66, cloudflare: 0.50 }),
   administration: Object.freeze({ groq: 0.66, cloudflare: 0.50 }),
