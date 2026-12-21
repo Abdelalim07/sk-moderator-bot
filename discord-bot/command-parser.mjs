@@ -26,8 +26,15 @@ export function parseCommand(content, config = {}, builtInAliases = {}) {
     const token = parts.shift();
     if (!token || !ALIAS_PATTERN.test(token)) return null;
     const owner = customAliasOwner(token, config.aliases);
-    if (!owner || !Object.hasOwn(builtInAliases, owner)) return null;
-    return { name: owner, args: parts, source: 'custom-alias', prefixed: false };
+    if (owner && Object.hasOwn(builtInAliases, owner)) {
+      return { name: owner, args: parts, source: 'custom-alias', prefixed: false };
+    }
+    const builtIn = Object.entries(builtInAliases).find(([name, values]) =>
+      String(name).toLocaleLowerCase('en-US') !== token.toLocaleLowerCase('en-US') &&
+      values.some(value => String(value).toLocaleLowerCase('en-US') === token.toLocaleLowerCase('en-US'))
+    )?.[0];
+    if (!builtIn) return null;
+    return { name: builtIn, args: parts, source: 'built-in-alias', prefixed: false };
   }
   const parts = tokenizeCommand(text.slice(prefix.length).trim());
   const raw = parts.shift()?.toLocaleLowerCase('en-US');

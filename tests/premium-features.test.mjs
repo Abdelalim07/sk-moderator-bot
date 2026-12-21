@@ -5,7 +5,7 @@ import { buildAllowedMentions, mentionIdsFromText, parseAnnouncementArgs, mentio
 import { formatDuration, gameDurationLabel, isDeliveryComplete, normalizePlayerName, isValidTrackerName, normalizeRooms, trackerDestinations, trackerSessionExpired } from '../discord-bot/tracker-core.mjs';
 import { isAdmin, isModerator } from '../discord-bot/policy.mjs';
 
-const commands = { clear: ['clear', 'مسح'], track: ['track'], announce: ['announce', 'broadcast'] };
+const commands = { clear: ['clear', 'مسح'], track: ['track'], announce: ['announce', 'broadcast'], role: ['role', 'give'], newgamedetect: ['newgamedetect', 'newdetect'] };
 
 test('prefix-free and prefixed custom aliases share the same command mapping', () => {
   const config = { prefix: '!', aliases: { clear: ['Cls'] } };
@@ -15,6 +15,9 @@ test('prefix-free and prefixed custom aliases share the same command mapping', (
   assert.deepEqual(parseCommand('!clear 5', config, commands), { name: 'clear', args: ['5'], source: 'prefix', prefixed: true });
   assert.equal(parseCommand('hello everyone', config, commands), null);
   assert.equal(parseCommand('clear 5', config, commands), null);
+  assert.deepEqual(parseCommand('give @user +Verified', config, commands), { name: 'role', args: ['@user', '+Verified'], source: 'built-in-alias', prefixed: false });
+  assert.deepEqual(parseCommand('newdetect on channel #alerts @here', config, commands), { name: 'newgamedetect', args: ['on', 'channel', '#alerts', '@here'], source: 'built-in-alias', prefixed: false });
+  assert.equal(parseCommand('role @user +Verified', config, commands), null);
 });
 
 test('custom alias add/remove rejects built-in and duplicate aliases', () => {
