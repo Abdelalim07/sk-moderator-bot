@@ -3963,7 +3963,7 @@ test('concurrent AI turns wait for the complete half-open Groq probe and then co
         await retryGate;
       },
       fetchImpl: async url => {
-        assert.match(String(url), /api\\.groq\\.com/u);
+        assert.match(String(url), /api\.groq\.com/u);
         groqCalls += 1;
         if (groqCalls === 1) return Response.json({ error: { message: 'temporary probe failure' } }, { status: 503 });
         return success(groqCalls === 2 ? 'probe recovered' : 'queued request completed');
