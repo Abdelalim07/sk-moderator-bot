@@ -427,7 +427,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'moderate_member',
       description: 'Prepare kicking, banning (optionally with a custom DM sent after a successful ban), unbanning a previously banned user, timing out or un-timing-out a member, or changing/resetting a nickname. Requires the exact native Discord permission for the selected operation; Administrator is not required when that specific permission is present. SK Moderator must also have the matching permission. Role hierarchy checks and confirmation still apply.',
-      parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name or banned account name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'unban', 'timeout', 'remove_timeout', 'nickname', 'reset_nickname'] }, nickname: { type: 'string', maxLength: 32 }, reason: { type: 'string', maxLength: 300 }, dm_message: { type: 'string', maxLength: 1800, description: 'Optional custom direct-message text, sent only after a successful ban; mention parsing is disabled.' }, duration_seconds: { type: 'integer', minimum: 1, maximum: 2419200, description: 'Discord timeout length in seconds; accepted from 1 second up to 28 days.' } }, required: ['member_name', 'operation'], additionalProperties: false }
+      parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name or banned account name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'unban', 'timeout', 'remove_timeout', 'nickname', 'reset_nickname'] }, nickname: { type: 'string', maxLength: 32 }, reason: { type: 'string', maxLength: 300 }, dm_message: { type: 'string', maxLength: 1800, description: 'Optional custom direct-message text, sent only after a successful ban; mention parsing is disabled.' }, duration_seconds: { type: 'integer', minimum: 1, maximum: 2419200, description: 'Only provide this when operation is timeout. Omit it entirely for ban, kick, unban, nickname, or any other operation.' } }, required: ['member_name', 'operation'], additionalProperties: false }
     }
   },
   {
@@ -934,11 +934,17 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const reason = String(args.reason || 'SK AI moderation action').replace(/[\r\n\u0000]/gu, ' ').slice(0, 300);
     const snakeCaseDuration = args.duration_seconds;
     const camelCaseDuration = args.durationSeconds;
-    if (snakeCaseDuration !== undefined && camelCaseDuration !== undefined && snakeCaseDuration !== camelCaseDuration) {
+    if (operation === 'timeout' && snakeCaseDuration !== undefined && camelCaseDuration !== undefined && snakeCaseDuration !== camelCaseDuration) {
       throw new Error('Conflicting timeout duration values were supplied. Prepare the action again.');
     }
-    const requestedDurationSeconds = snakeCaseDuration ?? camelCaseDuration;
-    if (operation !== 'timeout' && (requestedDurationSeconds !== undefined || extractDuration(reason))) {
+    // The shared moderation schema includes duration_seconds for timeouts. Some
+    // classifiers also populate it for other operations; ignore that stray field.
+    // Explicit timed-ban wording is rejected against the original prompt before routing,
+    // and a duration embedded in the ban reason still fails closed here.
+    const requestedDurationSeconds = operation === 'timeout'
+      ? snakeCaseDuration ?? camelCaseDuration
+      : undefined;
+    if (operation !== 'timeout' && extractDuration(reason)) {
       throw new Error('Only member timeouts accept a duration. Ban is permanent; timed-ban expiry is not configured.');
     }
     let durationSeconds = 600;
@@ -946,7 +952,19 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       if (!Number.isSafeInteger(requestedDurationSeconds) || requestedDurationSeconds < 1 || requestedDurationSeconds > 2_419_200) throw new Error('Timeout duration must be a whole number of seconds from 1 to 2,419,200 (28 days).');
       durationSeconds = requestedDurationSeconds;
     }
-    return { args: { memberId: member.id, memberLabel: member.displayName, operation, reason, durationSeconds, ...(dmMessage ? { dmMessage } : {}) }, actor, botMember, config };
+    return {
+      args: {
+        memberId: member.id,
+        memberLabel: member.displayName,
+        operation,
+        reason,
+        ...(operation === 'timeout' ? { durationSeconds } : {}),
+        ...(dmMessage ? { dmMessage } : {})
+      },
+      actor,
+      botMember,
+      config
+    };
   }
 
   if (action === 'fleet_host_duel') {
