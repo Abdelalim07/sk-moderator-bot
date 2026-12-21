@@ -7,6 +7,20 @@ const ACTION_ALLOWLIST = new Set([
   'fleet_room_action', 'fleet_stop_room', 'fleet_host_duel', 'create_code_change_pr', 'create_self_repair_pr', 'rollback_code_change_pr', 'set_public_chat_access', 'execute_plan'
 ]);
 
+function formatDuration(seconds) {
+  let remaining = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0;
+  const units = [[86_400, 'day'], [3_600, 'hour'], [60, 'minute'], [1, 'second']];
+  const parts = [];
+  for (const [size, label] of units) {
+    const amount = Math.floor(remaining / size);
+    if (amount > 0) {
+      parts.push(amount + ' ' + label + (amount === 1 ? '' : 's'));
+      remaining %= size;
+    }
+  }
+  return parts.join(' ') || '0 seconds';
+}
+
 function digest(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
@@ -48,7 +62,11 @@ function describeAction(action, args) {
   if (action === 'delete_role') return 'Delete Discord role ' + (args.roleName || args.roleId);
   if (action === 'delete_messages') return 'Delete up to ' + args.count + ' ' + args.filter + ' message(s) from #' + args.channelName;
   if (action === 'delete_text_channel') return 'Delete channel #' + (args.channelName || args.channelId);
-  if (action === 'moderate_member') return String(args.operation || 'moderate') + ' member ' + (args.memberLabel || args.memberId);
+  if (action === 'moderate_member') {
+    const operation = String(args.operation || 'moderate');
+    const target = args.memberLabel || args.memberId;
+    return operation + ' member ' + target + (operation === 'timeout' ? ' for ' + formatDuration(args.durationSeconds) : '');
+  }
   if (action === 'fleet_host_duel') return 'Host private SK Duel room in ' + (args.regionName || args.preset) + (args.channelName ? ' named ' + args.channelName : '');
   if (action === 'fleet_room_action') return 'Fleet room ' + (args.roomName || args.roomId) + ': ' + args.fleetAction;
   if (action === 'fleet_stop_room') return 'Stop Fleet room ' + (args.roomName || args.roomId);

@@ -315,7 +315,7 @@ function responseContent(result) {
     return conciseLines(result.content, 1900, maxLines);
   }
   const description = cleanPrompt(result.pendingAction.description, 300);
-  return 'Prepared — no change has been made yet. Confirm: ' + description + ' (expires in 2 minutes).';
+  return 'Prepared — no change has been made yet. Confirm: ' + description + ' (confirmation expires in 2 minutes).';
 }
 
 function isAdminMember(member, guild, getGuildConfig, isAdmin) {
