@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createEmbed, statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, modActionEmbed, shadowKingsTagEmbed, EMBED_LIMITS } from '../discord-bot/embed-factory.mjs';
+import { createEmbed, statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, modActionEmbed, shadowKingsTagEmbed, SHADOW_KINGS_ECP_IMAGE_URL, EMBED_LIMITS } from '../discord-bot/embed-factory.mjs';
 import { THEME } from '../discord-bot/embed-theme.mjs';
 
 function textLength(embed) {
@@ -93,7 +93,8 @@ test('Shadow Kings tag embed presents the exact copy-paste tag with branded styl
   assert.equal(card.author.name, 'SHADOW KINGS • CLAN IDENTITY');
   assert.equal(card.author.icon_url, 'https://cdn.example/avatar.png');
   assert.equal(card.footer.text, 'Ѕᴋ↝  •  ONE IDENTITY. ONE KINGDOM.');
-  assert.equal(card.thumbnail.url, 'https://cdn.example/avatar.png');
+  assert.equal(card.thumbnail.url, SHADOW_KINGS_ECP_IMAGE_URL);
+  assert.equal(card.footer.icon_url, 'https://cdn.example/avatar.png');
 
   const copyField = card.fields.find(field => field.name === 'COPY & PASTE');
   assert.ok(copyField, 'the embed includes a dedicated copy-and-paste field');

@@ -90,6 +90,7 @@ export function statusEmbed(type, title, description, {
   client,
   fields = [],
   thumbnail = false,
+  thumbnailURL,
   footer,
   authorName,
 } = {}) {
@@ -102,7 +103,7 @@ export function statusEmbed(type, title, description, {
     color: palette,
     authorName: authorName || 'SK MODERATOR • SHADOW KINGS',
     iconURL: avatar,
-    thumbnailURL: thumbnail ? avatar : undefined,
+    thumbnailURL: thumbnailURL ?? (thumbnail ? avatar : undefined),
     footerIconURL: avatar,
     footer: footer || 'Dev by Abdelalim • ' + build,
     fields,
@@ -172,6 +173,8 @@ export function modActionEmbed({ action, target, moderator, reason, duration, ca
 
 export const EMBED_LIMITS = LIMITS;
 
+export const SHADOW_KINGS_ECP_IMAGE_URL = 'https://raw.githubusercontent.com/Abdelalim07/sk-moderator-bot/master/assets/shadow-kings-ecp.png';
+
 export function shadowKingsTagEmbed(client) {
   return statusEmbed(
     'primary',
@@ -179,7 +182,7 @@ export function shadowKingsTagEmbed(client) {
     '👑 Wear the Shadow Kings identity with pride.\nCopy the exact tag below and add it to your in-game name.',
     {
       client,
-      thumbnail: true,
+      thumbnailURL: SHADOW_KINGS_ECP_IMAGE_URL,
       authorName: 'SHADOW KINGS • CLAN IDENTITY',
       footer: 'Ѕᴋ↝  •  ONE IDENTITY. ONE KINGDOM.',
       fields: [
