@@ -184,6 +184,18 @@ export function isVerifiedGameUrl(value) {
   }
 }
 
+/**
+ * Extracts a verified room URL from the tracker embed's GAME LINK field.
+ * The copy button deliberately reads the embed, not user-controlled button data.
+ */
+export function extractVerifiedGameLink(fieldValue) {
+  const text = String(fieldValue || '').trim();
+  const prefix = '[Open Game Room](';
+  if (!text.startsWith(prefix) || !text.endsWith(')')) return null;
+  const url = text.slice(prefix.length, -1);
+  return isVerifiedGameUrl(url) ? url : null;
+}
+
 export const DEFAULT_TRACKER_CHANNEL_ID = '1580179966505787404';
 
 export function trackerDestinationChannelId(tracker, guildConfig = {}) {

@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getState, guildConfig, persist, addLog, dataRoot, closeStateStore } from './storage.mjs';
 import { startTracker } from './tracker.mjs';
-import { normalizePlayerName, isValidTrackerName } from './tracker-core.mjs';
+import { normalizePlayerName, isValidTrackerName, extractVerifiedGameLink } from './tracker-core.mjs';
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
@@ -1078,6 +1078,29 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
   };
   client.on('interactionCreate', async interaction => {
+    if (interaction.isButton?.() && interaction.customId === 'sk-tracker-copy-link') {
+      const gameLinkField = interaction.message?.embeds
+        ?.flatMap(card => card.fields || [])
+        .find(field => field.name === 'GAME LINK');
+      const gameUrl = extractVerifiedGameLink(gameLinkField?.value);
+      const payload = gameUrl
+        ? {
+            content: 'Copy the game link below:',
+            allowedMentions: { parse: [] },
+            flags: MessageFlags.Ephemeral,
+          }
+        : {
+            content: 'This tracker notice does not contain a verified game link.',
+            allowedMentions: { parse: [] },
+            flags: MessageFlags.Ephemeral,
+          };
+      if (gameUrl) {
+        const fence = String.fromCharCode(96).repeat(3);
+        payload.content += '\n' + fence + '\n' + gameUrl + '\n' + fence;
+      }
+      await interaction.reply(payload).catch(() => {});
+      return;
+    }
     if (interaction.isButton?.() && (interaction.customId.startsWith('sk-repair-fix:') || interaction.customId.startsWith('sk-repair-approve:') || interaction.customId.startsWith('sk-repair-reject:'))) {
       if (aiAssistant) {
         try { await aiAssistant.handleInteraction(interaction); }

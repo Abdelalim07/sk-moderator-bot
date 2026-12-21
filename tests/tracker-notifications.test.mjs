@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { trackerNotice } from '../discord-bot/tracker.mjs';
-import { missingTrackerSessions } from '../discord-bot/tracker-core.mjs';
+import { missingTrackerSessions, extractVerifiedGameLink } from '../discord-bot/tracker-core.mjs';
 import { THEME } from '../discord-bot/embed-theme.mjs';
 import {
   DEFAULT_TRACKER_CHANNEL_ID,
@@ -66,8 +66,12 @@ test('tracker notices use the joined/left states and retain the verified game li
   assert.equal(joinedEmbed.color, THEME.success);
   assert.equal(joinedEmbed.fields.find(field => field.name === 'GAME LINK')?.value,
     '[Open Game Room](' + room.link + ')');
-  assert.equal(joined.components[0].toJSON().components[0].url, room.link);
-  assert.equal(joined.components[0].toJSON().components[0].label, 'Join Game');
+  const joinedButtons = joined.components[0].toJSON().components;
+  assert.equal(joinedButtons.length, 2);
+  assert.equal(joinedButtons[0].url, room.link);
+  assert.equal(joinedButtons[0].label, 'Join Game');
+  assert.equal(joinedButtons[1].custom_id, 'sk-tracker-copy-link');
+  assert.equal(joinedButtons[1].label, 'Copy');
 
   const left = trackerNotice(null, room, 'MO KOKO', observedAt, {
     left: true,
@@ -79,10 +83,24 @@ test('tracker notices use the joined/left states and retain the verified game li
   assert.equal(leftEmbed.color, THEME.danger);
   assert.equal(leftEmbed.fields.find(field => field.name === 'GAME LINK')?.value,
     '[Open Game Room](' + room.link + ')');
-  assert.equal(left.components[0].toJSON().components[0].url, room.link);
-  assert.equal(left.components[0].toJSON().components[0].label, 'Open Game');
+  const leftButtons = left.components[0].toJSON().components;
+  assert.equal(leftButtons.length, 2);
+  assert.equal(leftButtons[0].url, room.link);
+  assert.equal(leftButtons[0].label, 'Open Game');
+  assert.equal(leftButtons[1].custom_id, 'sk-tracker-copy-link');
+  assert.equal(leftButtons[1].label, 'Copy');
 });
 
+
+test('copy-link extraction accepts only verified URLs from the tracker game-link field', () => {
+  assert.equal(
+    extractVerifiedGameLink('[Open Game Room](https://starblast.io/#741@203.0.113.12:443)'),
+    'https://starblast.io/#741@203.0.113.12:443'
+  );
+  assert.equal(extractVerifiedGameLink('[Open Game Room](https://attacker.example/steal)'), null);
+  assert.equal(extractVerifiedGameLink('Unavailable'), null);
+  assert.equal(extractVerifiedGameLink('[Open Game Room](javascript:alert(1))'), null);
+});
 
 test('tracker sessions are finalized on the first successful poll where the player is missing', () => {
   const sessions = {
