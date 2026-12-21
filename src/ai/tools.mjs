@@ -7,6 +7,8 @@ import { hostFleetDuel, canonicalDuelPreset, resolveDuelPreset } from '../../dis
 import { executeRoleDMCampaign, normalizeRoleCampaignArguments } from './campaigns.mjs';
 import { resolveNamedEntity, normalizeEntityName, inferChannelName } from './names.mjs';
 import { validateCodeChangeProposal, createCodeChangePullRequest, createCodeChangeRollbackPullRequest } from './self-modify.mjs';
+import { verifyExecutedAction } from './verification.mjs';
+const PLAN_ACTIONS=new Set(['create_channel','create_text_channel','manage_channel','delete_channel','delete_text_channel','set_channel_access','create_role','edit_role','delete_role','manage_member_role']);
 
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
 const safeName = value => String(value || '').normalize('NFKC').trim().replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 90);
@@ -1050,8 +1052,18 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
     return fleetClient;
   };
   return async function executeTool(name, rawArgs, context) {
-    if (!AI_TOOL_ALLOWLIST.some(tool => tool.function.name === name)) throw new Error('Tool is not allowlisted.');
     const args = bindDiscordMentions(parseArgs(rawArgs), context);
+    if(name==='execute_plan'){
+      const guild=context.guild;
+      if(!guild?.id||!Array.isArray(args.steps)||args.steps.length<1||args.steps.length>3)throw new Error('An administrative plan must contain 1–3 channel or role operations.');
+      const actionContext={...context,getGuildConfig,isAdmin,isBotOwner,isActualGuildOwner,isAuthorizedBotOperator,publicChatChannelId,publicChatChannelName},validatedSteps=[];
+      for(let index=0;index<args.steps.length;index++){const step=args.steps[index];if(!step||!PLAN_ACTIONS.has(String(step.intent||''))||!step.args||typeof step.args!=='object'||Array.isArray(step.args))throw new Error('Plan step '+(index+1)+' is not an approved channel or role operation.');const stepArgs=bindDiscordMentions(parseArgs(step.args),context);const validated=await validateAction(actionContext,step.intent,stepArgs,db,getFleetClient);validatedSteps.push({intent:step.intent,args:validated.args});}
+      if(typeof db?.createActionRun!=='function')throw new Error('Durable action-run storage is unavailable. No plan was prepared.');
+      const run=db.createActionRun({guildId:guild.id,requesterId:context.actorId,steps:validatedSteps.map(step=>({action:step.intent,args:step.args}))});
+      const pendingAction=createPendingAction({guildId:guild.id,requesterId:context.actorId,action:'execute_plan',args:{steps:validatedSteps},runId:run.id});
+      return {status:'awaiting_confirmation',actionRunId:run.id,pendingAction,message:'All plan steps passed preflight. No changes have been made. Confirm the complete plan.'};
+    }
+    if (!AI_TOOL_ALLOWLIST.some(tool => tool.function.name === name)) throw new Error('Tool is not allowlisted.');
     if (name === 'set_owner_auto_confirm') {
       const guild = context.guild;
       if (!guild?.id || !isActualGuildOwner(context.actorId, guild)) {
@@ -1317,8 +1329,32 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
   };
 }
 
-async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig, isAdmin, isBotOwner = () => false, isActualGuildOwner = (identity, targetGuild) => String(identity?.id || identity) === String(targetGuild?.ownerId || ''), isAuthorizedBotOperator = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
+async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig, isAdmin, isBotOwner = () => false, isActualGuildOwner = (identity, targetGuild) => String(identity?.id || identity) === String(targetGuild?.ownerId || ''), isAuthorizedBotOperator = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025' }) {
   const context = { guild, actorId, getGuildConfig, isAdmin, isBotOwner, isActualGuildOwner, isAuthorizedBotOperator };
+  if(item.action==='execute_plan'){
+    const steps=Array.isArray(item.args?.steps)?item.args.steps:[];
+    if(!item.runId||steps.length<1||steps.length>3||steps.some(step=>!PLAN_ACTIONS.has(String(step?.intent||''))))throw new Error('The confirmed plan is invalid or expired. Prepare it again.');
+    const validatedSteps=[];for(let index=0;index<steps.length;index++){const validated=await validateAction(context,steps[index].intent,steps[index].args,db,fleetClientFactory);validatedSteps.push({intent:steps[index].intent,args:validated.args});}
+    const results=[];
+    for(let index=0;index<validatedSteps.length;index++){
+      const step=validatedSteps[index];db.updateActionStep(item.runId,index,'executing');
+      try{
+        const stepItem={id:item.id,action:step.intent,args:step.args};
+        const result=await executeConfirmedActionCore({guild,actorId,item:stepItem,getGuildConfig,isAdmin,isBotOwner,isActualGuildOwner,isAuthorizedBotOperator,db,selfRepair,fleetClientFactory,fleetHostDuel,campaignActiveFallback,campaignCooldownMs,campaignMaxRecipients,publicChatChannelId});
+        const verification=await verifyExecutedAction({guild,actorId,item:{...stepItem,actorId,requesterId:actorId},result,db,publicChatChannelId,fleetClientFactory});
+        if(!verification?.verified)throw Object.assign(new Error('Plan step '+(index+1)+' failed verification.'),{code:'ERR_POST_ACTION_VERIFICATION_FAILED'});
+        db.updateActionStep(item.runId,index,'succeeded',{result:{verified:true,summary:String(result?.message||step.intent).slice(0,300)}});
+        results.push({step:index+1,intent:step.intent,status:'succeeded',summary:String(result?.message||'Completed and verified.')});
+      }catch(error){
+        const definite=(Number(error?.status)>=400&&Number(error?.status)<500&&error?.code!=='ERR_POST_ACTION_VERIFICATION_FAILED')||['ERR_AI_INVALID_ARGS','ERR_AI_PERMISSION_DENIED'].includes(String(error?.code||''));
+        const state=definite?'failed':'outcome_unknown';db.updateActionStep(item.runId,index,state,{errorCode:String(error?.code||(state==='outcome_unknown'?'ERR_ACTION_OUTCOME_UNKNOWN':'ERR_ACTION_STEP_FAILED'))});
+        results.push({step:index+1,intent:step.intent,status:state,summary:state==='outcome_unknown'?'The change may have applied; reconcile live state before retrying.':'The operation was rejected.'});
+        const successes=results.filter(row=>row.status==='succeeded').length;
+        return {status:successes?'partial':'failed',verified:false,message:'Plan stopped at step '+(index+1)+'. Verified steps: '+successes+'. Remaining steps were not attempted; check any uncertain step before retrying.',steps:results,unattempted:validatedSteps.slice(index+1).map((row,offset)=>({step:index+offset+2,intent:row.intent,status:'prepared'}))};
+      }
+    }
+    return {status:'executed',verified:true,steps:results,message:'All '+results.length+' plan steps completed and were individually verified.'};
+  }
   const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
   if (item.runId && typeof db?.updateActionStep === 'function') db.updateActionStep(item.runId, Number(item.stepIndex) || 0, 'executing');
   if (item.action === 'create_code_change_pr') {

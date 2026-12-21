@@ -1,6 +1,9 @@
 import { AI_TOOL_ALLOWLIST } from './tools.mjs';
 
+const PLAN_ACTIONS=new Set(['create_channel','create_text_channel','manage_channel','delete_channel','delete_text_channel','set_channel_access','create_role','edit_role','delete_role','manage_member_role']);
+const PLAN_SCHEMA={type:'object',properties:{steps:{type:'array',minItems:1,maxItems:3,items:{type:'object',properties:{intent:{type:'string',enum:[...PLAN_ACTIONS]},args:{type:'object'}},required:['intent','args'],additionalProperties:false}}},required:['steps'],additionalProperties:false};
 const SCHEMAS = new Map(AI_TOOL_ALLOWLIST.map(item => [item.function.name, item.function.parameters || {}]));
+SCHEMAS.set('execute_plan',PLAN_SCHEMA);
 const INTENTS = Object.freeze([
   'get_server_overview', 'get_bot_health', 'get_fleet_rooms', 'list_server_structure',
   'get_member_name_change_audit', 'set_public_chat_access', 'set_owner_auto_confirm',
@@ -9,7 +12,7 @@ const INTENTS = Object.freeze([
   'edit_role', 'create_role', 'delete_role', 'send_channel_message',
   'send_direct_message', 'send_role_dm_campaign', 'fleet_room_action', 'fleet_host_duel',
   'fleet_stop_room', 'remember_server_fact', 'forget_server_fact',
-  'create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr'
+  'create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr', 'execute_plan'
 ]);
 const ADVANCED = new Set(['create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr']);
 const SEARCH = /(?:\b(?:search(?:\s+the\s+web)?|look\s+up|research|find\s+online|latest\s+news|current\s+price|what(?:'s| is)\s+the\s+latest)\b|ابحث|دور\s+على|هات\s+آخر|آخر\s+الأخبار|اخر\s+الاخبار)/iu;
@@ -71,6 +74,13 @@ export function parseFastIntent(input) {
 }
 
 export function isSearchIntent(input) { return SEARCH.test(normalize(input)); }
+export function classifyAssistantTask(input) {
+ const text=normalize(input);
+ if(SEARCH.test(text))return 'research';
+ if(/\\b(?:debug|bug|stack trace|architecture|implement|regression|security|diagnose|database|sqlite|provider|model|api|code)\\b/iu.test(text)||/(?:خطأ|مشكلة|كود|برمجة|قاعدة بيانات|صلاحيات)/u.test(text))return 'technical';
+ if(/\\b(?:channel|role|permission|kick|ban|timeout|moderate|fleet|duel|room|delete|create|rename|lock|unlock)\\b/iu.test(text)||/(?:قناة|رتبة|صلاحيات|طرد|حظر|روم|غرفة|فليت|دويِل)/u.test(text))return 'administration';
+ if(/[\\u0600-\\u06ff]/u.test(text))return 'multilingual';return 'casual';
+}
 export function isLikelyAdminIntent(input) {
   const text = normalize(input);
   const explicitServerMemoryIntent = /\b(?:remember|save|store)\b.{0,80}\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b|\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b.{0,80}\b(?:remember|save|store)\b|\b(?:forget|delete)\b.{0,80}\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b/iu.test(text);
@@ -115,6 +125,11 @@ export function validateStructuredIntent(value, { advancedEnabled = false } = {}
   if (value.intent === 'chat') {
     if (Object.keys(value.args).length) invalid('Chat intent must have empty args.');
     return { intent: 'chat', args: {} };
+  }
+  if(value.intent==='execute_plan'){
+    if(Object.keys(value.args).length!==1||!Array.isArray(value.args.steps)||value.args.steps.length<1||value.args.steps.length>3)invalid('An administrative plan must contain 1–3 steps.');
+    const steps=value.args.steps.map((step,index)=>{if(!step||typeof step!=='object'||Array.isArray(step)||Object.keys(step).some(key=>!['intent','args'].includes(key))||!PLAN_ACTIONS.has(step.intent))invalid('Plan step '+(index+1)+' is not an approved channel or role operation.');return validateStructuredIntent({intent:step.intent,args:step.args},{advancedEnabled:false});});
+    return {intent:'execute_plan',args:{steps}};
   }
   if (!INTENTS.includes(value.intent) || (ADVANCED.has(value.intent) && !advancedEnabled)) invalid('Intent is not allowlisted.', 'ERR_AI_INVALID_INTENT');
   const schema = SCHEMAS.get(value.intent);

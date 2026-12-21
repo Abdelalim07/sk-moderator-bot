@@ -11,6 +11,15 @@ export async function verifyExecutedAction({ guild, item, result, db, publicChat
   const args = item?.args || {};
   const data = result?.result && typeof result.result === 'object' ? result.result : result || {};
   if (!guild?.id) fail('Discord guild context is missing; action verification was not performed.');
+  if(action==='execute_plan'){
+    if(typeof db?.getActionRun!=='function')fail('Durable plan state is unavailable.');
+    const run=db.getActionRun(String(item?.id||''));
+    if(!run||run.guildId!==String(guild.id)||run.requesterId!==String(item?.requesterId||item?.actorId||''))fail('Plan record does not match the original guild and requester.');
+    if(run.steps.some(step=>step.status==='outcome_unknown'||step.status==='executing'))fail('A plan step has an uncertain outcome. Reconcile live state before retrying.');
+    if(run.steps.some(step=>step.status==='succeeded'&&step.result?.verified!==true))fail('A plan step is marked successful without stored verification.');
+    if(run.steps.some(step=>!['succeeded','failed','prepared'].includes(step.status)))fail('Unsupported plan step state.');
+    return {verified:true,partial:run.steps.some(step=>step.status==='failed'||step.status==='prepared'),method:'sqlite-action-run-and-per-step-verification',steps:run.steps.map(step=>({index:step.index,status:step.status}))};
+  }
 
   if (action === 'set_public_chat_access') {
     const channelId = String(arg(args, 'channel_id', 'channelId') || publicChatChannelId || '');
