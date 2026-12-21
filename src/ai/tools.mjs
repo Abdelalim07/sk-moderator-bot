@@ -536,7 +536,8 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   const config = context.getGuildConfig(guild.id);
   // Privileged AI writes require the real Discord Administrator bit or guild ownership.
   // Configured moderator/admin roles may access the chatbot, but cannot bypass this boundary.
-  const actorIsOwner = String(actor.id) === String(guild.ownerId) || Boolean(context.isBotOwner?.(actor, guild));
+  const actorIsOwner = String(actor.id) === String(guild.ownerId);
+  const actorIsBotOperator = Boolean(context.isAuthorizedBotOperator?.(actor, guild));
   const actorHasPermission = permission => actorIsOwner || hasPermission(actor, permission);
   const serverAdmin = actorIsOwner || hasPermission(actor, PermissionFlagsBits.Administrator);
   const fleetRoomAction = action === 'fleet_room_action' || action === 'fleet_stop_room';
@@ -1042,7 +1043,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   throw new Error('This action is not allowlisted.');
 }
 
-export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBotOwner = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025', publicChatChannelName = 'ai-chat', providerHealthSnapshot = null }) {
+export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBotOwner = () => false, isActualGuildOwner = (identity, guild) => String(identity?.id || identity) === String(guild?.ownerId || ''), isAuthorizedBotOperator = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500, publicChatChannelId = '1579967386025468025', publicChatChannelName = 'ai-chat', providerHealthSnapshot = null }) {
   let fleetClient;
   const getFleetClient = () => {
     if (!fleetClient) fleetClient = fleetClientFactory();
@@ -1053,8 +1054,8 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
     const args = bindDiscordMentions(parseArgs(rawArgs), context);
     if (name === 'set_owner_auto_confirm') {
       const guild = context.guild;
-      if (!guild?.id || (String(context.actorId) !== String(guild.ownerId) && !isBotOwner(context.actorId, guild))) {
-        throw new Error('Only the actual Discord server owner or configured SK bot owner can change owner auto-confirm.');
+      if (!guild?.id || !isActualGuildOwner(context.actorId, guild)) {
+        throw new Error('Only the actual Discord server owner (guild.ownerId) can change owner auto-confirm.');
       }
       if (typeof args.enabled !== 'boolean') throw new Error('Choose whether owner auto-confirm should be enabled or disabled.');
       if (typeof db?.setOwnerAutoConfirm !== 'function') throw new Error('Persistent owner confirmation settings are unavailable. No setting was changed.');
@@ -1256,9 +1257,9 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
     }
 
     const actionName = name;
-    const actionContext = { ...context, getGuildConfig, isAdmin, isBotOwner, publicChatChannelId, publicChatChannelName };
+    const actionContext = { ...context, getGuildConfig, isAdmin, isBotOwner, isActualGuildOwner, isAuthorizedBotOperator, publicChatChannelId, publicChatChannelName };
     const validated = await validateAction(actionContext, actionName, args, db, getFleetClient);
-    const isGuildOwner = String(context.actorId) === String(context.guild.ownerId) || isBotOwner(context.actorId, context.guild);
+    const isGuildOwner = isActualGuildOwner(context.actorId, context.guild);
     const ownerAutoConfirm = isGuildOwner && db?.getOwnerAutoConfirm?.(context.guild.id) === true;
     const alwaysConfirmActions = new Set(['create_code_change_pr', 'rollback_code_change_pr', 'create_self_repair_pr']);
     if (ownerAutoConfirm && !alwaysConfirmActions.has(actionName)) {
@@ -1305,8 +1306,8 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
   };
 }
 
-export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, isBotOwner = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
-  const context = { guild, actorId, getGuildConfig, isAdmin, isBotOwner };
+export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, isBotOwner = () => false, isActualGuildOwner = (identity, targetGuild) => String(identity?.id || identity) === String(targetGuild?.ownerId || ''), isAuthorizedBotOperator = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
+  const context = { guild, actorId, getGuildConfig, isAdmin, isBotOwner, isActualGuildOwner, isAuthorizedBotOperator };
   const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
   if (item.action === 'create_code_change_pr') {
     return createCodeChangePullRequest({ guild, actorId, input: validated.args });

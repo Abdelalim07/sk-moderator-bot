@@ -104,21 +104,30 @@ export function createBotOwnerAuthority({ dataRoot = path.join(process.cwd(), 'd
     return { bound, skipped, reason: null };
   }
 
-  function isBotOwner(identity, guild) {
+  function identityId(identity) {
     const user = identity?.user || identity;
-    const userId = typeof identity === 'string' || typeof identity === 'number'
-      ? String(identity)
-      : String(user?.id || '');
-    const guildId = String(guild?.id || '');
-    if (!SNOWFLAKE.test(userId)) return false;
-    if (guild?.ownerId && userId === String(guild.ownerId)) return true;
-    if (explicitOwnerIds.has(userId)) return true;
-    return Boolean(guildId && bindings[guildId]?.userId === userId);
+    return typeof identity === 'string' || typeof identity === 'number' ? String(identity) : String(user?.id || '');
+  }
+  function isActualGuildOwner(identity, guild) {
+    const userId = identityId(identity);
+    return Boolean(SNOWFLAKE.test(userId) && guild?.ownerId && userId === String(guild.ownerId));
+  }
+  function isAuthorizedBotOperator(identity, guild) {
+    const userId = identityId(identity), guildId = String(guild?.id || '');
+    if (!SNOWFLAKE.test(userId) || !guildId || isActualGuildOwner(userId, guild)) return false;
+    return explicitOwnerIds.has(userId) || bindings[guildId]?.userId === userId;
+  }
+  // Compatibility helper for non-owner operator workflows. Owner-only controls
+  // must use isActualGuildOwner rather than this combined predicate.
+  function isBotOwner(identity, guild) {
+    return isActualGuildOwner(identity, guild) || isAuthorizedBotOperator(identity, guild);
   }
 
   return {
     initialize,
     isBotOwner,
+    isActualGuildOwner,
+    isAuthorizedBotOperator,
     getBindings() {
       return structuredClone(bindings);
     }

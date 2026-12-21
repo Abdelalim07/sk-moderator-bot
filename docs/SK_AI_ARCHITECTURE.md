@@ -8,8 +8,8 @@ SK AI is an optional module isolated under src/ai/. It is disabled unless SK_AI_
 
 1. Discord mention or /ai enters the assistant adapter; real guild ownership is checked using `guild.ownerId`.
 2. The adapter loads guild/channel/requester-scoped conversation context, applies ordinary-user rate limits, and preserves the verified owner exemption.
-3. Deterministic routing recognizes clear role-targeted DM campaign requests before provider selection. Hard turns use optional Claude Sonnet 5.5 when configured and under its spend cap; simple turns use Groq, then Cloudflare Workers AI as fallback.
-4. The model can request only the tools declared in `tools.mjs`; up to five tool rounds preserve assistant tool calls and tool results before a final summary.
+3. Deterministic routing recognizes clear role-targeted DM campaign requests before provider selection. Free-first provider health ranking chooses Groq GPT-OSS-20B or Cloudflare Workers AI GPT-OSS-20B. Claude Sonnet 5.5 is considered only after explicit paid opt-in, a configured key, and a positive monthly cap.
+4. The model returns one validated structured intent or a bounded administrative plan of up to three steps. The application resolves entities, preflights permissions, confirms the complete plan, executes sequentially, and verifies each step. There is no unrestricted native tool-call loop.
 5. The application validates every tool name, argument, current Discord entity, guild boundary, and server-side authorization. Model claims never grant privileges.
 6. Consequential writes from every actor, including the owner, receive a requester-bound confirmation by default. Only the verified owner may explicitly enable per-guild auto-confirm; bot permissions, Discord role hierarchy, Fleet permissions and audit logging remain enforced.
 7. Confirmation actions are revalidated immediately before execution. Campaign sends have their own transactional idempotency reservation, audience cooldown, bounded concurrency, rate-limit handling, and aggregate outcome verification.
@@ -77,7 +77,7 @@ When configured AI providers are blocked by local quota/capacity, the repair com
 
 ### Self-repair trust boundary
 
-Self-repair source and development PRs now use `feat/ai-agent-v2` as their base. Generated repair branches use the `repair/*` namespace and read source/test files from the same feature branch. The bot can prepare a patch, open a PR, wait for exact-head CI, and record that the owner reviewed it. The Discord “Mark Reviewed” action only records review; it cannot merge, deploy, restart Railway or alter production. All merge and deployment decisions remain manual owner actions. This is a deliberate safety invariant.
+Self-repair source and development PRs use `master` as their base. At baseline `793bb3e55daf0f1dd5eb7362d6540513fe28cd26`, `master` is the current integration target and `feat/ai-agent-v2` is 44 commits behind. This target was explicitly reconciled; generated repair changes still go through a separate branch and PR. Generated repair branches use the `repair/*` namespace and read source/test files from the same feature branch. The bot can prepare a patch, open a PR, wait for exact-head CI, and record that the owner reviewed it. The Discord “Mark Reviewed” action only records review; it cannot merge, deploy, restart Railway or alter production. All merge and deployment decisions remain manual owner actions. This is a deliberate safety invariant.
 
 AI-generated code remains untrusted until it passes source-path allowlists, credential scanning, regression CI and human review. The self-repair generator still relies on the configured AI router to write a code patch; the durable queue allows it to wait until capacity returns, but it is not a fully independent code synthesis engine.
 

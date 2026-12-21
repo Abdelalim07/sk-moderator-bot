@@ -744,7 +744,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         }
       };
 
-      const hardTurn = Boolean(config.anthropicKey && config.anthropicModel &&
+      const hardTurn = Boolean(config.anthropicEnabled === true && config.anthropicKey && config.anthropicMonthlyCapMicros > 0 && config.anthropicModel &&
         !options?.jsonMode && !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools));
       if (hardTurn && eligible('anthropic')) {
         const result = await runProvider(

@@ -63,10 +63,10 @@ test('AI feature is disabled by default and uses only the approved model default
   assert.equal(getAIConfig({ GROQ_API_KEY: 'placeholder-key', SK_AI_GROQ_ZDR_CONFIRMED: 'true' }).groqKey, 'placeholder-key');
 });
 
-test('SK AI personality permits community-wide reciprocal roasts and profanity while preserving safety boundaries', () => {
+test('SK AI personality permits community-wide witty comebacks without profanity or personal abuse', () => {
   assert.match(SYSTEM_INSTRUCTION, /applies across the whole server.*NOT owner-only/iu);
   assert.match(SYSTEM_INSTRUCTION, /When a user insults, mocks, or mouths off.*sharp, proportionate comeback/iu);
-  assert.match(SYSTEM_INSTRUCTION, /ordinary profanity and curse words.*are permitted/iu);
+  assert.match(SYSTEM_INSTRUCTION, /profanity, slurs, harassment, and personal abuse are prohibited/iu);
   assert.match(SYSTEM_INSTRUCTION, /MULTILINGUAL SLANG AND LOCALIZED ROASTS/iu);
   assert.match(SYSTEM_INSTRUCTION, /Detect the language and likely dialect.*same language and register/iu);
   assert.match(SYSTEM_INSTRUCTION, /Egyptian Arabic.*Turkish.*French.*Spanish.*Brazilian Portuguese/iu);
@@ -94,7 +94,8 @@ test('language detection and localized fallbacks cover every advertised language
     ['pl', 'cześć, ale odklejony pomysł'],
     ['ja', 'いや、その作戦はひどいね'],
     ['ko', '와, 그건 정말 어이없네'],
-    ['zh', '这操作也太离谱了吧']
+    ['zh', '这操作也太离谱了吧'],
+    ['nl', 'bro, wat een rare zet']
   ];
   for (const [language, sample] of samples) {
     assert.equal(detectAssistantLanguage(sample), language, 'language detection for ' + language);

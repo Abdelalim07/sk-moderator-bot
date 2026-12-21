@@ -193,7 +193,7 @@ export function resolveDiscordMentionText(content, mentions, botUserId) {
   }).replace(/[ 	]{2,}/gu, ' ').trim();
 }
 
-export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAdmin, isBotOwner = (identity, guild) => { const user = identity?.user || identity; const id = typeof identity === 'string' || typeof identity === 'number' ? String(identity) : String(user?.id || ''); return Boolean(guild?.ownerId && id === String(guild.ownerId)); }, fetchImpl = fetch }) {
+export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAdmin, isBotOwner = (identity, guild) => { const user = identity?.user || identity; const id = typeof identity === 'string' || typeof identity === 'number' ? String(identity) : String(user?.id || ''); return Boolean(guild?.ownerId && id === String(guild.ownerId)); }, isActualGuildOwner = (identity, guild) => { const user = identity?.user || identity; const id = typeof identity === 'string' || typeof identity === 'number' ? String(identity) : String(user?.id || ''); return Boolean(guild?.ownerId && id === String(guild.ownerId)); }, isAuthorizedBotOperator = () => false, fetchImpl = fetch }) {
   const config = getAIConfig();
   if (!config.enabled) return null;
 
@@ -208,7 +208,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
   });
   const selfRepair = createSelfRepairService({ client, dataRoot, router, db, env: process.env, fetchImpl, isBotOwner });
   const executeTool = createToolExecutor({
-    webResearch, getGuildConfig, isAdmin, isBotOwner, db, selfRepair,
+    webResearch, getGuildConfig, isAdmin, isBotOwner, isActualGuildOwner, isAuthorizedBotOperator, db, selfRepair,
     campaignActiveFallback: config.dmActiveFallback,
     campaignCooldownMs: config.dmCampaignCooldownMs,
     campaignMaxRecipients: config.dmCampaignMaxRecipients,
@@ -782,6 +782,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
           getGuildConfig,
           isAdmin,
           isBotOwner,
+          isActualGuildOwner,
+          isAuthorizedBotOperator,
           db,
           campaignActiveFallback: config.dmActiveFallback,
           campaignCooldownMs: config.dmCampaignCooldownMs,

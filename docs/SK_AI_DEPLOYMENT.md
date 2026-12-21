@@ -27,23 +27,34 @@
 
 ## Existing persistent storage
 
-On Railway, the existing service uses `BOT_DATA_DIR=/app/data` and its already-mounted persistent volume at `/app/data`. The canonical SQLite database is `/app/data/sk-moderator.sqlite`. It stores AI settings, approved server memory, audit records, quota reservations, provider health, durable jobs, and versioned application-state snapshots. Legacy `sk-ai.sqlite` and `sk-ai-repair.sqlite` files are migration sources and are retained after transactional migration. `state.json` remains a compatibility mirror; the checksummed SQLite snapshots are authoritative.
+The canonical SQLite database is `BOT_DATA_DIR/sk-moderator.sqlite`. It stores AI settings, approved server memory, audit records, quota reservations, provider health, durable jobs, and versioned application-state snapshots. Legacy `sk-ai.sqlite` and `sk-ai-repair.sqlite` files are migration sources and are retained after transactional migration. `state.json` remains a compatibility mirror; the checksummed SQLite snapshots are authoritative. Wispbyte is the active target; no specific mount path is assumed here.
 
-On Wispbyte, keep `BOT_DATA_DIR` pointed to a persistent directory supported by that server. Do not point it at an ephemeral cache/temp directory. Never delete or replace the existing database, state files, or mounted volume during troubleshooting. Back up the existing data before schema-changing releases.
+On Wispbyte, keep `BOT_DATA_DIR` pointed to a persistent directory supported by that server. Do not point it at an ephemeral cache/temp directory. Never delete or replace the existing database, state files, or mounted volume during troubleshooting. Before a schema-changing release, stop the bot cleanly or use SQLite's online backup API while the database remains open; do not copy only `sk-moderator.sqlite` while WAL is active.
+
+### SQLite-safe backup before schema changes
+
+With Node.js 26, use `node:sqlite`'s `DatabaseSync.backup()` while the database is open, for example:
+
+```js
+import { DatabaseSync } from 'node:sqlite';
+const source = new DatabaseSync(`${process.env.BOT_DATA_DIR}/sk-moderator.sqlite`);
+await source.backup(`${process.env.BOT_DATA_DIR}/sk-moderator.pre-upgrade.sqlite`);
+source.close();
+```
+
+Verify the backup independently with `PRAGMA integrity_check;` before deploying. Alternatively, stop the bot cleanly, checkpoint the WAL, and make a coordinated copy of the database files. Keep the original and legacy migration sources until post-upgrade integrity and restart checks pass.
 
 ## Provider setup and cost controls
 
-1. Groq Free: configure `GROQ_API_KEY` only after enabling and verifying Zero Data Retention in Groq Console → Data Controls. Only then set `SK_AI_GROQ_ZDR_CONFIRMED=true`; otherwise the application intentionally ignores the Groq key. The current model default is `openai/gpt-oss-20b`.
+1. Groq Free: configure `GROQ_API_KEY` only after enabling and verifying Zero Data Retention in Groq Console → Data Controls. Only then set `SK_AI_GROQ_ZDR_CONFIRMED=true`; otherwise the application intentionally ignores the Groq key. The current model default is `openai/gpt-oss-20b`; local RPD default is 90 until account headers confirm the real limit.
 2. Cloudflare Workers AI: `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` are the fallback inference credentials. Use only the Workers AI permissions required by the provider. The current model default is `@cf/openai/gpt-oss-20b`.
 3. Web search: `TAVILY_API_KEY` is primary and `EXA_API_KEY` is the optional fallback. Do not enable Tavily Pay As You Go or add a payment method just to recover quota.
-4. Keep `ANTHROPIC_API_KEY` empty and `SK_AI_ANTHROPIC_MONTHLY_CAP_USD=0` for a strictly free deployment. Do not raise the cap unless paid inference is explicitly approved.
+4. Keep `SK_AI_ANTHROPIC_ENABLED=false`, `ANTHROPIC_API_KEY` empty, and `SK_AI_ANTHROPIC_MONTHLY_CAP_USD=0` for a strictly free deployment. Do not raise the cap unless paid inference is explicitly approved.
 5. Never paste provider keys into Discord, GitHub, or ChatGPT, and never print environment values in logs.
 
-## Railway deployment and history
+## Legacy deployment notes
 
-The existing Railway project is a separate, older deployment target. Its `sk-moderator-bot` service is configured from `master`; do not treat Railway's variables as Wispbyte's variables, and do not run both hosts with the same Discord token at once. The Wispbyte host is the active runtime when its health endpoint reports the connected Discord bot.
-
-The Railway service uses the existing persistent volume mounted at `/app/data`. Do not create a replacement service or volume during this recovery. Keep the existing data path and verify its latest deployment before performing any rollback or redeploy.
+Railway references in older deployment notes are historical only. Wispbyte is the active deployment target for this upgrade. Do not copy or infer environment values, volume paths, or secrets between hosts, and do not run two active bot instances with the same Discord token.
 
 ## GitHub owner-approved change workflow
 
