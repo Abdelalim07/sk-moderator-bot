@@ -190,7 +190,18 @@ function sanitizeConfigPatch(patch) {
       if (typeof patch.newGameDetect.enabled !== "boolean") throw Object.assign(new Error("newGameDetect.enabled must be boolean"), { statusCode: 400 });
       next.enabled = patch.newGameDetect.enabled;
     }
-    if (patch.newGameDetect.channelId !== undefined) next.channelId = cleanString(patch.newGameDetect.channelId, "newGameDetect.channelId");
+    if (patch.newGameDetect.destination !== undefined) {
+      next.destination = cleanString(patch.newGameDetect.destination, "newGameDetect.destination", 16).toLowerCase();
+      if (!["channel", "dm", "both"].includes(next.destination)) throw Object.assign(new Error("New-game destination must be channel, dm, or both"), { statusCode: 400 });
+    }
+    if (patch.newGameDetect.channelId !== undefined) {
+      next.channelId = cleanString(patch.newGameDetect.channelId, "newGameDetect.channelId", 22);
+      if (next.channelId && !/^\d{17,22}$/u.test(next.channelId)) throw Object.assign(new Error("newGameDetect.channelId must be a Discord channel ID"), { statusCode: 400 });
+    }
+    if (patch.newGameDetect.recipientId !== undefined) {
+      next.recipientId = cleanString(patch.newGameDetect.recipientId, "newGameDetect.recipientId", 20);
+      if (next.recipientId && !/^\d{17,20}$/u.test(next.recipientId)) throw Object.assign(new Error("newGameDetect.recipientId must be a Discord user ID"), { statusCode: 400 });
+    }
     if (patch.newGameDetect.mention !== undefined) {
       next.mention = cleanString(patch.newGameDetect.mention, "newGameDetect.mention", 32);
       if (!["", "@here", "@everyone"].includes(next.mention)) throw Object.assign(new Error("Mention must be blank, @here, or @everyone"), { statusCode: 400 });
@@ -308,7 +319,22 @@ const server = createServer(async (request, response) => {
           config.commands ||= {};
           for (const [name, rule] of Object.entries(patch.commands)) config.commands[name] = { ...(config.commands[name] || {}), ...rule };
         }
-        if (patch.newGameDetect) config.newGameDetect = { ...(config.newGameDetect || {}), ...patch.newGameDetect };
+        if (patch.newGameDetect) {
+          const nextNewGameDetect = { ...(config.newGameDetect || {}), ...patch.newGameDetect };
+          const destination = String(nextNewGameDetect.destination || 'channel').toLowerCase();
+          const needsChannel = destination === 'channel' || destination === 'both';
+          const needsDM = destination === 'dm' || destination === 'both';
+          if (nextNewGameDetect.enabled === true && !['channel', 'dm', 'both'].includes(destination)) {
+            return send(response, 400, { error: "new_game_destination_invalid" });
+          }
+          if (nextNewGameDetect.enabled === true && needsChannel && !/^\d{17,22}$/u.test(String(nextNewGameDetect.channelId || ''))) {
+            return send(response, 400, { error: "new_game_channel_required" });
+          }
+          if (nextNewGameDetect.enabled === true && needsDM && !/^\d{17,20}$/u.test(String(nextNewGameDetect.recipientId || ''))) {
+            return send(response, 400, { error: "new_game_dm_recipient_required" });
+          }
+          config.newGameDetect = nextNewGameDetect;
+        }
         if (patch.tracking) config.tracking = { ...(config.tracking || {}), ...patch.tracking };
         await persist();
         return send(response, 200, config);

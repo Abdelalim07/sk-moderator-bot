@@ -71,7 +71,7 @@ Enable with `SK_AI_ENABLED=true` after configuring verified provider credentials
 
 ### SK tracking
 
-`/track`, `/tracklist`, `/newgamedetect`.
+`/track`, `/tracklist`, `/newgamedetect` (Channel, DM, or Both; select a text channel and an optional DM recipient).
 
 Prefix examples:
 
