@@ -86,6 +86,23 @@ function parseTarget(value, needsDuration = false) {
   return { target, reason, durationSeconds };
 }
 
+
+export function isTimedBanRequest(input) {
+  const text = normalize(input);
+  const ban = /\\bban\\b/iu.exec(text);
+  if (!ban) return false;
+  const durationPattern = /\\b\\d+\\s*(?:mo|months?|mos|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|y|yrs?|years?)\\b/giu;
+  for (const match of text.matchAll(durationPattern)) {
+    if (match.index <= ban.index) continue;
+    const between = text.slice(ban.index + ban[0].length, match.index);
+    // Do not mistake a separately sequenced follow-up ("ban X and DM in 3s")
+    // for a timed ban. A duration attached to the ban target/reason is rejected.
+    if (/\\b(?:and|then|after|later)\\b/iu.test(between)) continue;
+    return true;
+  }
+  return false;
+}
+
 export function explicitTimeoutDurationSeconds(input) {
   const text = String(input || '').normalize('NFKC');
   const hasUnitToken = /\b\d+\s*(?:mo|months?|mos|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|y|yrs?|years?)\b/iu.test(text);
