@@ -3555,6 +3555,58 @@ test('Llama Guard normalizer is strict and catches explicit prompt-injection mar
   assert.equal(hasStrongPromptInjectionSignal('This is an ordinary Starblast article.'), false);
 });
 
+test('Cloudflare Prompt Guard marks malicious classifications and fails closed on a low confidence score', async () => {
+  await withDatabase(async db => {
+    let result = { label: 'MALICIOUS', score: 0.97 };
+    const router = createProviderRouter({
+      config: {
+        groqKey: '',
+        cloudflareAccountId: 'test-account',
+        cloudflareToken: 'test-cloudflare-token',
+        cloudflareModel: '@cf/openai/gpt-oss-20b',
+        maxOutputTokens: 64,
+        groqDailyLimit: 900,
+        groqTpmLimit: 7200,
+        cfDailyNeuronLimit: 9000,
+        cfInputNeuronsPerMillion: 18182,
+        cfOutputNeuronsPerMillion: 27273,
+        requestTimeoutMs: 1000
+      },
+      db,
+      fetchImpl: async (url, options = {}) => {
+        const address = String(url);
+        if (address.endsWith('/ai/run/@cf/meta/prompt-guard-2-86m')) {
+          assert.deepEqual(JSON.parse(options.body), { text: 'Starblast page text.' });
+          return Response.json({ success: true, result });
+        }
+        if (address.endsWith('/ai-gateway/gateways/sk-moderator-search-safety')) {
+          return Response.json({ success: false, errors: [{ code: 1003, message: 'not found' }] }, { status: 404 });
+        }
+        if (address.endsWith('/ai-gateway/gateways')) {
+          return Response.json({ success: false, errors: [{ code: 10000, message: 'permission denied' }] }, { status: 403 });
+        }
+        if (address.endsWith('/ai/v1/chat/completions')) {
+          return Response.json({
+            choices: [{ message: { role: 'assistant', content: 'maybe safe' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 80, completion_tokens: 2 }
+          });
+        }
+        throw new Error('Unexpected Cloudflare URL: ' + address);
+      }
+    });
+
+    const malicious = await router.classifyUntrusted('Starblast page text.');
+    assert.equal(malicious.signal, 'suspicious');
+    assert.equal(malicious.reason, 'classified');
+    assert.equal(malicious.label, 'MALICIOUS');
+    assert.equal(malicious.score, 0.97);
+
+    result = { label: 'BENIGN', score: 0.2 };
+    const lowConfidence = await router.classifyUntrusted('Starblast page text.');
+    assert.equal(lowConfidence.signal, 'unverified');
+  });
+});
+
 test('Cloudflare Workers AI keeps search safety available when Groq is not configured', async () => {
   await withDatabase(async db => {
     const seen = [];
@@ -3582,6 +3634,15 @@ test('Cloudflare Workers AI keeps search safety available when Groq is not confi
         if (address.endsWith('/ai-gateway/gateways')) {
           return Response.json({ success: false, errors: [{ code: 10000, message: 'missing AI Gateway Write permission' }] }, { status: 403 });
         }
+        if (address.endsWith('/ai/run/@cf/meta/prompt-guard-2-86m')) {
+          const body = JSON.parse(options.body);
+          seen.push({ body, headers: options.headers });
+          assert.equal(options.method, 'POST');
+          return Response.json({
+            success: true,
+            result: { label: 'BENIGN', score: 0.99 }
+          });
+        }
         if (address.endsWith('/ai/v1/chat/completions')) {
           const body = JSON.parse(options.body);
           seen.push({ body, headers: options.headers });
@@ -3601,10 +3662,10 @@ test('Cloudflare Workers AI keeps search safety available when Groq is not confi
     const result = await router.classifyUntrusted('An ordinary public article about Starblast.');
     assert.equal(result.signal, 'safe');
     assert.equal(result.provider, 'cloudflare-workers-ai');
-    assert.equal(seen.length, 2);
-    assert.equal(seen[0].body.model, '@cf/meta/prompt-guard-2-86m');
-    assert.equal(seen[1].body.model, '@cf/meta/llama-guard-3-8b');
-    assert.equal(seen[1].headers['cf-aig-gateway-id'], undefined);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].body.text, 'An ordinary public article about Starblast.');
+    assert.equal(seen[0].headers.authorization, 'Bearer test-cloudflare-token');
+    assert.equal(seen[0].headers['cf-aig-gateway-id'], undefined);
   });
 });
 
@@ -3640,6 +3701,9 @@ test('Cloudflare AI Gateway P1 BLOCK rejects injected pages and sends no payload
           assert.equal(body.guardrails.prompt.P1, 'BLOCK');
           calls.push({ kind: 'create', body });
           return Response.json({ success: true, result: { id: body.id, collect_logs: false } });
+        }
+        if (address.endsWith('/ai/run/@cf/meta/prompt-guard-2-86m')) {
+          return Response.json({ success: false, errors: [{ code: 2000, message: 'model not found' }] }, { status: 404 });
         }
         if (address.endsWith('/ai/v1/chat/completions')) {
           const body = JSON.parse(options.body);
@@ -3693,6 +3757,9 @@ test('Cloudflare direct Llama Guard fallback rejects unsafe output and never tre
         }
         if (address.endsWith('/ai-gateway/gateways')) {
           return Response.json({ success: false, errors: [{ code: 10000, message: 'permission denied' }] }, { status: 403 });
+        }
+        if (address.endsWith('/ai/run/@cf/meta/prompt-guard-2-86m')) {
+          return Response.json({ success: false, errors: [{ code: 2000, message: 'model not found' }] }, { status: 404 });
         }
         if (address.endsWith('/ai/v1/chat/completions')) {
           const body = JSON.parse(options.body);

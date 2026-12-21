@@ -1045,6 +1045,94 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     return promptGuardGatewaySetup;
   }
 
+  async function callCloudflarePromptGuard(text) {
+    const content = String(text || '').slice(0, 1800).trim();
+    if (!content) return { signal: 'unverified', reason: 'empty_content', provider: 'cloudflare-workers-ai' };
+
+    const messages = [{ role: 'user', content }];
+    const estimatedInputTokens = estimateInputTokens(messages);
+    const reservation = reserveCloudflareRequest(db, estimatedInputTokens, 0, config);
+    if (!reservation.allowed) {
+      return { signal: 'quota-limited', reason: 'quota_exhausted', provider: 'cloudflare' };
+    }
+
+    let slot;
+    try {
+      slot = reservePromptGuardSlot();
+    } catch {
+      db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, 0);
+      return { signal: 'unavailable', reason: 'local_rate_limit', provider: 'cloudflare' };
+    }
+
+    let requestStarted = false;
+    try {
+      requestStarted = true;
+      const response = await fetchImpl(
+        'https://api.cloudflare.com/client/v4/accounts/' +
+          encodeURIComponent(config.cloudflareAccountId) + '/ai/run/@cf/meta/prompt-guard-2-86m',
+        {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + config.cloudflareToken,
+            'content-type': 'application/json',
+            accept: 'application/json'
+          },
+          body: JSON.stringify({ text: content }),
+          signal: AbortSignal.timeout(Math.max(1, Number(config.requestTimeoutMs) || 10_000))
+        }
+      );
+      const data = await response.json().catch(() => ({}));
+      const firstError = Array.isArray(data?.errors) ? data.errors[0] : null;
+      const errorCode = firstError?.code ?? data?.error?.code ?? data?.code ?? null;
+      if (!response.ok || data?.success === false) {
+        const status = Number(response.status || 0);
+        const effectiveStatus = response.ok ? 502 : status;
+        if ([400, 401, 403, 404, 405, 422].includes(effectiveStatus)) {
+          db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, 0);
+        }
+        slot.commit();
+        return {
+          signal: 'unavailable',
+          reason: effectiveStatus === 401 || effectiveStatus === 403 ? 'authentication'
+            : effectiveStatus === 429 ? 'rate_limit'
+              : effectiveStatus === 400 || effectiveStatus === 404 || effectiveStatus === 405 || effectiveStatus === 422
+                ? 'model_unavailable' : 'provider_unavailable',
+          status: effectiveStatus,
+          errorCode: String(errorCode || '').slice(0, 48),
+          provider: 'cloudflare-workers-ai'
+        };
+      }
+
+      const result = Array.isArray(data?.result) ? data.result[0] : data?.result;
+      const label = String(result?.label || '').trim();
+      const score = typeof result?.score === 'number' ? result.score : Number.NaN;
+      const normalized = normalizePromptGuardOutput(label);
+      const confidenceValid = Number.isFinite(score) && score >= 0.5 && score <= 1;
+      const signal = confidenceValid ? normalized : 'unverified';
+      const reason = signal === 'unverified'
+        ? Number.isFinite(score) ? 'low_confidence' : 'missing_classifier_score'
+        : 'classified';
+
+      const actualNeurons = estimateCloudflareNeurons(estimatedInputTokens, 0, config);
+      db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, actualNeurons);
+      slot.commit();
+      return {
+        signal,
+        label: label.slice(0, 80),
+        ...(Number.isFinite(score) ? { score } : {}),
+        reason,
+        provider: 'cloudflare-workers-ai'
+      };
+    } catch (error) {
+      if (requestStarted) slot.commit();
+      else slot.rollback();
+      return {
+        signal: 'unavailable',
+        reason: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'network',
+        provider: 'cloudflare-workers-ai'
+      };
+    }
+  }
   async function callCloudflareClassifier(model, messages, gatewayId = null) {
     const estimatedInputTokens = estimateInputTokens(messages);
     const maxOutputTokens = 48;
@@ -1151,14 +1239,12 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     if (!content) return { signal: 'unverified', reason: 'empty_content', provider: 'cloudflare' };
 
     if (directPromptGuardModelSupported !== false) {
-      const direct = await callCloudflareClassifier('@cf/meta/prompt-guard-2-86m', [
-        { role: 'user', content }
-      ]);
+      const direct = await callCloudflarePromptGuard(content);
       if (direct.signal === 'safe' || direct.signal === 'suspicious' || direct.signal === 'quota-limited') {
         directPromptGuardModelSupported = true;
         return direct;
       }
-      if (['model_unavailable', 'unknown_classifier_label', 'authentication', 'rate_limit'].includes(direct.reason)) directPromptGuardModelSupported = false;
+      if (['model_unavailable', 'unknown_classifier_label', 'missing_classifier_score', 'low_confidence', 'authentication', 'rate_limit'].includes(direct.reason)) directPromptGuardModelSupported = false;
     }
 
     const gateway = await ensureCloudflarePromptGuardGateway();
