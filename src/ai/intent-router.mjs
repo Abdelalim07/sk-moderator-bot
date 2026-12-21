@@ -114,6 +114,14 @@ export function explicitTimeoutDurationSeconds(input) {
   return parsed.milliseconds / 1_000;
 }
 function splitBanDmSuffix(value) {
+  const text = String(value || '');
+  const emptyMarkers = [
+    /\\s+--dm(?:-message)?\\s*$/iu,
+    /\\s+(?:and\\s+)?(?:dm(?:\\s+message)?|direct\\s+message)\\s*[:=]?\\s*$/iu,
+    /\\s+and\\s+send\\s+(?:(?:him|her|them)\\s+)?(?:this\\s+)?(?:dm|direct\\s+message)\\s*[:=]?\\s*$/iu,
+    /\\s+and\\s+send\\s+in\\s+(?:his|her|their)\\s+dm\\s*$/iu
+  ];
+  if (emptyMarkers.some(pattern => pattern.test(text))) return null;
   const patterns = [
     /\s+--dm(?:-message)?\s+(.+)$/iu,
     /\s+(?:and\s+)?(?:dm(?:\s+message)?|direct\s+message)\s*[:=]\s*(.+)$/iu,
