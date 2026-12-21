@@ -12,7 +12,7 @@ import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '.
 import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { inferRoleDMCampaignIntent } from './campaigns.mjs';
-import { buildIntentCatalog, classifyAssistantTask, countNumberedListItems, extractSearchQuery, isLikelyAdminIntent, isSearchIntent, parseFastIntent, parseStructuredIntentText, requestedListCount, selectReasoningEffort } from './intent-router.mjs';
+import { buildIntentCatalog, classifyAssistantTask, countNumberedListItems, extractSearchQuery, isLikelyAdminIntent, isSearchIntent, parseFastIntent, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, selectReasoningEffort } from './intent-router.mjs';
 import { verifyExecutedAction, reconcileUnknownActionRuns } from './verification.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
 import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engineering.mjs';
@@ -465,6 +465,37 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     }
   }
 
+  async function manageMemory({ guild, actorId, action, key, content, query }) {
+    const actor = await guild.members.fetch({ user: actorId, force: true });
+    if (!isAdminMember(actor, guild, getGuildConfig, isAdmin)) throw new Error('Only server administrators can manage shared server memory.');
+    const requestedOperation = String(action || 'list').toLowerCase();
+    const operation = requestedOperation === 'view' ? 'list' : requestedOperation === 'delete' ? 'remove' : requestedOperation;
+    const normalizedKey = String(key || '').trim().toLowerCase();
+    let result;
+    if (operation === 'list') {
+      result = { items: db.listGuildMemory(guild.id, query || '', 100) };
+    } else if (operation === 'add') {
+      const value = validateSharedMemoryContent(content);
+      result = db.saveGuildMemory(guild.id, normalizedKey, value, actorId);
+    } else if (operation === 'edit') {
+      const value = validateSharedMemoryContent(content);
+      result = db.updateGuildMemory(guild.id, normalizedKey, value, actorId);
+    } else if (operation === 'remove' || operation === 'delete') {
+      if (!db.deleteGuildMemory(guild.id, normalizedKey)) throw new Error('No saved memory item exists with key ' + normalizedKey + '.');
+      result = { key: normalizedKey, deleted: true };
+    } else {
+      throw new Error('Use memory list, add, edit, or remove.');
+    }
+    db.audit({ guildId: guild.id, actorId, action: 'server-memory-' + operation, status: 'completed', details: { key: normalizedKey || null, itemCount: result.items?.length ?? null } });
+    return result;
+  }
+
+  function validateSharedMemoryContent(content) {
+    const value = String(content || '').replace(/\s+Resolved mentions:\s*[\s\S]*$/iu, '').replace(/\u0000/gu, '').trim();
+    if (value.length < 5 || value.length > 1000) throw new Error('Memory content must contain 5–1000 characters.');
+    if (/<@!?\d{17,22}>|<@&\d{17,22}>|@everyone|@here|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b\d{17,22}\b|(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{2,4}\)?[-.\s]?)?\d{3,4}[-.\s]?\d{4}/iu.test(value)) throw new Error('Member mentions, IDs, mass mentions, and contact details cannot be stored in shared server memory. Use the member display name and username instead.');
+    return value;
+  }
   async function manageAccess({ guild, actorId, action, targetId }) {
     const actor = await guild.members.fetch({ user: actorId, force: true });
     if (!isAdminMember(actor, guild, getGuildConfig, isAdmin)) {
@@ -792,6 +823,16 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       }
     }
 
+    if (parsedIntent?.intent === 'moderate_member' && parsedIntent.args?.operation === 'timeout') {
+      try {
+        const explicitSeconds = explicitTimeoutDurationSeconds(clean);
+        if (explicitSeconds !== null) parsedIntent = { ...parsedIntent, args: { ...parsedIntent.args, duration_seconds: explicitSeconds } };
+      } catch (error) {
+        const answer = 'Not done — ' + String(error.message || 'Invalid timeout duration.').slice(0, 240);
+        saveTurn(answer);
+        return { content: answer, pendingAction: null, provider: providerName, degraded: true };
+      }
+    }
     if (parsedIntent.intent === 'chat') {
       const supplemental = String(db.getGuildSettings(guild.id)?.instructions || '').trim();
       const taskClass=classifyAssistantTask(clean);
@@ -1276,6 +1317,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     handleMessage,
     handleInteraction,
     manageAccess,
+    manageMemory,
     recordRuntimeError: selfRepair.recordRuntimeError,
     close() {
       history.clear();

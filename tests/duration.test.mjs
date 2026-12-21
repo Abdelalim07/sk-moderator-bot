@@ -4,6 +4,8 @@ import {
   parseDuration,
   parseDurationPrefix,
   extractDuration,
+  parseTimeoutCommand,
+  timeoutExpiryTimestamp,
 } from '../discord-bot/duration.mjs';
 
 test('duration abbreviations convert to the requested units', () => {
@@ -67,4 +69,12 @@ test('invalid, too-short and over-limit values are rejected instead of defaultin
   assert.throws(() => parseDuration('0s'), /minimum/u);
   assert.throws(() => parseDuration('29d', { maxMs: 28 * 86_400_000 }), /maximum/u);
   assert.throws(() => parseDuration('3s', { minMs: 10_000 }), /minimum/u);
+});
+
+test('timeout command parses 3m as exactly 180 seconds and preserves its reason', () => {
+  assert.deepEqual(parseTimeoutCommand('3m test'), { durationMs: 180_000, reason: 'test' });
+  assert.deepEqual(parseTimeoutCommand('3 test'), { durationMs: 180_000, reason: 'test' });
+  assert.deepEqual(parseTimeoutCommand('test'), { durationMs: 600_000, reason: 'test' });
+  assert.equal(timeoutExpiryTimestamp(180_000, 1_700_000_000_000), 1_700_000_180_000);
+  assert.throws(() => timeoutExpiryTimestamp(180_000, 0), /timestamp/u);
 });

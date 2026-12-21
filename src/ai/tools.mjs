@@ -8,7 +8,7 @@ import { executeRoleDMCampaign, normalizeRoleCampaignArguments } from './campaig
 import { resolveNamedEntity, normalizeEntityName, inferChannelName } from './names.mjs';
 import { validateCodeChangeProposal, createCodeChangePullRequest, createCodeChangeRollbackPullRequest } from './self-modify.mjs';
 import { verifyExecutedAction } from './verification.mjs';
-import { extractDuration } from '../../discord-bot/duration.mjs';
+import { extractDuration, timeoutExpiryTimestamp } from '../../discord-bot/duration.mjs';
 import { purgeMessages } from '../../discord-bot/purge.mjs';
 const PLAN_ACTIONS=new Set(['create_channel','create_text_channel','manage_channel','delete_channel','delete_text_channel','set_channel_access','create_role','edit_role','delete_role','manage_member_role']);
 
@@ -89,22 +89,60 @@ function resolveFleetPlayer(players, requested, mentions = []) {
 
 const RANKED_DUEL_SHIPS = new Set([101, 201, 202, 301, 302, 303, 304, 401, 402, 403, 404, 405, 406, 501, 502, 503, 504, 505, 506, 507, 601, 602, 603, 604, 605, 606, 607, 609, 701, 702, 703, 704]);
 
-async function resolveMemberByName(guild, requested) {
+export async function resolveMemberByName(guild, requested, db = null) {
   const query = String(requested || '').trim();
   if (!query) throw new Error('Provide the member name.');
   const members = collectionValues(guild.members.cache);
-  const found = resolveNamedEntity(members, query, { getName: member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || 'unknown-user') + ')' });
+  const getName = member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || 'unknown-user') + ')';
+  const wantedAlias = normalizeEntityName(query);
+  const exact = members.filter(member => [member.displayName, member.user?.username, member.user?.tag].some(value => normalizeEntityName(value) === wantedAlias));
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) throw new Error('AMBIGUOUS_MEMBER: more than one current member has that exact display name. Use the exact Discord username.');
+  const memoryMatches = [];
+  const findExactUsername = async username => {
+    const normalized = normalizeEntityName(username);
+    if (!normalized) return [];
+    let matches = members.filter(member => normalizeEntityName(member.user?.username) === normalized);
+    if (!matches.length && typeof guild.members.search === 'function') {
+      const fetched = await guild.members.search({ query: String(username), limit: 10 }).catch(() => null);
+      matches = collectionValues(fetched).filter(member => normalizeEntityName(member.user?.username) === normalized);
+    }
+    return matches;
+  };
+  if (wantedAlias && typeof db?.listGuildMemory === 'function') {
+    const rows = db.listGuildMemory(guild.id, query, 100);
+    for (const row of rows) {
+      const content = String(row.content || '').replace(/\s+Resolved mentions:\s*[\s\S]*$/iu, '').trim();
+      const forward = /^@?(.+?)\s+\(@([^()\s]+)\)\s+(?:is|means|aka|known as|goes by|is called)\s+(.+)$/iu.exec(content);
+      if (forward) {
+        const aliases = forward[3].split(/[,;|]|\s+(?:or|and)\s+/iu).map(value => normalizeEntityName(value.replace(/[.!?]+$/gu, ''))).filter(Boolean);
+        if (aliases.includes(wantedAlias)) memoryMatches.push(...await findExactUsername(forward[2]));
+      }
+      const reverse = /^(.+?)\s+(?:is|means|aka|known as)\s+@?([^\s(]+)(?:\s+\(([^)]+)\))?$/iu.exec(content);
+      if (reverse && normalizeEntityName(reverse[1]) === wantedAlias) memoryMatches.push(...await findExactUsername(reverse[3] || reverse[2]));
+      const mention = /<@!?([0-9]{17,22})>/u.exec(content);
+      if (mention && content.toLocaleLowerCase().includes(wantedAlias)) {
+        const member = members.find(item => String(item.id) === mention[1]);
+        if (member) memoryMatches.push(member);
+      }
+    }
+  }
+  const uniqueMemoryMatches = [...new Map(memoryMatches.map(member => [String(member.id), member])).values()];
+  if (uniqueMemoryMatches.length === 1) return uniqueMemoryMatches[0];
+  if (uniqueMemoryMatches.length > 1) throw new Error('AMBIGUOUS_MEMBER: saved server memory maps that alias to more than one current member. Use the exact Discord username.');
+  const found = resolveNamedEntity(members, query, { getName });
   if (found.status === 'matched') return found.item;
   if (found.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + found.options.join(' / '));
   if (typeof guild.members.search === 'function') {
     const fetched = await guild.members.search({ query, limit: 10 }).catch(() => null);
     const remote = collectionValues(fetched);
-    const match = resolveNamedEntity(remote, query, { getName: member => (member.displayName || member.user?.username || member.user?.tag) + ' (@' + (member.user?.username || member.user?.tag || member.id) + ')' });
+    const match = resolveNamedEntity(remote, query, { getName });
     if (match.status === 'matched') return match.item;
     if (match.status === 'ambiguous') throw new Error('AMBIGUOUS_MEMBER: choose one: ' + match.options.join(' / '));
   }
   throw new Error('No server member matched “' + query.slice(0, 80) + '”.');
 }
+
 function targetSafetyError({ actor, target, botMember, guildOwnerId }) {
   if (!target || !botMember) return 'Could not resolve the target member or bot member.';
   if (target.id === guildOwnerId) return 'The server owner cannot be moderated by the bot.';
@@ -722,7 +760,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     } else if (targetType === 'member') {
       target = args.targetId
         ? await guild.members.fetch({ user: String(args.targetId), force: true })
-        : await resolveMemberByName(guild, args.target_name || args.targetName);
+        : await resolveMemberByName(guild, args.target_name || args.targetName, db);
       targetLabel = target.displayName || target.user?.username || 'member';
     } else {
       throw new Error('Choose everyone, role, or member as the permission target.');
@@ -878,7 +916,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     }
     const member = args.memberId
       ? await guild.members.fetch({ user: String(args.memberId), force: true })
-      : await resolveMemberByName(guild, requestedName);
+      : await resolveMemberByName(guild, requestedName, db);
     const safety = targetSafetyError({ actor, target: member, botMember, guildOwnerId: guild.ownerId, actorIsBotOwner: actorIsOwner });
     if (safety) throw new Error(safety);
     if (['nickname', 'reset_nickname'].includes(operation)) {
@@ -890,7 +928,11 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     if (operation !== 'timeout' && (args.duration_seconds !== undefined || extractDuration(reason))) {
       throw new Error('Only member timeouts accept a duration. Ban is permanent; timed-ban expiry is not configured.');
     }
-    const durationSeconds = Number.isInteger(args.duration_seconds) ? Math.max(1, Math.min(2419200, args.duration_seconds)) : 600;
+    let durationSeconds = 600;
+    if (operation === 'timeout' && args.duration_seconds !== undefined) {
+      if (!Number.isSafeInteger(args.duration_seconds) || args.duration_seconds < 1 || args.duration_seconds > 2_419_200) throw new Error('Timeout duration must be a whole number of seconds from 1 to 2,419,200 (28 days).');
+      durationSeconds = args.duration_seconds;
+    }
     return { args: { memberId: member.id, memberLabel: member.displayName, operation, reason, durationSeconds }, actor, botMember, config };
   }
 
@@ -1000,7 +1042,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     if (!serverAdmin) throw new Error('Only the server owner or a native Discord Administrator can send direct messages through SK AI.');
     const member = args.memberId
       ? await guild.members.fetch({ user: String(args.memberId), force: true })
-      : await resolveMemberByName(guild, args.member_name || args.memberName);
+      : await resolveMemberByName(guild, args.member_name || args.memberName, db);
     if (!member?.id || typeof member.user?.send !== 'function') throw new Error('Choose one current server member whose account can receive direct messages.');
     const content = String(args.content || '').replace(/\u0000/gu, '').trim();
     if (!content || content.length > 1500) throw new Error('Direct message must contain 1–1500 characters.');
@@ -1032,7 +1074,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     if (!['add', 'remove'].includes(args.operation)) throw new Error('Role operation must be add or remove.');
     const member = args.memberId
       ? await guild.members.fetch({ user: String(args.memberId), force: true })
-      : await resolveMemberByName(guild, args.member_name || args.memberName);
+      : await resolveMemberByName(guild, args.member_name || args.memberName, db);
     const role = args.roleId
       ? await guild.roles.fetch(String(args.roleId), { force: true })
       : resolveNamed(collectionValues(guild.roles.cache), args.role_name || args.roleName, 'role');
@@ -1057,7 +1099,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
   if (action === 'remember_server_fact') {
     if (!serverAdmin) throw new Error('Only the server owner or a native Discord Administrator can change shared server memory.');
     const key = String(args.key || '').trim().toLowerCase();
-    const content = String(args.content || '').replace(/\u0000/gu, '').trim();
+    const content = String(args.content || '').replace(/\s+Resolved mentions:\s*[\s\S]*$/iu, '').replace(/\u0000/gu, '').trim();
     if (!/^[a-z0-9][a-z0-9_-]{1,63}$/u.test(key) || /(member|user|profile|personal|private)/iu.test(key)) throw new Error('Use a neutral server-wide memory key, not a member or personal-data key.');
     if (content.length < 5 || content.length > 1000) throw new Error('Memory content must contain 5–1000 characters.');
     if (/<@!?\d{17,22}>|<@&\d{17,22}>|@everyone|@here|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\b\d{17,22}\b|(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{2,4}\)?[-.\s]?)?\d{3,4}[-.\s]?\d{4}/iu.test(content)) throw new Error('Member mentions, identifiers, mass mentions, and contact details cannot be stored in server memory.');
@@ -1130,7 +1172,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
       }
       const member = args.memberId
         ? await guild.members.fetch({ user: String(args.memberId), force: true })
-        : await resolveMemberByName(guild, args.member_name || args.memberName);
+        : await resolveMemberByName(guild, args.member_name || args.memberName, db);
       const lookbackHours = args.lookback_hours === undefined ? 24 : Number(args.lookback_hours);
       if (!Number.isInteger(lookbackHours) || lookbackHours < 1 || lookbackHours > 168) throw new Error('Audit lookback must be between 1 and 168 hours.');
       let auditLogs;
@@ -1528,7 +1570,7 @@ async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig
     const member = await guild.members.fetch({ user: validated.args.memberId, force: true });
     if (operation === 'kick') await member.kick(reason);
     else if (operation === 'ban') await member.ban({ reason, deleteMessageSeconds: 0 });
-    else if (operation === 'timeout') await member.timeout(validated.args.durationSeconds * 1000, reason);
+    else if (operation === 'timeout') await member.disableCommunicationUntil(new Date(timeoutExpiryTimestamp(validated.args.durationSeconds * 1000)), reason);
     else if (operation === 'remove_timeout') await member.timeout(null, reason);
     else if (operation === 'nickname' || operation === 'reset_nickname') await member.setNickname(validated.args.nickname, reason);
     else throw new Error('Unsupported member moderation operation.');
