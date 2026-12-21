@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseFastIntent, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
+  parseFastIntent, isTimedBanRequest, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
   buildIntentCatalog, classifyAssistantTask, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, countNumberedListItems, selectReasoningEffort
 } from '../src/ai/intent-router.mjs';
 
@@ -83,6 +83,12 @@ test('AI ban fast path separates explicitly marked custom DM text from the ban r
     args: { member_name: 'Gucci', operation: 'ban', reason: 'spam', dm_message: 'Please contact staff.' }
   });
   assert.equal(parseFastIntent('bot ban Gucci and DM:'), null);
+});
+
+test('timed-ban guard ignores durations contained only in the custom DM body', () => {
+  assert.equal(isTimedBanRequest('ban Gucci for 3s --dm "You were banned for 3s."'), true);
+  assert.equal(isTimedBanRequest('ban Gucci --dm "This notice mentions a ban for 3s."'), false);
+  assert.equal(isTimedBanRequest('ban Gucci for spam and DM: You were banned for 3s.'), false);
 });
 
 test('explicit remember/save/forget requests route to persistent server memory', () => {
