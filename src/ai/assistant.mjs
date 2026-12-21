@@ -86,6 +86,8 @@ export async function collectVerifiedSearchSources(results, webResearch, {
   const candidates = (Array.isArray(results) ? results : [])
     .slice(0, Math.max(1, Math.min(10, Math.trunc(Number(maxResults) || 6))));
   const required = Math.max(1, Math.min(5, Math.trunc(Number(maxVerified) || 3)));
+  const deadlineAt = deadline === null || deadline === undefined || !Number.isFinite(Number(deadline))
+    ? null : Number(deadline);
   const verifiedSources = [];
   const failures = [];
   let attempts = 0;
@@ -122,7 +124,7 @@ export async function collectVerifiedSearchSources(results, webResearch, {
       const kind = classifySearchReadFailure(null, error);
       failures.push({ kind });
       if (kind === 'reader_quota' || signal?.aborted ||
-          (Number.isFinite(Number(deadline)) && Date.now() >= Number(deadline))) break;
+          (deadlineAt !== null && Date.now() >= deadlineAt)) break;
     }
   }
 
