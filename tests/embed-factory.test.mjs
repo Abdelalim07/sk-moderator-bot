@@ -93,8 +93,14 @@ test('Shadow Kings tag embed presents the exact copy-paste tag with branded styl
   assert.equal(card.author.name, 'SHADOW KINGS • CLAN IDENTITY');
   assert.equal(card.author.icon_url, 'https://cdn.example/avatar.png');
   assert.equal(card.footer.text, 'Ѕᴋ↝  •  ONE IDENTITY. ONE KINGDOM.');
-  assert.equal(card.thumbnail.url, SHADOW_KINGS_ECP_IMAGE_URL);
+  assert.equal(card.image.url, SHADOW_KINGS_ECP_IMAGE_URL);
+  assert.equal(card.thumbnail, undefined, 'the ECP artwork is a full-width banner, not a thumbnail');
   assert.equal(card.footer.icon_url, 'https://cdn.example/avatar.png');
+
+  const ecpShapeField = card.fields.find(field => field.name === 'ECP Shape');
+  assert.equal(ecpShapeField.value, 'The original ECP artwork displayed as the banner.');
+  const shipColorField = card.fields.find(field => field.name === 'Ship color');
+  assert.equal(shipColorField.value, '🔵 Blue');
 
   const copyField = card.fields.find(field => field.name === 'COPY & PASTE');
   assert.ok(copyField, 'the embed includes a dedicated copy-and-paste field');
