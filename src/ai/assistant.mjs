@@ -456,8 +456,10 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       const member = await guild.members.fetch({ user: actorId, force: true });
       if (isAdminMember(member, guild, getGuildConfig, isAdmin)) return true;
       // Permission-scoped entry only: validateAction still checks the exact operation and bot permission.
+      const channel = guild.channels?.cache?.get?.(String(channelId || ''));
+      const channelPermissions = channel?.permissionsFor?.(member);
       return [PermissionFlagsBits.ModerateMembers, PermissionFlagsBits.BanMembers, PermissionFlagsBits.KickMembers, PermissionFlagsBits.ManageMessages, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles]
-        .some(permission => member.permissions?.has?.(permission));
+        .some(permission => member.permissions?.has?.(permission) || channelPermissions?.has?.(permission));
     } catch {
       return false;
     }
