@@ -894,7 +894,7 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
     const rawDmMessage = args.dm_message ?? args.dmMessage;
     if (hasDmMessage && operation !== 'ban') throw new Error('A custom DM message is only supported for a ban.');
     if (hasDmMessage && typeof rawDmMessage !== 'string') throw new Error('The custom ban DM message must be plain text.');
-    const dmMessage = hasDmMessage ? rawDmMessage.replace(/\\u0000/gu, '').trim() : '';
+    const dmMessage = hasDmMessage ? rawDmMessage.replace(/\u0000/gu, '').trim() : '';
     if (hasDmMessage && !dmMessage) throw new Error('The custom ban DM message cannot be empty.');
     if (dmMessage.length > 1800) throw new Error('The custom ban DM message must be at most 1800 characters.');
     const permissions = {
