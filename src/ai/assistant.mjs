@@ -215,7 +215,11 @@ export function isGenericRefusal(text) {
 }
 
 function responseContent(result) {
-  if (!result.pendingAction) return conciseLines(result.content, 1900, 2);
+  if (!result.pendingAction) {
+    const requestedCount = Math.max(0, Math.min(20, Math.trunc(Number(result.requestedListCount) || 0)));
+    const maxLines = requestedCount >= 2 ? Math.min(24, requestedCount + 4) : 2;
+    return conciseLines(result.content, 1900, maxLines);
+  }
   const description = cleanPrompt(result.pendingAction.description, 300);
   return 'Prepared — no change has been made yet. Confirm: ' + description + ' (expires in 2 minutes).';
 }
@@ -598,7 +602,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         const sourceLine = verifiedSources.map((item, index) => '[' + (index + 1) + '] ' + item.title.slice(0, 70) + ' ' + item.canonicalUrl).join(' · ');
         const answer = (listNotice + safeSummary.slice(0, 1050) + '\nVerified sources (read): ' + sourceLine).slice(0, 1900);
         saveTurn(answer);
-        return { content: answer, pendingAction: null, provider: summary.provider || retrieved.provider, verifiedSources: verifiedSources.map(({ title, canonicalUrl, readAt }) => ({ title, canonicalUrl, readAt })) };
+        return { content: answer, pendingAction: null, provider: summary.provider || retrieved.provider, requestedListCount: requestedCount || null, verifiedSources: verifiedSources.map(({ title, canonicalUrl, readAt }) => ({ title, canonicalUrl, readAt })) };
       }catch(error){await selfRepair.recordRuntimeError(error,'ai-search',guild.id);const answer='Search not completed — '+getLocalizedFallback(clean,'provider');saveTurn(answer);return {content:answer.slice(0,1900),pendingAction:null,provider:null,degraded:true};}
     }
 
@@ -730,7 +734,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
           }
         }
         saveTurn(finalAnswer);
-        return { content: finalAnswer.slice(0, 1900), pendingAction: null, provider: providerName };
+        return { content: finalAnswer.slice(0, 1900), pendingAction: null, provider: providerName, requestedListCount: expectedListCount || null };
       } catch (error) {
         await selfRepair.recordRuntimeError(error, 'ai-chat', guild.id);
         const answer = getLocalizedFallback(clean, 'provider');
