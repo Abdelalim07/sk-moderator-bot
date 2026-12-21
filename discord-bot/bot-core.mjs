@@ -7,6 +7,10 @@ import { startTracker } from './tracker.mjs';
 import { normalizePlayerName, isValidTrackerName, extractVerifiedGameLink } from './tracker-core.mjs';
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
+import { createCommunityManager, formatVoiceDuration } from './community.mjs';
+import { parsePurgeArguments, purgeMessages, MAX_PURGE_COUNT } from './purge.mjs';
+import { createBotPrefixInvocation } from './invocation.mjs';
+import { scheduleResponseCleanup } from './response-cleanup.mjs';
 import { buildAllowedMentions, parseAnnouncementArgs, mentionIdsFromText, mentionableToken } from './announcement.mjs';
 import { isDuelAuthorized, grantDuelAccess, revokeDuelAccess, listDuelAccess } from './duel-access.mjs';
 import { hostFleetDuel, resolveDuelPreset, canonicalDuelPreset, parseDuelHostArgs } from './fleet-duel.mjs';
@@ -26,10 +30,35 @@ const aliases = {
   removewarn: ['removewarn', 'unwarn', 'حذف-تحذير', 'ازالة-تحذير'], clear: ['clear', 'مسح'], lock: ['lock', 'قفل'],
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'give', 'رتبة'],
   move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'], untrack: ['untrack', 'stoptrack', 'removetrack'], trackchannel: ['trackchannel'], logs: ['logs', 'auditlogs'], logchannel: ['logchannel'],
-  newgamedetect: ['newgamedetect', 'كشف-لعبة'], prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
+  newgamedetect: ['newgamedetect', 'newdetect', 'كشف-لعبة'], purge: ['purge', 'prune'], leaderboard: ['leaderboard', 'lb'], remindme: ['remindme', 'remind'], afk: ['afk'],
+  prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
   announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel'], ping: ['ping', 'بنغ'], 'ai-access': ['ai-access', 'aiaccess', 'ذكاء-صلاحيات']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
+const purgeCountOption = option => option.setName('count').setDescription('Number of messages to delete (1-1,000)').setMinValue(1).setMaxValue(1000);
+const purgeSlashCommand = new SlashCommandBuilder().setName('purge').setDescription('Delete up to 1,000 messages from this channel')
+  .addSubcommand(sub => sub.setName('any').setDescription('Delete any messages').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('user').setDescription('Delete messages from one member').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('match').setDescription('Delete messages containing text').addStringOption(option => option.setName('text').setDescription('Text to find').setRequired(true).setMaxLength(200)).addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('not').setDescription('Delete messages not containing text').addStringOption(option => option.setName('text').setDescription('Text to exclude').setRequired(true).setMaxLength(200)).addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('startswith').setDescription('Delete messages starting with text').addStringOption(option => option.setName('text').setDescription('Starting text').setRequired(true).setMaxLength(200)).addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('endswith').setDescription('Delete messages ending with text').addStringOption(option => option.setName('text').setDescription('Ending text').setRequired(true).setMaxLength(200)).addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('links').setDescription('Delete messages containing links').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('invites').setDescription('Delete Discord invite links').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('images').setDescription('Delete messages with images').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('mentions').setDescription('Delete messages containing mentions').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('embeds').setDescription('Delete messages containing embeds').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('bots').setDescription('Delete messages sent by bots').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('humans').setDescription('Delete messages sent by humans').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('text').setDescription('Delete plain text messages').addIntegerOption(purgeCountOption))
+  .addSubcommand(sub => sub.setName('after').setDescription('Delete messages after a message ID or link').addStringOption(option => option.setName('target').setDescription('Message ID or Discord message link').setRequired(true)).addIntegerOption(purgeCountOption));
+const buildNewGameDetectSlash = name => new SlashCommandBuilder().setName(name).setDescription('Configure new-game alerts, including optional mentions')
+  .addBooleanOption(option => option.setName('enabled').setDescription('Enable or disable detection').setRequired(true))
+  .addStringOption(option => option.setName('destination').setDescription('Where new-game alerts are delivered').addChoices({ name: 'Channel', value: 'channel' }, { name: 'DM', value: 'dm' }, { name: 'Both', value: 'both' }))
+  .addChannelOption(option => option.setName('channel').setDescription('Text channel for new-game alerts').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+  .addUserOption(option => option.setName('recipient').setDescription('Member who receives new-game DMs'))
+  .addStringOption(option => option.setName('ping').setDescription('Optional @here or @everyone ping').addChoices({ name: 'No ping', value: 'none' }, { name: '@here', value: '@here' }, { name: '@everyone', value: '@everyone' }));
+
 const slashCommands = [
   new SlashCommandBuilder().setName('help').setDescription('Browse commands or inspect one command').addStringOption(option => option.setName('command').setDescription('Command to inspect')),
   new SlashCommandBuilder().setName('ping').setDescription('Show live Discord gateway ping and bot response time'),
@@ -41,7 +70,8 @@ const slashCommands = [
   new SlashCommandBuilder().setName('warn').setDescription('Warn a member').addUserOption(option => option.setName('user').setDescription('Member to warn').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason').setRequired(true)),
   new SlashCommandBuilder().setName('warnings').setDescription('Show a member warning history').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)),
   new SlashCommandBuilder().setName('removewarn').setDescription('Remove a warning').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addIntegerOption(option => option.setName('number').setDescription('Warning number').setRequired(true).setMinValue(1)),
-  new SlashCommandBuilder().setName('clear').setDescription('Delete recent messages').addIntegerOption(option => option.setName('amount').setDescription('1-100 messages').setMinValue(1).setMaxValue(100)),
+  new SlashCommandBuilder().setName('clear').setDescription('Delete recent messages (up to 1,000)').addIntegerOption(option => option.setName('amount').setDescription('1-1,000 messages').setMinValue(1).setMaxValue(1000)),
+  purgeSlashCommand,
   new SlashCommandBuilder().setName('lock').setDescription('Lock the current channel'),
   new SlashCommandBuilder().setName('unlock').setDescription('Unlock the current channel'),
   new SlashCommandBuilder().setName('slowmode').setDescription('Set channel slowmode').addIntegerOption(option => option.setName('seconds').setDescription('0-21600 seconds').setMinValue(0).setMaxValue(21600)),
@@ -54,11 +84,17 @@ const slashCommands = [
   new SlashCommandBuilder().setName('trackchannel').setDescription('Set the default player-alert channel; omit to validate the built-in default').addChannelOption(option => option.setName('channel').setDescription('Text channel for default alerts').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder().setName('logs').setDescription('Search or export audit logs').addStringOption(option => option.setName('category').setDescription('Log category').addChoices({ name: 'All', value: 'all' }, { name: 'Moderation', value: 'moderation' }, { name: 'Announcements', value: 'announcements' }, { name: 'Duel', value: 'duel' }, { name: 'Tracking', value: 'tracking' }, { name: 'Members', value: 'members' }, { name: 'Messages', value: 'messages' }, { name: 'Avatars', value: 'avatars' })).addStringOption(option => option.setName('search').setDescription('Text to search for')).addBooleanOption(option => option.setName('export').setDescription('Export matching entries as JSON')),
   new SlashCommandBuilder().setName('logchannel').setDescription('Set an audit log destination').addStringOption(option => option.setName('category').setDescription('Log category').setRequired(true).addChoices({ name: 'All', value: 'all' }, { name: 'Moderation', value: 'moderation' }, { name: 'Announcements', value: 'announcements' }, { name: 'Duel', value: 'duel' }, { name: 'Tracking', value: 'tracking' }, { name: 'Members', value: 'members' }, { name: 'Messages', value: 'messages' }, { name: 'Avatars', value: 'avatars' })).addChannelOption(option => option.setName('channel').setDescription('Text channel; omit to disable the category').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
-  new SlashCommandBuilder().setName('newgamedetect').setDescription('Configure new-game alerts to a channel, DM or both')
-    .addBooleanOption(option => option.setName('enabled').setDescription('Enable or disable detection').setRequired(true))
-    .addStringOption(option => option.setName('destination').setDescription('Where new-game alerts are delivered').addChoices({ name: 'Channel', value: 'channel' }, { name: 'DM', value: 'dm' }, { name: 'Both', value: 'both' }))
-    .addChannelOption(option => option.setName('channel').setDescription('Text channel for new-game alerts').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
-    .addUserOption(option => option.setName('recipient').setDescription('Member who receives new-game DMs')),
+  buildNewGameDetectSlash('newgamedetect'),
+  buildNewGameDetectSlash('newdetect'),
+  new SlashCommandBuilder().setName('leaderboard').setDescription('Show chat-message or voice-time rankings')
+    .addStringOption(option => option.setName('type').setDescription('Leaderboard type').setRequired(true).addChoices({ name: 'Top chat messages', value: 'chat' }, { name: 'Top voice time', value: 'voice' }))
+    .addStringOption(option => option.setName('period').setDescription('Time period').setRequired(true).addChoices({ name: 'Day', value: 'day' }, { name: 'Week', value: 'week' }, { name: 'Month', value: 'month' }, { name: 'Year', value: 'year' }))
+    .addIntegerOption(option => option.setName('count').setDescription('Number of positions (1-25)').setMinValue(1).setMaxValue(25)),
+  new SlashCommandBuilder().setName('remindme').setDescription('Set a personal reminder')
+    .addStringOption(option => option.setName('time').setDescription('Examples: 10m, 2h, 1d, 1w, 1mo, 1y').setRequired(true).setMaxLength(40))
+    .addStringOption(option => option.setName('reminder').setDescription('What should I remind you about?').setRequired(true).setMaxLength(500)),
+  new SlashCommandBuilder().setName('afk').setDescription('Set or clear your AFK status')
+    .addStringOption(option => option.setName('reason').setDescription('Optional AFK reason; use off to clear').setMaxLength(300)),
   new SlashCommandBuilder().setName('prefix').setDescription('Change the server command prefix').addStringOption(option => option.setName('value').setDescription('One or more prefix characters').setRequired(true).setMinLength(1).setMaxLength(3)),
   new SlashCommandBuilder().setName('alias').setDescription('Add or remove a command alias').addStringOption(option => option.setName('command').setDescription('Command name').setRequired(true)).addStringOption(option => option.setName('alias').setDescription('Alias text').setRequired(true)).addStringOption(option => option.setName('action').setDescription('Add or remove').addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })),
   new SlashCommandBuilder().setName('announce').setDescription('Send an administrator announcement').addStringOption(option => option.setName('destination').setDescription('Delivery destination').setRequired(true).addChoices({ name: 'Channel', value: 'channel' }, { name: 'Direct message', value: 'dm' })).addStringOption(option => option.setName('message').setDescription('Announcement text').setRequired(true).setMaxLength(2000)).addChannelOption(option => option.setName('channel').setDescription('Destination text channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)).addUserOption(option => option.setName('recipient').setDescription('DM recipient')).addMentionableOption(option => option.setName('mention').setDescription('Optional user or role to mention')).addBooleanOption(option => option.setName('mass_mentions').setDescription('Explicitly allow @here and @everyone')),
@@ -77,7 +113,6 @@ const slashCommands = [
   ] : []),
 ].map(command => command.toJSON());
 const parse = (message, config) => parseCommand(message.content, config, aliases);
-
 const embed = (title, description, color = THEME.primary, client = null, fields = []) =>
   statusEmbed(statusTypeFromColor(color), title, description, { client, fields });
 
@@ -107,6 +142,12 @@ async function reply(message, title, description, color = THEME.primary, fields 
   }
 }
 
+async function replyTransient(message, title, description, color = THEME.success, fields = [], { delayMs = 5_000, deleteInvocation = false } = {}) {
+  const sent = await reply(message, title, description, color, fields);
+  scheduleResponseCleanup({ message, sent, delayMs, deleteInvocation });
+  return sent;
+}
+
 async function sendShadowKingsTag(message) {
   const plainText = [
     '👑 SHADOW KINGS • OFFICIAL CLAN TAG',
@@ -134,11 +175,11 @@ const HELP_GROUPS = [
   },
   {
     key: 'members', label: 'Members & Channels', access: 'Staff',
-    commands: ['clear', 'lock', 'unlock', 'slowmode', 'nick', 'role', 'move'],
+    commands: ['clear', 'purge', 'lock', 'unlock', 'slowmode', 'nick', 'role', 'move'],
   },
   {
     key: 'tools', label: 'SK Tools', access: 'Public / Mixed',
-    commands: ['track', 'tracklist', 'untrack', 'trackchannel', 'duel', 'ping', 'ai-access'],
+    commands: ['track', 'tracklist', 'untrack', 'trackchannel', 'duel', 'ping', 'ai-access', 'leaderboard', 'remindme', 'afk'],
   },
   {
     key: 'admin', label: 'Administration', access: 'Admin',
@@ -157,7 +198,7 @@ const commandHelp = {
   warn: { summary: 'Persist a warning and attempt a DM notice.', usage: 'warn @user <reason>', access: 'Moderator', example: '!warn @user Keep chat respectful' },
   warnings: { summary: 'Show a member warning history.', usage: 'warnings @user', access: 'Moderator', example: '!warnings @user' },
   removewarn: { summary: 'Remove one numbered warning.', usage: 'removewarn @user <number>', access: 'Moderator', example: '!removewarn @user 2' },
-  clear: { summary: 'Bulk-delete recent messages.', usage: 'clear <1-100>', access: 'Moderator', example: '!clear 25' },
+  clear: { summary: 'Delete up to 1,000 recent messages.', usage: 'clear <1-1000> | clear msg <1-1000>', access: 'Moderator', example: '!clear 1000' },
   lock: { summary: 'Disable sending messages in the current channel.', usage: 'lock', access: 'Moderator', example: '!lock' },
   unlock: { summary: 'Restore sending messages in the current channel.', usage: 'unlock', access: 'Moderator', example: '!unlock' },
   slowmode: { summary: 'Set the channel slowmode in seconds.', usage: 'slowmode <0-21600>', access: 'Moderator', example: '!slowmode 5' },
@@ -169,7 +210,11 @@ const commandHelp = {
   tracklist: { summary: 'List active trackers for this server.', usage: 'tracklist', access: 'Everyone', example: '!tracklist' },
   untrack: { summary: 'Remove your trackers for a player; staff can remove all matching trackers.', usage: 'untrack "Player"', access: 'Tracker owner, Moderator or Administrator', example: '!untrack "Pilot"' },
   trackchannel: { summary: 'Set the verified default text channel for player alerts. You may reset it to the built-in channel.', usage: 'trackchannel <#channel|reset>', access: 'Server owner, Administrator or configured Administrator role', example: '!trackchannel #alerts' },
-  newgamedetect: { summary: 'Detect newly appearing SK rooms and deliver alerts to a channel, DM or both.', usage: 'newgamedetect on|off [channel|dm|both] [#channel] [@user]', access: 'Moderator', example: '!newgamedetect on both #new-games @user' },
+  newgamedetect: { summary: 'Detect newly appearing SK rooms and deliver alerts to a channel, DM or both, with an optional ping.', usage: 'newdetect on|off [channel|dm|both] [#channel] [@user] [@here|@everyone]', access: 'Moderator', example: '!newdetect on channel #new-games @here' },
+  purge: { summary: 'Delete up to 1,000 messages using a filter; old messages are deleted individually.', usage: 'purge any|user|match|not|startswith|endswith|links|invites|images|mentions|embeds|bots|humans|text|after [value] [count]', access: 'Moderator', example: '!purge any 1000' },
+  leaderboard: { summary: 'Show the top chat message counts or voice time for a calendar period.', usage: 'leaderboard chat|voice day|week|month|year [count]', access: 'Everyone', example: '!leaderboard voice month' },
+  remindme: { summary: 'Set a persistent personal reminder that survives bot restarts.', usage: 'remindme <time> <reminder>', access: 'Everyone', example: '!remindme 2h check the Fleet room' },
+  afk: { summary: 'Set your AFK status; it clears automatically when you speak again.', usage: 'afk [reason|off]', access: 'Everyone', example: '!afk grabbing food' },
   prefix: { summary: 'Change the server command prefix.', usage: 'prefix <1-3 characters>', access: 'Moderator or Manage Server', example: '!prefix ?' },
   alias: { summary: 'Register or remove a custom alias.', usage: 'alias <command> <alias> [add|remove]', access: 'Moderator or Manage Server', example: '!alias clear Cls add' },
   announce: { summary: 'Send an announcement to a channel or a user DM.', usage: 'announce channel #channel <message> | announce dm @user <message> [--mass]', access: 'Server owner, native Administrator or configured Administrator role', example: '!announce channel #news Server event starts at 8 PM' },
@@ -486,7 +531,7 @@ async function interactionAsMessage(interaction, actorMember) {
   const recipient = options.getUser('recipient');
   const mentionable = options.getMentionable('mention');
   const duelTarget = interaction.commandName === 'duel' ? options.getMentionable('target') : null;
-  const name = interaction.commandName;
+  const name = interaction.commandName === 'newdetect' ? 'newgamedetect' : interaction.commandName;
   let args = [];
   if (name === 'help') args = [options.getString('command') || ''];
   if (['ban', 'kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
@@ -495,6 +540,17 @@ async function interactionAsMessage(interaction, actorMember) {
   else if (['unmute', 'warnings'].includes(name)) args = [targetMember?.id];
   else if (name === 'removewarn') args = [targetMember?.id, options.getInteger('number')];
   else if (name === 'clear') args = [options.getInteger('amount') || 10];
+  else if (name === 'purge') {
+    const filter = options.getSubcommand();
+    const count = String(options.getInteger('count') || MAX_PURGE_COUNT);
+    if (filter === 'user') args = [filter, options.getUser('user')?.id || '', count];
+    else if (['match', 'not', 'startswith', 'endswith'].includes(filter)) args = [filter, options.getString('text') || '', count];
+    else if (filter === 'after') args = [filter, options.getString('target') || '', count];
+    else args = [filter, count];
+  }
+  else if (name === 'leaderboard') args = [options.getString('type') || 'chat', options.getString('period') || 'week', options.getInteger('count') || 10];
+  else if (name === 'remindme') args = [options.getString('time') || '', options.getString('reminder') || ''];
+  else if (name === 'afk') args = [options.getString('reason') || ''];
   else if (name === 'slowmode') args = [options.getInteger('seconds') ?? 0];
   else if (name === 'nick') args = [targetMember?.id, options.getString('nickname') || ''];
   else if (name === 'role') args = [options.getString('action'), targetMember?.id, role ? '<@&' + role.id + '>' : ''];
@@ -504,7 +560,7 @@ async function interactionAsMessage(interaction, actorMember) {
   else if (name === 'trackchannel') args = [selectedChannel?.id || ''];
   else if (name === 'logs') args = [options.getString('category') || 'all', options.getString('search') || '', ...(options.getBoolean('export') ? ['export'] : [])];
   else if (name === 'logchannel') args = [options.getString('category'), options.getChannel('channel')?.id || 'off'];
-  else if (name === 'newgamedetect') args = [options.getBoolean('enabled') ? 'on' : 'off', options.getString('destination') || '', selectedChannel?.id || '', recipient?.id || ''];
+  else if (name === 'newgamedetect') args = [options.getBoolean('enabled') ? 'on' : 'off', options.getString('destination') || '', selectedChannel?.id || '', recipient?.id || '', options.getString('ping') || ''];
   else if (name === 'prefix') args = [options.getString('value')];
   else if (name === 'alias') args = [options.getString('command'), options.getString('alias'), options.getString('action') || 'add'];
   else if (name === 'announce') {
@@ -530,11 +586,18 @@ async function interactionAsMessage(interaction, actorMember) {
       channels: { first: () => selectedChannel || destinationChannel || null, find: predicate => [selectedChannel, destinationChannel].find(channel => channel && predicate(channel)) || null },
     },
     delete: async () => {},
+    deleteReply: async () => interaction.deleteReply().catch(() => {}),
     reply: payload => replyToInteraction(interaction, payload, MessageFlags.Ephemeral),
   };
 }
 export function createDiscordBot({ onStatus = () => {} } = {}) {
-  const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences], partials: [Partials.User, Partials.Message, Partials.Channel] });
+  const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildPresences, GatewayIntentBits.GuildVoiceStates], partials: [Partials.User, Partials.Message, Partials.Channel] });
+  const community = createCommunityManager({ client, dataFile: path.join(dataRoot, 'community.json') });
+  let communityAvailable = false;
+  const communityReady = community.initialize().then(() => { communityAvailable = true; return true; }).catch(error => {
+    console.error('[SK Community] Persistence initialization failed:', error?.message || error);
+    return false;
+  });
   const botOwnerAuthority = createBotOwnerAuthority({ dataRoot });
   const isBotOwner = botOwnerAuthority.isBotOwner;
   const isActualGuildOwner = botOwnerAuthority.isActualGuildOwner;
@@ -546,6 +609,11 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   const applyPresence = () => client.user?.setPresence({ status: 'online', activities: [{ name: 'Dev by Abdelalim', type: 0 }] });
   client.once('clientReady', async () => {
     applyPresence();
+    await communityReady;
+    if (communityAvailable) {
+      community.syncVoiceSessions();
+      community.start();
+    }
     await botOwnerAuthority.initialize(client).catch(error => {
       console.error('[SK Owner] Delegated owner identity initialization failed:', error?.message || 'unknown error');
     });
@@ -574,6 +642,9 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       onError: (error, source) => aiAssistant?.recordRuntimeError(error, source || 'tracker-runtime')
     });
   });
+  client.on('voiceStateUpdate', (oldState, newState) => {
+    if (communityAvailable) community.voiceStateUpdate(oldState, newState);
+  });
   client.on('shardDisconnect', () => onStatus({ ready: false, status: 'reconnecting' }));
   client.on('shardReconnecting', () => onStatus({ ready: false, status: 'reconnecting' }));
   client.on('shardResume', () => {
@@ -592,8 +663,8 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
   client.on('messageCreate', message => {
     if (message.author?.bot) return;
     if (!message.guild) {
-      // Owner DMs are allowed only after handleMessage matches the sender to a cached guild.ownerId.
-      if (aiAssistant) void aiAssistant.handleMessage(message).catch(error => {
+      const invocation = createBotPrefixInvocation(message, client.user?.id) || message;
+      if (aiAssistant) void aiAssistant.handleMessage(invocation).catch(error => {
         console.error('[SK AI] DM handler failed:', error?.message || 'unknown error');
         void aiAssistant?.recordRuntimeError(error, 'discord-ai-dm');
       });
@@ -601,6 +672,23 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
     const config = guildConfig(message.guild.id);
     const text = String(message.content || '').trim();
+
+    if (communityAvailable) {
+      void communityReady.then(() => {
+        if (!communityAvailable) return;
+        community.recordMessage(message.guild.id, message.author.id, Number(message.createdTimestamp) || Date.now());
+        const activity = community.handleIncomingMessage(message);
+        if (activity.returned) {
+          void replyTransient(message, 'Welcome back', 'Your AFK status has been cleared.', THEME.success);
+        }
+        if (activity.mentioned.length) {
+          const notices = activity.mentioned.map(item => '<@' + item.userId + '> is AFK: ' + item.reason).join('\n');
+          void replyTransient(message, 'AFK notice', notices, THEME.warning);
+        }
+      }).catch(error => {
+        console.error('[SK Community] Message activity update failed:', error?.message || error);
+      });
+    }
 
     if (isTagRequest(text)) {
       void sendShadowKingsTag(message).catch(error => {
@@ -611,13 +699,6 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
 
     const command = parse(message, config);
     const isPrefixed = Boolean(config.prefix && text.startsWith(config.prefix));
-    const isPrefixFreeAlias = command?.source === 'custom-alias' && command.prefixed === false;
-    const isPublicAIChat = String(message.channelId || message.channel?.id || '') === String(publicAIChatChannelId);
-
-    // #ai-chat is a conversation surface, not an implicit command surface.
-    // Ignore prefix-free aliases there; the AI assistant also rejects aliases defensively.
-    if (isPublicAIChat && isPrefixFreeAlias) return;
-
     if (isPrefixed || command) {
       void runCommand(message, 'prefix').catch(error => {
         console.error('[SK Command] Prefix handler failed:', error);
@@ -627,7 +708,8 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       return;
     }
 
-    if (aiAssistant) void aiAssistant.handleMessage(message).catch(error => {
+    const invocation = createBotPrefixInvocation(message, client.user?.id) || message;
+    if (aiAssistant) void aiAssistant.handleMessage(invocation).catch(error => {
       console.error('[SK AI] Message handler failed:', error?.message || 'unknown error');
       void aiAssistant?.recordRuntimeError(error, 'discord-ai-message', message.guild.id);
     });
@@ -763,7 +845,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
 
     if (['announce', 'logs', 'logchannel', 'trackchannel'].includes(cmd.name)) {
       if (!administrator(message, config)) return reply(message, 'Access Restricted', 'This command is limited to the server owner, native Administrators, and configured Administrator Roles.', 0xef4444);
-    } else if (!moderator(message, config) && !(cmd.name === 'role' && administrator(message, config)) && !['track', 'tracklist', 'untrack', 'duel', 'ping'].includes(cmd.name)) {
+    } else if (!moderator(message, config) && !(cmd.name === 'role' && administrator(message, config)) && !['track', 'tracklist', 'untrack', 'duel', 'ping', 'leaderboard', 'remindme', 'afk'].includes(cmd.name)) {
       return reply(message, 'Moderator Access Required', 'You need a configured Moderator role or Manage Server permission to use this command.', 0xef4444);
     }
     if (cmd.name === 'logs') {
@@ -848,8 +930,43 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'removewarn', executorId: message.author.id, targetId: member.id, reason: removed.reason }, { title: 'Warning removed', description: `Warning **${index}** removed from <@${member.id}>.`, color: 0x23a55a });
       return reply(message, 'Warning removed', `Removed warning **${index}** from ${member.user.tag}.`, 0x23a55a);
     }
-    if (cmd.name === 'clear') { const amount = Math.min(100, Math.max(1, Number(cmd.args[0]) || 10)); const deleted = await message.channel.bulkDelete(amount, true); const count = deleted?.size ?? amount; recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'clear', executorId: message.author.id, amount: count }, { title: 'Messages cleared', description: `Deleted **${count}** messages in <#${message.channel.id}>.`, color: 0x23a55a }); return reply(message, 'Messages cleared', `Deleted **${count}** messages.`, 0x23a55a); }
-    if (cmd.name === 'lock' || cmd.name === 'unlock') { const locked = cmd.name === 'lock'; await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: !locked }); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: cmd.name, executorId: message.author.id }, { title: locked ? 'Channel locked' : 'Channel unlocked', description: `#${message.channel.name} is now ${locked ? 'read-only' : 'open'}.`, color: locked ? 0xef4444 : 0x23a55a }); return reply(message, locked ? 'Channel locked' : 'Channel unlocked', `#${message.channel.name} is now ${locked ? 'read-only' : 'open'}.`, locked ? 0xef4444 : 0x23a55a); }
+    if (cmd.name === 'clear') {
+      const argumentsList = [...(cmd.args || [])];
+      const amountToken = String(argumentsList[0] || '').toLowerCase() === 'msg' ? argumentsList[1] : argumentsList[0];
+      const amount = Math.max(1, Math.min(MAX_PURGE_COUNT, Number(amountToken) || 10));
+      const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+      if (!message.channel.permissionsFor(botMember)?.has(PermissionFlagsBits.ManageMessages)) {
+        return reply(message, 'Clear permission missing', 'The bot needs Manage Messages in this channel.', THEME.danger);
+      }
+      const result = await purgeMessages(message.channel, { type: 'any', count: amount });
+      recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'clear', executorId: message.author.id, amount: result.deleted, requested: amount, failed: result.failed }, {
+        title: 'Messages cleared', description: 'Deleted **' + result.deleted + '** of **' + amount + '** requested messages in <#' + message.channel.id + '>.',
+        color: 0x23a55a,
+      });
+      return replyTransient(message, 'Messages cleared', 'Deleted **' + result.deleted + '** / **' + amount + '** messages.' + (result.failed ? ' ' + result.failed + ' could not be deleted.' : '') + (result.olderThan14Days ? ' Older messages were removed individually.' : ''), 0x23a55a, [], { deleteInvocation: !message.commandName });
+    }
+    if (cmd.name === 'purge') {
+      let filter;
+      try { filter = parsePurgeArguments(cmd.args || []); }
+      catch (error) { return reply(message, 'Purge syntax', error.message + '\nUse !purge any 1000, !purge user @user 100, or /purge with a filter.', THEME.danger); }
+      const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+      if (!message.channel.permissionsFor(botMember)?.has(PermissionFlagsBits.ManageMessages)) {
+        return reply(message, 'Purge permission missing', 'The bot needs Manage Messages in this channel.', THEME.danger);
+      }
+      const result = await purgeMessages(message.channel, filter);
+      recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'purge', executorId: message.author.id, filter: filter.type, requested: filter.count, deleted: result.deleted, scanned: result.scanned, failed: result.failed }, {
+        title: 'Channel purge completed',
+        description: '**' + filter.type.toUpperCase() + '** · ' + result.deleted + ' message(s) deleted in <#' + message.channel.id + '>.',
+        color: 0x23a55a,
+      });
+      return replyTransient(message, 'Purge complete', 'Deleted **' + result.deleted + '** / **' + filter.count + '** matched messages.' + (result.failed ? ' ' + result.failed + ' could not be deleted.' : '') + (result.olderThan14Days ? ' Older messages were removed individually.' : '') + (!result.markerFound ? ' The reference message was not found in the scanned history.' : ''), 0x23a55a, [], { deleteInvocation: !message.commandName });
+    }
+    if (cmd.name === 'lock' || cmd.name === 'unlock') {
+      const locked = cmd.name === 'lock';
+      await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, { SendMessages: !locked });
+      recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: cmd.name, executorId: message.author.id }, { title: locked ? 'Channel locked' : 'Channel unlocked', description: '#' + message.channel.name + ' is now ' + (locked ? 'read-only' : 'open') + '.', color: locked ? 0xef4444 : 0x23a55a });
+      return replyTransient(message, locked ? 'Channel locked' : 'Channel unlocked', '#' + message.channel.name + ' is now ' + (locked ? 'read-only' : 'open') + '.', locked ? 0xef4444 : 0x23a55a);
+    }
     if (cmd.name === 'slowmode') { const seconds = Math.min(21600, Math.max(0, Number(cmd.args[0]) || 0)); await message.channel.setRateLimitPerUser(seconds); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'slowmode', executorId: message.author.id, seconds }, { title: 'Slowmode updated', description: `${seconds} second(s) per user in <#${message.channel.id}>.`, color: 0x8b93ff }); return reply(message, 'Slowmode updated', `${seconds} second(s) per user.`, 0x8b93ff); }
     if (cmd.name === 'nick') { if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444); const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null); const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, actorIsBotOwner: message.isBotOwner === true, requireBotHierarchy: true }); if (safetyError) return reply(message, 'Nickname change blocked', safetyError, 0xef4444); await member.setNickname(cmd.args.slice(1).join(' ') || null); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'nick', executorId: message.author.id, targetId: member.id }, { title: 'Nickname updated', description: `Nickname updated for <@${member.id}>.`, color: 0x23a55a }); return reply(message, 'Nickname updated', `${member.user.tag || member.user.username} has a new nickname.`, 0x23a55a); }
     if (cmd.name === 'role') {
@@ -1019,6 +1136,46 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         { name: 'Scope', value: privileged ? 'All matching server trackers' : 'Your matching trackers' },
       ]);
     }
+    if (cmd.name === 'leaderboard') {
+      if (!communityAvailable) return reply(message, 'Leaderboard unavailable', 'Community statistics are not initialized yet.', THEME.danger);
+      const type = String(cmd.args[0] || 'chat').toLowerCase();
+      const requestedPeriod = String(cmd.args[1] || 'week').toLowerCase();
+      const periodAliases = { d: 'day', day: 'day', w: 'week', week: 'week', weak: 'week', mo: 'month', month: 'month', y: 'year', year: 'year' };
+      const period = periodAliases[requestedPeriod];
+      if (!period) return reply(message, 'Leaderboard period', 'Choose d/day, w/week, mo/month, or y/year.', THEME.danger);
+      if (!['chat', 'voice'].includes(type)) return reply(message, 'Leaderboard type', 'Choose chat or voice.', THEME.danger);
+      let rows;
+      try { rows = community.getLeaderboard(message.guild.id, type, period, Number(cmd.args[2]) || 10); }
+      catch (error) { return reply(message, 'Leaderboard unavailable', error.message, THEME.danger); }
+      const lines = rows.map((row, index) => {
+        const member = message.guild.members.cache.get(row.userId);
+        const label = member?.displayName || '<@' + row.userId + '>';
+        const value = type === 'chat' ? row.value.toLocaleString('en-US') + ' messages' : formatVoiceDuration(row.value);
+        return '**' + (index + 1) + '.** ' + label + ' — **' + value + '**';
+      });
+      const periodLabel = { day: 'Today', week: 'This week', month: 'This month', year: 'This year' }[period];
+      return reply(message, type === 'chat' ? 'Chat leaderboard' : 'Voice leaderboard', lines.length ? '**' + periodLabel + '**\n' + lines.join('\n') : 'No ' + type + ' activity has been recorded for this period yet.', THEME.primary);
+    }
+    if (cmd.name === 'remindme') {
+      if (!communityAvailable) return reply(message, 'Reminders unavailable', 'Reminder storage is not initialized yet.', THEME.danger);
+      const duration = String(cmd.args[0] || '').trim();
+      const reminderText = cmd.args.slice(1).join(' ').trim();
+      try {
+        const reminder = community.addReminder({ guildId: message.guild.id, channelId: message.channel.id, userId: message.author.id, duration, text: reminderText });
+        const due = new Date(reminder.dueAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+        return reply(message, 'Reminder set', 'I will remind you in **' + duration + '**.\n**Reminder:** ' + reminderText + '\n**Due:** ' + due + '\nIf the channel is unavailable, I will try your DMs.', THEME.success);
+      } catch (error) { return reply(message, 'Reminder not set', error.message, THEME.danger); }
+    }
+    if (cmd.name === 'afk') {
+      if (!communityAvailable) return reply(message, 'AFK unavailable', 'Community status storage is not initialized yet.', THEME.danger);
+      const reason = String(cmd.args.join(' ') || '').trim();
+      if (['off', 'clear', 'back', 'return'].includes(reason.toLowerCase())) {
+        const previous = community.clearAfk(message.guild.id, message.author.id);
+        return reply(message, previous ? 'AFK cleared' : 'AFK was not set', previous ? 'Your AFK status has been removed.' : 'You did not have an AFK status.', THEME.success);
+      }
+      const status = community.setAfk(message.guild.id, message.author.id, reason || 'AFK');
+      return reply(message, 'AFK enabled', 'Your status is now AFK. It will clear automatically when you send your next message.\n**Reason:** ' + status.reason, THEME.success);
+    }
     if (cmd.name === 'newgamedetect') {
       const args = cmd.args || [];
       const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(args[0] || '').toLowerCase());
@@ -1032,6 +1189,12 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       const destination = String(args[1] || current.destination || 'channel').toLowerCase();
       if (!['channel', 'dm', 'both'].includes(destination)) {
         return reply(message, 'Invalid alert destination', 'Choose Channel, DM, or Both.', THEME.danger);
+      }
+      const channelOnlyMention = destination === 'channel' && ['@here', '@everyone', 'none'].includes(String(args[3] || '').toLowerCase()) ? args[3] : '';
+      const rawMention = String(args[4] || channelOnlyMention || current.mention || '').trim().toLowerCase();
+      const mention = rawMention === 'none' ? '' : rawMention;
+      if (!['', '@here', '@everyone'].includes(mention)) {
+        return reply(message, 'Invalid new-game mention', 'Choose no mention, @here, or @everyone.', THEME.danger);
       }
       const wantsChannel = destination === 'channel' || destination === 'both';
       const wantsDM = destination === 'dm' || destination === 'both';
@@ -1105,7 +1268,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         destination,
         channelId: wantsChannel ? channelId : '',
         recipientId: wantsDM ? recipientId : '',
-        mention: String(current.mention || ''),
+        mention,
       };
       await persist();
       const channelLabel = channel ? '<#' + channelId + '>' : 'Not used';
@@ -1295,6 +1458,7 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     async destroy() {
       if (trackerTimer) clearInterval(trackerTimer);
       trackerTimer = undefined;
+      if (communityAvailable) await community.stop();
       aiAssistant?.close();
       aiAssistant = undefined;
       await closeStateStore();

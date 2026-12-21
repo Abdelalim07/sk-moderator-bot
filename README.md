@@ -189,8 +189,23 @@ Enable these Gateway Intents:
 - Guild Messages
 - Message Content
 - Guild Presences
+- Guild Voice States
 
 The bot needs the permissions appropriate to enabled commands, including View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Manage Channels, Manage Roles, Kick Members, Ban Members, Moderate Members, Move Members, and View Audit Log. The bot role must be above members it moderates.
+
+## Community commands
+
+- `Bot. hi` / `Bot hi`: message the AI as if you mentioned the bot directly.
+- Built-in and custom aliases can be used without the configured prefix (for example, `give` and `newdetect`). Canonical command names still use the prefix to avoid intercepting ordinary chat.
+- `/newdetect` or `/newgamedetect`: choose Channel, DM, or Both; set a destination and optional `@here` / `@everyone` ping. The bot validates permissions and sends a setup test before enabling.
+- `/clear amount:1000` or `!clear msg 1000`: delete up to 1,000 messages.
+- `/purge`: filter by any, user, match, not, startswith, endswith, links, invites, images, mentions, embeds, bots, humans, text, or after a message ID/link. Prefix examples: `!purge user @member 100`, `!purge links 1000`. Recent messages are bulk-deleted in batches of at most 100; messages at least 14 days old are deleted individually.
+- Clear/purge success cards and lock/unlock confirmations disappear automatically after five seconds.
+- `/leaderboard`: chat-message totals or voice time for the day, week, month, or year. Statistics begin recording after the updated bot starts; older activity is not backfilled.
+- `/remindme time reminder`: persistent reminders, e.g. `!remindme 2h check the room` or `1d2h`. Units: s, m, h, d, w, mo, y.
+- `/afk [reason]`: sets an AFK status, clears it on the user's next message, and informs others when they mention someone who is AFK.
+
+Community statistics, AFK status, and reminders are stored separately in `data/community.json`. Voice time is accumulated from voice-state events while the bot is online.
 
 ## Checks
 
