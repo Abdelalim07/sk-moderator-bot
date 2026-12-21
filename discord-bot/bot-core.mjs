@@ -17,7 +17,8 @@ import { createAIAssistant, isAIEnabled } from '../src/ai/index.mjs';
 import { getAIConfig } from '../src/ai/config.mjs';
 import { createBotOwnerAuthority } from './bot-owner.mjs';
 import { THEME, statusTypeFromColor } from './embed-theme.mjs';
-import { statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, truncateText } from './embed-factory.mjs';
+import { statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, shadowKingsTagEmbed, truncateText } from './embed-factory.mjs';
+import { isTagRequest, SHADOW_KINGS_TAG } from './tag-trigger.mjs';
 
 const aliases = {
   help: ['help', 'مساعدة'], ban: ['ban', 'حظر', 'باند'], unban: ['unban'], kick: ['kick', 'طرد'],
@@ -99,6 +100,26 @@ async function reply(message, title, description, color = THEME.primary, fields 
       return message.reply({ content: compactText, allowedMentions: { parse: [] } }).catch(() => null);
     }
     return message.channel?.send?.({ ...payload, content: payload.content || undefined }).catch(() => null);
+  }
+}
+
+async function sendShadowKingsTag(message) {
+  const plainText = [
+    '👑 SHADOW KINGS • OFFICIAL CLAN TAG',
+    'Copy and paste this exact tag:',
+    '```',
+    SHADOW_KINGS_TAG,
+    '```',
+  ].join('\n\n');
+  const canEmbed = await hasEmbedLinksPermission(message);
+  const payload = canEmbed
+    ? { embeds: [shadowKingsTagEmbed(message.client)], allowedMentions: { parse: [] } }
+    : { content: plainText, allowedMentions: { parse: [] } };
+
+  try {
+    return await message.reply(payload);
+  } catch {
+    return message.channel?.send?.(payload).catch(() => null);
   }
 }
 
@@ -573,8 +594,16 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       return;
     }
     const config = guildConfig(message.guild.id);
-    const command = parse(message, config);
     const text = String(message.content || '').trim();
+
+    if (isTagRequest(text)) {
+      void sendShadowKingsTag(message).catch(error => {
+        console.error('[SK Tag] Response failed:', error?.message || 'unknown error');
+      });
+      return;
+    }
+
+    const command = parse(message, config);
     const isPrefixed = Boolean(config.prefix && text.startsWith(config.prefix));
     const isPrefixFreeAlias = command?.source === 'custom-alias' && command.prefixed === false;
     const isPublicAIChat = String(message.channelId || message.channel?.id || '') === String(publicAIChatChannelId);

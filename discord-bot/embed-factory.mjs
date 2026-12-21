@@ -1,5 +1,6 @@
 import { EmbedBuilder } from 'discord.js';
 import { THEME, CATEGORY_ICONS } from './embed-theme.mjs';
+import { SHADOW_KINGS_TAG } from './tag-trigger.mjs';
 
 const LIMITS = Object.freeze({
   title: 256,
@@ -170,3 +171,21 @@ export function modActionEmbed({ action, target, moderator, reason, duration, ca
 }
 
 export const EMBED_LIMITS = LIMITS;
+
+export function shadowKingsTagEmbed(client) {
+  return statusEmbed(
+    'primary',
+    'Official Shadow Kings Tag',
+    '👑 Wear the Shadow Kings identity with pride.\nCopy the exact tag below and add it to your in-game name.',
+    {
+      client,
+      thumbnail: true,
+      authorName: 'SHADOW KINGS • CLAN IDENTITY',
+      footer: 'Ѕᴋ↝  •  ONE IDENTITY. ONE KINGDOM.',
+      fields: [
+        { name: 'COPY & PASTE', value: '```\n' + SHADOW_KINGS_TAG + '\n```' },
+        { name: 'THE SHADOW KINGS STANDARD', value: 'ONE CLAN. ONE STANDARD. STAND TOGETHER.' },
+      ],
+    },
+  );
+}
