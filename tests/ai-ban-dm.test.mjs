@@ -86,7 +86,7 @@ test('confirmed AI ban sends the requested custom DM without enabling mentions',
   assert.equal(fixture.sent[0].content, 'You were banned from Shadow Kings.');
   assert.deepEqual(fixture.sent[0].allowedMentions, { parse: [], users: [], roles: [], repliedUser: false });
   assert.equal(result.dmStatus, 'sent');
-  assert.match(result.message, /custom DM sent/u);
+  assert.match(result.message, /Custom DM sent/u);
 });
 
 test('AI ban succeeds but does not send the custom DM when server ban DMs are disabled', async () => {
