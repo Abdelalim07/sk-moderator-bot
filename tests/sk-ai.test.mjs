@@ -14,7 +14,7 @@ import { createProviderRouter, isHardTurnForAnthropic } from '../src/ai/provider
 import { randomUUID } from 'node:crypto';
 import { AI_TOOL_ALLOWLIST, createToolExecutor as createToolExecutorImpl, executeConfirmedAction as executeConfirmedActionImpl } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
-import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools, startTypingIndicator, requiresActionRecovery } from '../src/ai/assistant.mjs';
+import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools, startTypingIndicator, requiresActionRecovery, formatProviderHealthSummary, formatIncompleteListNotice } from '../src/ai/assistant.mjs';
 
 
 const mockActionRuns = new Map();
@@ -101,6 +101,30 @@ test('action recovery is skipped for every read-only route and included for new 
   assert.equal(requiresActionRecovery('send_role_dm_campaign'), true);
   assert.equal(requiresActionRecovery('future_write_tool'), true);
   assert.equal(requiresActionRecovery(''), false);
+});
+
+test('provider health summary reports only safe circuit state and bounded counters', () => {
+  const summary = formatProviderHealthSummary({
+    groqConfigured: true,
+    cloudflareConfigured: true,
+    adaptiveHealth: {
+      providers: {
+        groq: { circuit: 'OPEN', requests: 4, failures: 2, p95Ms: 945, hardBlockedReason: 'authentication' },
+        cloudflare: { circuit: 'CLOSED', requests: 3, failures: 0, p95Ms: 52 }
+      }
+    }
+  });
+  assert.equal(summary.includes('Groq OPEN (2/4 failures, p95 945ms, blocked: authentication)'), true);
+  assert.equal(summary.includes('Cloudflare CLOSED (0/3 failures, p95 52ms)'), true);
+  assert.doesNotMatch(summary, /secret|token|password|api[_ -]?key/iu);
+  assert.match(formatProviderHealthSummary({ groqConfigured: false, cloudflareConfigured: false }), /not configured/u);
+});
+
+test('incomplete numbered-list notice is transparent about the verified item count', () => {
+  const notice = formatIncompleteListNotice('1. First verified item', 10, { verified: true });
+  assert.match(notice, /verify only 1 of the 10 requested items/u);
+  assert.match(notice, /will not invent the rest/u);
+  assert.match(notice, /1\. First verified item/u);
 });
 
 test('Discord typing indicator refreshes while a chat turn is pending and stops cleanly', () => {
@@ -442,7 +466,7 @@ test('SK Moderator system instruction and language detection match the community
   assert.match(SYSTEM_INSTRUCTION, /You are SK Moderator/u);
   assert.match(SYSTEM_INSTRUCTION, /Starblast gamer/u);
   assert.match(SYSTEM_INSTRUCTION, /few-shot style calibration/iu);
-  assert.match(SYSTEM_INSTRUCTION, /Never claim to be human/u);
+  assert.match(SYSTEM_INSTRUCTION, /Never claim to be human/u);\n  assert.match(SYSTEM_INSTRUCTION, /explicitly requests a list.*complete requested structure and count/iu);
   assert.equal(detectAssistantLanguage('gg 1v1 bro'), 'en');
   assert.equal(detectAssistantLanguage('ты не вывез'), 'ru');
   assert.equal(detectAssistantLanguage('kanka boş yapma'), 'tr');
@@ -2800,6 +2824,79 @@ test('configured ai-chat requires a mention by default, including from the owner
       CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
       CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
     })) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('assistant retries an incomplete requested list once and returns the complete numbered list', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-list-completion-test-'));
+  const previousEnv = {
+    enabled: process.env.SK_AI_ENABLED,
+    groqConfirmed: process.env.SK_AI_GROQ_ZDR_CONFIRMED,
+    groqKey: process.env.GROQ_API_KEY,
+    cloudflareAccount: process.env.CLOUDFLARE_ACCOUNT_ID,
+    cloudflareToken: process.env.CLOUDFLARE_API_TOKEN
+  };
+  process.env.SK_AI_ENABLED = 'true';
+  process.env.SK_AI_GROQ_ZDR_CONFIRMED = 'true';
+  process.env.GROQ_API_KEY = 'mock-only-key';
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  delete process.env.CLOUDFLARE_API_TOKEN;
+  let assistant;
+  try {
+    const botId = '12345678901234567';
+    const ownerId = 'owner-list-completion';
+    const requests = [];
+    let calls = 0;
+    assistant = await createAIAssistant({
+      client: { user: { id: botId } },
+      dataRoot: directory,
+      getGuildConfig: () => ({ prefix: '!' }),
+      isAdmin: () => false,
+      fetchImpl: async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        calls += 1;
+        const content = calls === 1
+          ? '1. Lead with clear comms.'
+          : '1. Lead with clear comms.\n2. Keep your fleet together.\n3. Upgrade before engaging.';
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }],
+          usage: { prompt_tokens: 40, completion_tokens: 35 }
+        });
+      }
+    });
+    const guild = {
+      id: 'guild-list-completion',
+      ownerId,
+      members: { fetch: async ({ user }) => ({ id: String(user), permissions: { has: () => false }, roles: { cache: new Map() } }) }
+    };
+    let replyContent = '';
+    await assistant.handleMessage({
+      guild,
+      author: { id: ownerId, bot: false },
+      channel: { id: '1579967386025468025' },
+      mentions: { users: { has: id => id === botId, values: () => [][Symbol.iterator]() }, members: new Map(), channels: new Map(), roles: new Map() },
+      content: '<@' + botId + '> Give me 3 Starblast tips',
+      reply: async payload => { replyContent = payload.content; }
+    });
+    assert.equal(calls, 2, 'an explicit list gets at most one bounded completeness retry.');
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1].messages.some(item => item.role === 'user' && String(item.content).includes('LIST COMPLETENESS RETRY')));
+    assert.match(replyContent, /^1\. Lead with clear comms\./u);
+    assert.match(replyContent, /2\. Keep your fleet together\./u);
+    assert.match(replyContent, /3\. Upgrade before engaging\./u);
+  } finally {
+    assistant?.close();
+    for (const [key, value] of Object.entries({
+      SK_AI_ENABLED: previousEnv.enabled,
+      SK_AI_GROQ_ZDR_CONFIRMED: previousEnv.groqConfirmed,
+      GROQ_API_KEY: previousEnv.groqKey,
+      CLOUDFLARE_ACCOUNT_ID: previousEnv.cloudflareAccount,
+      CLOUDFLARE_API_TOKEN: previousEnv.cloudflareToken
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await rm(directory, { recursive: true, force: true });
   }
 });
