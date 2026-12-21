@@ -509,7 +509,7 @@ async function punish(message, config, commandName, label, member, reason, opera
     await operation();
     const dmPayload = dmMessage
       ? { content: dmMessage, allowedMentions: { parse: [], users: [], roles: [], repliedUser: false } }
-      : { embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\\nReason: ${safeReason}`, THEME.warning, message.client)] };
+      : { embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, THEME.warning, message.client)] };
     const dm = await sendSafeDM(member, dmPayload, { enabled: config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false });
     const dmStatus = dm.status === 'sent' ? 'delivered'
       : dm.status === 'disabled' ? 'disabled in server settings'
