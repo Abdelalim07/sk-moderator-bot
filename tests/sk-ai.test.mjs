@@ -3522,7 +3522,7 @@ test('Prompt Guard chunk requests use their own limiter instead of consuming the
       config: {
         groqKey: 'test-groq-key',
         groqDailyLimit: 900,
-        groqTpmLimit: 7200,
+        groqTpmLimit: 20000,
         providerBucketCapacity: 1,
         providerBucketRefillPerSecond: 0,
         requestTimeoutMs: 1000
