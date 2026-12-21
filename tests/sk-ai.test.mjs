@@ -483,7 +483,11 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
       calls += 1;
       requestBodies.push(JSON.parse(options.body));
       if (String(url).includes('groq.com')) return new Response(JSON.stringify({ error: { message: 'limited' } }), { status: 429, headers: { 'retry-after': '0' } });
-      return new Response(JSON.stringify({ choices: [{ message: { content: 'fallback answer' } }], usage: { prompt_tokens: 100, completion_tokens: 50 } }), { status: 200 });
+      return new Response(JSON.stringify({
+        id: 'resp_fallback', status: 'completed', model: config.cloudflareModel,
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fallback answer' }] }],
+        usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150 }
+      }), { status: 200 });
     };
     const router = createProviderRouter({ config, db, fetchImpl, sleepImpl: async () => {}, random: () => 0.5 });
     const result = await router.complete([{ role: 'user', content: 'hello' }], [], { temperature: 1.1, topP: 0.95 });
@@ -498,10 +502,10 @@ test('provider router uses Groq first and Cloudflare only as fallback', async ()
     assert.equal(requestBodies[0].temperature, 1.1);
     assert.equal(requestBodies[0].top_p, 0.95);
     assert.deepEqual(requestBodies[1], requestBodies[0]);
-    assert.equal(requestBodies[2].max_tokens, 50);
-    assert.equal(requestBodies[2].max_completion_tokens, undefined);
-    assert.equal(requestBodies[2].temperature, 1.1);
-    assert.equal(requestBodies[2].top_p, 0.95);
+    assert.equal(requestBodies[2].max_output_tokens, 50);
+    assert.equal(requestBodies[2].max_tokens, undefined);
+    assert.equal(requestBodies[2].reasoning.effort, 'low');
+    assert.equal(requestBodies[2].stream, false);
   });
 });
 
@@ -642,6 +646,255 @@ test('provider retries a transient HTTP 5xx once but does not retry invalid cred
       return true;
     });
     assert.equal(authCalls, 2, '401 is not retried; the second call is the configured fallback provider.');
+  });
+});
+
+test('Cloudflare GPT-OSS uses the Responses API with low reasoning and normalized visible text', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: '', groqModel: '',
+      cloudflareAccountId: 'cf-account', cloudflareToken: 'cf-token',
+      cloudflareModel: '@cf/openai/gpt-oss-20b',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    const requests = [];
+    const router = createProviderRouter({
+      config, db, sleepImpl: async () => {},
+      fetchImpl: async (url, options) => {
+        requests.push({ url: String(url), body: JSON.parse(options.body), headers: options.headers });
+        return Response.json({
+          id: 'resp_gpt_oss_text',
+          object: 'response',
+          status: 'completed',
+          model: '@cf/openai/gpt-oss-20b',
+          output: [
+            { id: 'rs_1', type: 'reasoning', summary: [{ type: 'summary_text', text: 'private reasoning must not escape' }] },
+            { id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Cloudflare GPT-OSS is responding.' }] }
+          ],
+          usage: { input_tokens: 40, output_tokens: 18, total_tokens: 58 }
+        });
+      }
+    });
+
+    const result = await router.complete([
+      { role: 'system', content: 'You are SK Moderator.' },
+      { role: 'user', content: 'hello' }
+    ], []);
+
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/ai\/v1\/responses$/u);
+    assert.equal(requests[0].body.model, '@cf/openai/gpt-oss-20b');
+    assert.equal(requests[0].body.reasoning.effort, 'low');
+    assert.equal(requests[0].body.max_output_tokens, 80);
+    assert.equal(requests[0].body.stream, false);
+    assert.deepEqual(requests[0].body.input, [
+      { role: 'system', content: 'You are SK Moderator.\n\nActive inference model for this response: @cf/openai/gpt-oss-20b. Never claim a different model or provider.' },
+      { role: 'user', content: 'hello' }
+    ]);
+    assert.equal(requests[0].body.messages, undefined);
+    assert.equal(requests[0].body.max_tokens, undefined);
+    assert.equal(result.provider, 'cloudflare');
+    assert.equal(result.choices[0].message.content, 'Cloudflare GPT-OSS is responding.');
+    assert.equal(result.usage.prompt_tokens, 40);
+    assert.equal(result.usage.completion_tokens, 18);
+    assert.doesNotMatch(JSON.stringify(result), /private reasoning must not escape/u);
+  });
+});
+
+test('Cloudflare GPT-OSS Responses tools preserve function-call IDs and tool outputs across turns', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: '', groqModel: '',
+      cloudflareAccountId: 'cf-account', cloudflareToken: 'cf-token',
+      cloudflareModel: '@cf/openai/gpt-oss-20b',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    const tool = {
+      type: 'function',
+      function: {
+        name: 'get_bot_health',
+        description: 'Read bot health without changing anything.',
+        parameters: { type: 'object', properties: {}, additionalProperties: false }
+      }
+    };
+    const requests = [];
+    const router = createProviderRouter({
+      config, db, sleepImpl: async () => {},
+      fetchImpl: async (url, options) => {
+        requests.push({ url: String(url), body: JSON.parse(options.body) });
+        return Response.json({
+          id: 'resp_gpt_oss_tool',
+          status: 'completed',
+          model: config.cloudflareModel,
+          output: [{
+            id: 'fc_item_1',
+            type: 'function_call',
+            call_id: 'call_health_2',
+            name: 'get_bot_health',
+            arguments: '{}'
+          }],
+          usage: { input_tokens: 50, output_tokens: 12, total_tokens: 62 }
+        });
+      }
+    });
+
+    const result = await router.complete([
+      { role: 'system', content: 'You are SK Moderator.' },
+      { role: 'user', content: 'check the bot' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{
+          id: 'call_health_1',
+          type: 'function',
+          function: { name: 'get_bot_health', arguments: '{}' }
+        }]
+      },
+      { role: 'tool', tool_call_id: 'call_health_1', name: 'get_bot_health', content: '{"discord":"online"}' },
+      { role: 'user', content: 'and report the current status' }
+    ], [tool]);
+
+    const body = requests[0].body;
+    assert.deepEqual(body.input.slice(0, 2), [
+      { role: 'system', content: 'You are SK Moderator.\n\nActive inference model for this response: @cf/openai/gpt-oss-20b. Never claim a different model or provider.' },
+      { role: 'user', content: 'check the bot' }
+    ]);
+    assert.deepEqual(body.input[2], {
+      type: 'function_call', call_id: 'call_health_1', name: 'get_bot_health', arguments: '{}'
+    });
+    assert.deepEqual(body.input[3], {
+      type: 'function_call_output', call_id: 'call_health_1', output: '{"discord":"online"}'
+    });
+    assert.deepEqual(body.input[4], { role: 'user', content: 'and report the current status' });
+    assert.deepEqual(body.tools, [{
+      type: 'function',
+      name: 'get_bot_health',
+      description: 'Read bot health without changing anything.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      strict: false
+    }]);
+    assert.equal(body.tool_choice, 'auto');
+    assert.equal(body.parallel_tool_calls, false);
+    assert.equal(result.choices[0].finish_reason, 'tool_calls');
+    assert.deepEqual(result.choices[0].message.tool_calls, [{
+      id: 'call_health_2',
+      type: 'function',
+      function: { name: 'get_bot_health', arguments: '{}' }
+    }]);
+  });
+});
+
+test('Cloudflare GPT-OSS JSON mode requests JSON output and incomplete reasoning responses expose safe diagnostics only', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: '', groqModel: '',
+      cloudflareAccountId: 'cf-account', cloudflareToken: 'cf-token',
+      cloudflareModel: '@cf/openai/gpt-oss-20b',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    let requests = 0;
+    const requestBodies = [];
+    const router = createProviderRouter({
+      config, db, sleepImpl: async () => {},
+      fetchImpl: async (_url, options) => {
+        requests += 1;
+        const body = JSON.parse(options.body);
+        requestBodies.push(body);
+        if (body.text?.format?.type === 'json_object') {
+          return Response.json({
+            id: 'resp_gpt_oss_json', status: 'completed', model: config.cloudflareModel,
+            output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"ok":true}' }] }],
+            usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28 }
+          });
+        }
+        const incomplete = {
+          id: 'resp_gpt_oss_incomplete',
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+          output: [{
+            type: 'reasoning',
+            summary: [{ type: 'summary_text', text: 'hidden private chain of thought' }]
+          }]
+        };
+        return requests === 2
+          ? Response.json({ ...incomplete, usage: { input_tokens: 30, output_tokens: 80, total_tokens: 110 } })
+          : Response.json(incomplete);
+      }
+    });
+
+    const json = await router.complete([{ role: 'user', content: 'return JSON' }], [], {}, { jsonMode: true });
+    assert.equal(json.choices[0].message.content, '{"ok":true}');
+    assert.equal(requests, 1);
+
+    await assert.rejects(router.complete([{ role: 'user', content: 'explain carefully' }], []), error => {
+      assert.equal(error.code, 'ERR_ALL_PROVIDERS_FAILED');
+      assert.equal(error.providerFailures.length, 1);
+      const failure = error.providerFailures[0];
+      assert.equal(failure.code, 'ERR_PROVIDER_OUTPUT_LIMIT');
+      assert.equal(failure.category, 'output_limit');
+      assert.equal(failure.diagnostic.responseStatus, 'incomplete');
+      assert.equal(failure.diagnostic.incompleteReason, 'max_output_tokens');
+      assert.equal(failure.diagnostic.reasoningItemCount, 1);
+      assert.equal(failure.diagnostic.outputTokens, 80);
+      assert.doesNotMatch(JSON.stringify(error.providerFailures), /hidden private chain of thought/u);
+      return true;
+    });
+    assert.equal(requests, 2, 'output-budget exhaustion is classified and falls back without a futile retry');
+
+    const usagePeriod = new Date().toISOString().slice(0, 10);
+    const usedBeforeMissingUsage = db.getUsage('cloudflare', 'neurons', usagePeriod);
+    await assert.rejects(router.complete([{ role: 'user', content: 'explain carefully without usage metadata' }], []), error => {
+      assert.equal(error.code, 'ERR_ALL_PROVIDERS_FAILED');
+      const diagnostic = error.providerFailures[0].diagnostic;
+      assert.equal(diagnostic.inputTokens, null);
+      assert.equal(diagnostic.outputTokens, null);
+      assert.doesNotMatch(JSON.stringify(error.providerFailures), /hidden private chain of thought/u);
+      return true;
+    });
+    const usedAfterMissingUsage = db.getUsage('cloudflare', 'neurons', usagePeriod);
+    const inputCharacters = requestBodies[2].input.reduce((sum, item) => sum + String(item.content || '').length, 0);
+    const estimatedInputTokens = Math.ceil(inputCharacters * 2) + 800;
+    const expectedReservation = Math.max(1, Math.ceil(
+      estimatedInputTokens * config.cfInputNeuronsPerMillion / 1_000_000 +
+      config.maxOutputTokens * config.cfOutputNeuronsPerMillion / 1_000_000
+    ));
+    assert.equal(usedAfterMissingUsage - usedBeforeMissingUsage, expectedReservation,
+      'missing usage metadata must retain the full conservative reservation instead of reconciling null to zero');
+    assert.equal(requests, 3);
+  });
+});
+
+test('non-GPT-OSS Cloudflare models retain the Chat Completions endpoint', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: '', groqModel: '',
+      cloudflareAccountId: 'cf-account', cloudflareToken: 'cf-token',
+      cloudflareModel: '@cf/meta/llama-3.1-8b-instruct',
+      maxOutputTokens: 80, groqDailyLimit: 900, groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000, cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273, requestTimeoutMs: 1000
+    };
+    let requestUrl = '';
+    const router = createProviderRouter({
+      config, db, sleepImpl: async () => {},
+      fetchImpl: async (url, options) => {
+        requestUrl = String(url);
+        assert.equal(JSON.parse(options.body).max_tokens, 80);
+        return Response.json({
+          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Legacy model remains compatible.' } }],
+          usage: { prompt_tokens: 20, completion_tokens: 8 }
+        });
+      }
+    });
+    const result = await router.complete([{ role: 'user', content: 'hello' }], []);
+    assert.match(requestUrl, /\/ai\/v1\/chat\/completions$/u);
+    assert.equal(result.choices[0].message.content, 'Legacy model remains compatible.');
   });
 });
 
@@ -840,7 +1093,11 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
         }
         return {
           ok: true, status: 200, headers: { get: () => null },
-          json: async () => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'The server context is available, and here is the answer you asked for.' } }], usage: { prompt_tokens: 45, completion_tokens: 18 } })
+          json: async () => ({
+            id: 'resp_refusal_recovery', status: 'completed', model: '@cf/openai/gpt-oss-20b',
+            output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'The server context is available, and here is the answer you asked for.' }] }],
+            usage: { input_tokens: 45, output_tokens: 18, total_tokens: 63 }
+          })
         };
       }
     });
@@ -862,10 +1119,12 @@ test('a generic Groq false refusal is retried on Cloudflare, not the same provid
     assert.equal(requests[0].body.reasoning_effort, 'medium');
     assert.equal(requests[0].body.include_reasoning, false);
     assert.equal(requests[0].body.max_completion_tokens, 900);
-    assert.equal(requests[1].body.max_tokens, 900);
+    assert.equal(requests[1].body.max_output_tokens, 900);
     assert.equal(requests[1].body.tools, undefined);
+    assert.equal(requests[1].body.reasoning.effort, 'medium');
+    assert.equal(requests[1].body.stream, false);
     assert.equal(requests[1].body.tool_choice, undefined);
-    assert.ok(requests[1].body.messages.at(-1).content.includes('RESPONSE QUALITY RETRY'));
+    assert.ok(requests[1].body.input.at(-1).content.includes('RESPONSE QUALITY RETRY'));
   } finally {
     assistant?.close();
     for (const [key, value] of Object.entries({
@@ -912,8 +1171,11 @@ test('provider router retries a truncated GPT-OSS completion on the alternate pr
           });
         }
         return Response.json({
-          choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Recovered answer from fallback.' } }],
-          usage: { prompt_tokens: 100, completion_tokens: 40 }
+          id: 'resp_truncation_recovery',
+          status: 'completed',
+          model: config.cloudflareModel,
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Recovered answer from fallback.' }] }],
+          usage: { input_tokens: 100, output_tokens: 40, total_tokens: 140 }
         });
       }
     });
@@ -2830,8 +3092,9 @@ test('Cloudflare fallback normalizes Groq tool-call messages and strips unsuppor
   const fetchImpl = async (url, options) => {
     requests.push({ url: String(url), body: JSON.parse(options.body) });
     return new Response(JSON.stringify({
-      choices: [{ message: { role: 'assistant', content: 'I can prepare that channel.' } }],
-      usage: { prompt_tokens: 100, completion_tokens: 20 }
+      id: 'resp_tool_history', status: 'completed', model: config.cloudflareModel,
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'I can prepare that channel.' }] }],
+      usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 }
     }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   const router = createProviderRouter({ config, db, fetchImpl });
@@ -2871,22 +3134,25 @@ test('Cloudflare fallback normalizes Groq tool-call messages and strips unsuppor
   const result = await router.complete(messages, tools);
   assert.equal(result.provider, 'cloudflare');
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].url.endsWith('/ai/v1/chat/completions'), true);
-  const sentMessages = requests[0].body.messages;
-  assert.equal(sentMessages[1].content, '');
-  assert.equal(sentMessages[1].reasoning, undefined);
-  assert.equal(sentMessages[1].reasoning_details, undefined);
-  assert.equal(sentMessages[1].tool_calls[0].function.name, 'create_text_channel');
-  assert.equal(sentMessages[2].tool_call_id, 'call_create_channel');
-  assert.equal(sentMessages[2].name, 'create_text_channel');
+  assert.equal(requests[0].url.endsWith('/ai/v1/responses'), true);
+  const sentInput = requests[0].body.input;
+  assert.equal(sentInput[1].type, 'function_call');
+  assert.equal(sentInput[1].call_id, 'call_create_channel');
+  assert.equal(sentInput[1].name, 'create_text_channel');
+  assert.equal(sentInput[2].type, 'function_call_output');
+  assert.equal(sentInput[2].call_id, 'call_create_channel');
+  assert.equal(sentInput[2].output, '{"status":"awaiting_confirmation"}');
+  assert.equal(JSON.stringify(sentInput).includes('private provider metadata'), false);
 
-  const schema = requests[0].body.tools[0].function.parameters;
-  assert.deepEqual(schema.required, ['name']);
-  assert.equal(schema.properties.name.minLength, undefined);
-  assert.equal(schema.properties.name.maxLength, undefined);
-  assert.equal(schema.properties.color.minimum, undefined);
-  assert.equal(schema.properties.color.maximum, undefined);
-  assert.equal(schema.properties.category_name.type, 'string');
+  const schema = requests[0].body.tools[0];
+  assert.equal(schema.name, 'create_text_channel');
+  assert.deepEqual(schema.parameters.required, ['name']);
+  assert.equal(schema.parameters.properties.name.minLength, undefined);
+  assert.equal(schema.parameters.properties.name.maxLength, undefined);
+  assert.equal(schema.parameters.properties.color.minimum, undefined);
+  assert.equal(schema.parameters.properties.color.maximum, undefined);
+  assert.equal(schema.parameters.properties.category_name.type, 'string');
+  assert.equal(schema.strict, false);
   assert.equal(requests[0].body.tool_choice, 'auto');
 });
 
@@ -2931,8 +3197,9 @@ test('Cloudflare omits tools and tool_choice when a turn has no tools', async ()
     fetchImpl: async (_url, options) => {
       sentBody = JSON.parse(options.body);
       return new Response(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: 'Healthy Cloudflare fallback.' } }],
-        usage: { prompt_tokens: 100, completion_tokens: 20 }
+        id: 'resp_no_tools', status: 'completed', model: config.cloudflareModel,
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Healthy Cloudflare fallback.' }] }],
+        usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 }
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
   });
@@ -2942,6 +3209,9 @@ test('Cloudflare omits tools and tool_choice when a turn has no tools', async ()
   assert.equal(result.choices[0].message.content, 'Healthy Cloudflare fallback.');
   assert.equal(Object.hasOwn(sentBody, 'tools'), false);
   assert.equal(Object.hasOwn(sentBody, 'tool_choice'), false);
+  assert.equal(sentBody.reasoning.effort, 'low');
+  assert.equal(sentBody.stream, false);
+  assert.equal(sentBody.max_output_tokens, 50);
 });
 
 test('Cloudflare 400 errors preserve safe provider error codes and messages', async () => {

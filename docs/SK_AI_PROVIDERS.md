@@ -35,6 +35,9 @@ Official references:
 - Workers Free allocation: 10,000 neurons per day, reset at 00:00 UTC.
 - Cloudflare says standard Workers AI inference has zero data retention and customer content is not used to train models.
 - The application stops at 9,000 neurons (90% of the free allocation). Before each request it reserves a conservative estimate using up to two input tokens per character plus the configured maximum output. When the API returns token usage, it reconciles the reservation using Cloudflare's published model conversion: 18,182 neurons per million input tokens and 27,273 neurons per million output tokens for gpt-oss-20b. If usage metadata is absent, the conservative reservation remains. The dashboard remains the account-level source of truth because other apps on the same account can consume the shared allocation.
+- GPT-OSS models use Cloudflare's non-streaming Responses API (`/ai/v1/responses`) rather than Chat Completions. Reasoning effort defaults to `low` unless an explicit supported `low`, `medium`, or `high` value is requested. Non-GPT-OSS Workers AI models continue using Chat Completions.
+- Tool history is translated to Responses `function_call` / `function_call_output` items and function tools use the Responses tool schema. The adapter returns only visible assistant text, refusal content, and tool calls; reasoning items are never copied into user-facing output or diagnostics.
+- An `incomplete` response caused by `max_output_tokens` is classified as an output-limit failure instead of an empty completion. Logs retain only bounded response status, output/content types, token counts, and item counts; never reasoning text or message content. Input reservation includes the serialized tool schema.
 - The selected gpt-oss-20b model is not among the models listed by Cloudflare as requiring a paid billing method in the current pricing docs. Re-check before use.
 
 Official references:

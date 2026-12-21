@@ -22,9 +22,10 @@ function estimateTokens(messages, tools = [], maxTokens = 450) {
   return Math.ceil((messageCharacters + toolCharacters) / 2.75) + maxTokens + 400;
 }
 
-function estimateInputTokens(messages) {
+function estimateInputTokens(messages, tools = []) {
   const characters = messages.reduce((sum, item) => sum + String(item.content || '').length, 0);
-  return Math.ceil(characters * 2) + 800;
+  const toolCharacters = Array.isArray(tools) && tools.length ? JSON.stringify(tools).length : 0;
+  return Math.ceil((characters + toolCharacters) * 2) + 800;
 }
 
 function compactSystemMessages(messages) {
@@ -138,6 +139,18 @@ function classifyProviderError(error) {
 
 function providerFailureDetails(provider, error, attempts = 1) {
   const classification = classifyProviderError(error);
+  const source = error?.providerDiagnostic;
+  const diagnostic = source && typeof source === 'object' ? {
+    responseStatus: String(source.responseStatus || 'unknown').slice(0, 32),
+    incompleteReason: String(source.incompleteReason || '').slice(0, 64) || null,
+    outputTypes: Array.isArray(source.outputTypes) ? source.outputTypes.slice(0, 20).map(value => String(value).slice(0, 32)) : [],
+    messageContentTypes: Array.isArray(source.messageContentTypes) ? source.messageContentTypes.slice(0, 20).map(value => String(value).slice(0, 32)) : [],
+    textCharacters: Number.isFinite(source.textCharacters) ? Math.max(0, source.textCharacters) : null,
+    toolCallCount: Number.isFinite(source.toolCallCount) ? Math.max(0, source.toolCallCount) : 0,
+    reasoningItemCount: Number.isFinite(source.reasoningItemCount) ? Math.max(0, source.reasoningItemCount) : 0,
+    inputTokens: Number.isFinite(source.inputTokens) && source.inputTokens >= 0 ? source.inputTokens : null,
+    outputTokens: Number.isFinite(source.outputTokens) && source.outputTokens >= 0 ? source.outputTokens : null
+  } : null;
   return {
     provider,
     category: classification.category,
@@ -145,7 +158,8 @@ function providerFailureDetails(provider, error, attempts = 1) {
     code: redactProviderText(error?.code || error?.cause?.code || '').slice(0, 48) || null,
     message: redactProviderText(error?.message || 'provider request failed'),
     attempts,
-    retryable: classification.retryable
+    retryable: classification.retryable,
+    ...(diagnostic ? { diagnostic } : {})
   };
 }
 
@@ -331,6 +345,175 @@ function normalizeCloudflareMessages(messages) {
     if (typeof message.name === 'string' && message.role === 'tool') normalized.name = message.name;
     return normalized;
   });
+}
+
+function normalizeCloudflareResponsesInput(messages) {
+  if (!Array.isArray(messages)) throw new Error('Cloudflare Responses API requires an input array.');
+  const input = [];
+  for (const message of messages) {
+    if (!message || typeof message !== 'object' || !['system', 'developer', 'user', 'assistant', 'tool'].includes(message.role)) {
+      throw new Error('Cloudflare Responses API received an unsupported conversation message.');
+    }
+    const content = messageText(message.content);
+    if (message.role === 'tool') {
+      if (!message.tool_call_id) throw new Error('Cloudflare Responses API received a tool result without its call ID.');
+      input.push({
+        type: 'function_call_output',
+        call_id: String(message.tool_call_id),
+        output: content
+      });
+      continue;
+    }
+    if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
+      if (content.trim()) input.push({ role: 'assistant', content });
+      for (const call of message.tool_calls) {
+        if (!call?.id || call?.type !== 'function' || typeof call.function?.name !== 'string') {
+          throw new Error('Cloudflare Responses API received an invalid assistant function call.');
+        }
+        const args = typeof call.function.arguments === 'string'
+          ? call.function.arguments
+          : JSON.stringify(call.function.arguments ?? {});
+        input.push({
+          type: 'function_call',
+          call_id: String(call.id),
+          name: call.function.name,
+          arguments: args
+        });
+      }
+      continue;
+    }
+    if (content.trim() || message.role === 'user') {
+      input.push({ role: message.role, content });
+    }
+  }
+  if (!input.length) throw new Error('Cloudflare Responses API input is empty.');
+  return input;
+}
+
+function normalizeCloudflareResponseTools(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return undefined;
+  return tools.map(tool => {
+    const definition = tool?.function;
+    if (tool?.type !== 'function' || !definition || typeof definition.name !== 'string') {
+      throw new Error('Cloudflare Responses API received an invalid function tool definition.');
+    }
+    return {
+      type: 'function',
+      name: definition.name,
+      ...(typeof definition.description === 'string' ? { description: definition.description } : {}),
+      parameters: normalizeCloudflareSchema(definition.parameters || { type: 'object', properties: {} }),
+      strict: false
+    };
+  });
+}
+
+function cloudflareResponseDiagnostic(data, output, messageContentTypes, text, toolCallCount) {
+  const usage = data?.usage || {};
+  const inputTokens = usage.input_tokens;
+  const outputTokens = usage.output_tokens;
+  return {
+    responseStatus: String(data?.status || 'unknown').slice(0, 32),
+    incompleteReason: String(data?.incomplete_details?.reason || '').slice(0, 64) || null,
+    outputTypes: output.slice(0, 20).map(item => String(item?.type || 'unknown').slice(0, 32)),
+    messageContentTypes: messageContentTypes.slice(0, 20),
+    textCharacters: text.length,
+    toolCallCount,
+    reasoningItemCount: output.filter(item => item?.type === 'reasoning').length,
+    inputTokens: Number.isFinite(inputTokens) && inputTokens >= 0 ? inputTokens : null,
+    outputTokens: Number.isFinite(outputTokens) && outputTokens >= 0 ? outputTokens : null
+  };
+}
+
+function normalizeCloudflareResponsesCompletion(data) {
+  const output = Array.isArray(data?.output) ? data.output : [];
+  const contentBlocks = output
+    .filter(item => item?.type === 'message' && Array.isArray(item.content))
+    .flatMap(item => item.content);
+  const messageContentTypes = contentBlocks.map(block => String(block?.type || 'unknown').slice(0, 32));
+  const textParts = [];
+  let refusal = false;
+  for (const block of contentBlocks) {
+    if (block?.type === 'output_text' || block?.type === 'text') {
+      if (typeof block.text === 'string' && block.text) textParts.push(block.text);
+    } else if (block?.type === 'refusal') {
+      refusal = true;
+      if (typeof block.refusal === 'string' && block.refusal) textParts.push(block.refusal);
+    }
+  }
+  let content = textParts.join('\n').trim();
+  if (!content && typeof data?.output_text === 'string') content = data.output_text.trim();
+
+  const toolCalls = output.filter(item => item?.type === 'function_call').map(item => {
+    if (!item?.call_id || typeof item.name !== 'string' || !item.name) {
+      const error = new Error('Cloudflare Responses API returned an invalid function call.');
+      error.code = 'ERR_PROVIDER_MALFORMED_COMPLETION';
+      throw error;
+    }
+    const args = typeof item.arguments === 'string'
+      ? item.arguments
+      : JSON.stringify(item.arguments ?? {});
+    return {
+      id: String(item.call_id),
+      type: 'function',
+      function: { name: item.name, arguments: args }
+    };
+  });
+  const diagnostic = cloudflareResponseDiagnostic(data, output, messageContentTypes, content, toolCalls.length);
+  const status = String(data?.status || '').toLowerCase();
+  const incompleteReason = String(data?.incomplete_details?.reason || '').toLowerCase();
+
+  if (status === 'incomplete' && /max_output_tokens|token_limit|max_tokens/u.test(incompleteReason)) {
+    const error = new Error('Cloudflare GPT-OSS reached its output/reasoning token budget before completing the response.');
+    error.code = 'ERR_PROVIDER_OUTPUT_LIMIT';
+    error.providerDiagnostic = diagnostic;
+    throw error;
+  }
+  if (status === 'failed' || status === 'cancelled') {
+    const error = new Error(safeProviderError(data?.error || data, Number(data?.error?.code) || 502));
+    error.status = 502;
+    error.code = 'ERR_PROVIDER_REPORTED_FAILURE';
+    error.providerDiagnostic = diagnostic;
+    throw error;
+  }
+  if (status === 'incomplete') {
+    const error = new Error('Cloudflare GPT-OSS returned an incomplete response.');
+    error.code = 'ERR_PROVIDER_INCOMPLETE_RESPONSE';
+    error.providerDiagnostic = diagnostic;
+    throw error;
+  }
+
+  if (!content && !toolCalls.length && !refusal) {
+    const error = new Error('Cloudflare GPT-OSS returned no user-facing text or function call.');
+    error.code = 'ERR_PROVIDER_MALFORMED_COMPLETION';
+    error.providerDiagnostic = diagnostic;
+    throw error;
+  }
+
+  const inputTokens = data?.usage?.input_tokens;
+  const outputTokens = data?.usage?.output_tokens;
+  const totalTokens = data?.usage?.total_tokens;
+  const usage = {
+    ...(Number.isFinite(inputTokens) && inputTokens >= 0 ? { prompt_tokens: inputTokens } : {}),
+    ...(Number.isFinite(outputTokens) && outputTokens >= 0 ? { completion_tokens: outputTokens } : {}),
+    ...(Number.isFinite(totalTokens) && totalTokens >= 0 ? { total_tokens: totalTokens } : {})
+  };
+  return {
+    id: data?.id,
+    object: 'chat.completion',
+    model: data?.model,
+    provider: 'cloudflare',
+    usage,
+    choices: [{
+      index: 0,
+      finish_reason: refusal ? 'content_filter' : toolCalls.length ? 'tool_calls' : 'stop',
+      message: {
+        role: 'assistant',
+        content,
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+        ...(refusal ? { refusal: true } : {})
+      }
+    }]
+  };
 }
 
 function saveGroqRateLimits(db, rateLimits = {}) {
@@ -649,7 +832,8 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
 
   async function cloudflare(messages, tools, sampling, options = {}) {
     if (!config.cloudflareAccountId || !config.cloudflareToken) throw new Error('Cloudflare Workers AI fallback is not configured.');
-    const estimatedInputTokens = estimateInputTokens(messages);
+    const isGptOss = /^@cf\/openai\/gpt-oss-(?:20b|120b)$/u.test(String(config.cloudflareModel || ''));
+    const estimatedInputTokens = estimateInputTokens(messages, tools);
     const providerSlot = reserveProviderSlot('cloudflare');
     const reservation = reserveCloudflareRequest(db, estimatedInputTokens, config.maxOutputTokens, config);
     if (!reservation.allowed) {
@@ -660,10 +844,32 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
     }
     let data;
     try {
-      data = await postJson(fetchImpl,
-        'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(config.cloudflareAccountId) + '/ai/v1/chat/completions',
-        { authorization: 'Bearer ' + config.cloudflareToken },
-        {
+      const baseUrl = 'https://api.cloudflare.com/client/v4/accounts/' +
+        encodeURIComponent(config.cloudflareAccountId) + '/ai/v1';
+      if (isGptOss) {
+        const reasoningEffort = ['low', 'medium', 'high'].includes(options?.reasoningEffort)
+          ? options.reasoningEffort : 'low';
+        const outputLimit = options?.jsonMode ? 256 : config.maxOutputTokens;
+        const response = await postJson(fetchImpl, baseUrl + '/responses', {
+          authorization: 'Bearer ' + config.cloudflareToken
+        }, {
+          model: config.cloudflareModel,
+          input: normalizeCloudflareResponsesInput(messages),
+          reasoning: { effort: reasoningEffort },
+          max_output_tokens: outputLimit,
+          stream: false,
+          ...(tools?.length ? {
+            tools: normalizeCloudflareResponseTools(tools),
+            tool_choice: 'auto',
+            parallel_tool_calls: false
+          } : {}),
+          ...(options?.jsonMode ? { text: { format: { type: 'json_object' } } } : {})
+        }, config.requestTimeoutMs);
+        data = normalizeCloudflareResponsesCompletion(response);
+      } else {
+        data = await postJson(fetchImpl, baseUrl + '/chat/completions', {
+          authorization: 'Bearer ' + config.cloudflareToken
+        }, {
           model: config.cloudflareModel,
           messages: normalizeCloudflareMessages(messages),
           ...(tools?.length ? { tools: normalizeCloudflareTools(tools), tool_choice: 'auto' } : {}),
@@ -671,11 +877,23 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
           max_tokens: options?.jsonMode ? 256 : config.maxOutputTokens,
           ...sampling
         }, config.requestTimeoutMs);
+      }
       providerSlot.commit();
     } catch (error) {
       providerSlot.commit();
-      if (error?.providerBody !== undefined && !error?.providerBody?.usage && !error?.usage) {
+      if (error?.providerBody !== undefined && !error?.providerBody?.usage && !error?.usage &&
+          !error?.providerDiagnostic?.inputTokens && !error?.providerDiagnostic?.outputTokens) {
         db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, 0);
+      } else if (
+        error?.providerDiagnostic &&
+        Number.isFinite(error.providerDiagnostic.inputTokens) &&
+        error.providerDiagnostic.inputTokens >= 0 &&
+        Number.isFinite(error.providerDiagnostic.outputTokens) &&
+        error.providerDiagnostic.outputTokens >= 0
+      ) {
+        const usage = error.providerDiagnostic;
+        const actualNeurons = estimateCloudflareNeurons(usage.inputTokens, usage.outputTokens, config);
+        db.reconcileUsageReservation('cloudflare', 'neurons', reservation.period, reservation.reservedNeurons, actualNeurons);
       }
       throw error;
     }

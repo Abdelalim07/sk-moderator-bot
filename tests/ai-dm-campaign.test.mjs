@@ -602,26 +602,22 @@ test('Cloudflare fallback preserves campaign tool arrays and can return the camp
         });
       }
       return new Response(JSON.stringify({
-        choices: [{
-          message: {
-            role: 'assistant',
-            content: null,
-            tool_calls: [{
-              id: 'call-campaign',
-              type: 'function',
-              function: {
-                name: 'send_role_dm_campaign',
-                arguments: JSON.stringify({
-                  role_names: ['Shadow kings', 'Allies'],
-                  active_only: true,
-                  message: 'Stay ready for Survival.',
-                  personalize_mention: true
-                })
-              }
-            }]
-          }
+        id: 'resp_campaign_tool',
+        status: 'completed',
+        model: config.cloudflareModel,
+        output: [{
+          id: 'fc_campaign',
+          type: 'function_call',
+          call_id: 'call-campaign',
+          name: 'send_role_dm_campaign',
+          arguments: JSON.stringify({
+            role_names: ['Shadow kings', 'Allies'],
+            active_only: true,
+            message: 'Stay ready for Survival.',
+            personalize_mention: true
+          })
         }],
-        usage: { prompt_tokens: 100, completion_tokens: 40 }
+        usage: { input_tokens: 100, output_tokens: 40, total_tokens: 140 }
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     };
     const router = createProviderRouter({ config, db, fetchImpl, sleepImpl: async () => {}, random: () => 0 });
@@ -633,8 +629,9 @@ test('Cloudflare fallback preserves campaign tool arrays and can return the camp
     assert.match(requests[0].url, /groq\.com/u);
     assert.match(requests[1].url, /groq\.com/u);
     assert.match(requests[2].url, /cloudflare\.com/u);
-    assert.equal(requests[2].body.messages[1].content, prompt);
-    const schema = requests[2].body.tools[0].function.parameters;
+    assert.equal(requests[2].body.input[1].content, prompt);
+    const schema = requests[2].body.tools[0].parameters;
+    assert.equal(requests[2].body.tools[0].name, 'send_role_dm_campaign');
     assert.equal(schema.properties.role_names.maxItems, 5);
     assert.equal(result.choices[0].message.tool_calls[0].function.name, 'send_role_dm_campaign');
   });
