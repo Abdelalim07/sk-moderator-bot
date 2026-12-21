@@ -925,13 +925,19 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       return { args: { memberId: member.id, memberLabel: member.displayName, operation, nickname, reason: String(args.reason || 'SK AI moderation action').slice(0, 300) }, actor, botMember, config };
     }
     const reason = String(args.reason || 'SK AI moderation action').replace(/[\r\n\u0000]/gu, ' ').slice(0, 300);
-    if (operation !== 'timeout' && (args.duration_seconds !== undefined || extractDuration(reason))) {
+    const snakeCaseDuration = args.duration_seconds;
+    const camelCaseDuration = args.durationSeconds;
+    if (snakeCaseDuration !== undefined && camelCaseDuration !== undefined && snakeCaseDuration !== camelCaseDuration) {
+      throw new Error('Conflicting timeout duration values were supplied. Prepare the action again.');
+    }
+    const requestedDurationSeconds = snakeCaseDuration ?? camelCaseDuration;
+    if (operation !== 'timeout' && (requestedDurationSeconds !== undefined || extractDuration(reason))) {
       throw new Error('Only member timeouts accept a duration. Ban is permanent; timed-ban expiry is not configured.');
     }
     let durationSeconds = 600;
-    if (operation === 'timeout' && args.duration_seconds !== undefined) {
-      if (!Number.isSafeInteger(args.duration_seconds) || args.duration_seconds < 1 || args.duration_seconds > 2_419_200) throw new Error('Timeout duration must be a whole number of seconds from 1 to 2,419,200 (28 days).');
-      durationSeconds = args.duration_seconds;
+    if (operation === 'timeout' && requestedDurationSeconds !== undefined) {
+      if (!Number.isSafeInteger(requestedDurationSeconds) || requestedDurationSeconds < 1 || requestedDurationSeconds > 2_419_200) throw new Error('Timeout duration must be a whole number of seconds from 1 to 2,419,200 (28 days).');
+      durationSeconds = requestedDurationSeconds;
     }
     return { args: { memberId: member.id, memberLabel: member.displayName, operation, reason, durationSeconds }, actor, botMember, config };
   }
