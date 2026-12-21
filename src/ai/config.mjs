@@ -230,6 +230,7 @@ export function getAIConfig(env = process.env) {
     cloudflareAccountId: String(env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
     cloudflareToken: String(env.CLOUDFLARE_API_TOKEN || '').trim(),
     cloudflareModel: String(env.SK_AI_CLOUDFLARE_MODEL || '@cf/openai/gpt-oss-20b').trim(),
+    cloudflarePromptGuardGatewayId: String(env.SK_AI_PROMPT_GUARD_GATEWAY_ID || 'sk-moderator-search-safety').trim(),
     anthropicEnabled,
     anthropicKey: anthropicEnabled ? anthropicKeyCandidate : '',
     anthropicModel: 'claude-sonnet-5-5',
