@@ -44,7 +44,8 @@ export function createWebResearch({ config, db, fetchImpl = fetch, promptGuard }
     return (data.results || []).slice(0, 5).map(item => ({
       title: clean(item.title).slice(0, 180),
       url: String(item.url || '').slice(0, 500),
-      content: clean(item.content).slice(0, 900)
+      content: clean(item.content).slice(0, 900),
+      publishedAt: item.published_date || item.publishedDate || null
     }));
   }
   async function exa(query) {
@@ -67,7 +68,8 @@ export function createWebResearch({ config, db, fetchImpl = fetch, promptGuard }
     return (data.results || []).slice(0, 5).map(item => ({
       title: clean(item.title).slice(0, 180),
       url: String(item.url || '').slice(0, 500),
-      content: clean((item.highlights || []).join(' ')).slice(0, 900)
+      content: clean((item.highlights || []).join(' ')).slice(0, 900),
+      publishedAt: item.publishedDate || item.published_date || null
     }));
   }
   return {
