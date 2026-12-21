@@ -110,27 +110,24 @@ export function reconcileGroqRequest(reservation, usage, db = null) {
 
 export function reserveTavilyCredit(db, config, now = new Date()) {
   const period = utcMonth(now);
-  const used = db.getUsage('tavily', 'credits', period);
-  if (used + 1 > config.tavilyMonthlyLimit) return { allowed: false, reason: 'Tavily 90% monthly safety threshold reached.' };
-  db.incrementUsage('tavily', 'credits', period, 1);
-  return { allowed: true, used: used + 1, limit: config.tavilyMonthlyLimit };
+  const reservation = db.reserveUsageLimit('tavily', 'credits', period, 1, Number(config.tavilyMonthlyLimit) || 0, now instanceof Date ? now.getTime() : Number(now));
+  if (!reservation.allowed) return { allowed: false, reason: 'Tavily monthly credit capacity is exhausted.', used: reservation.used, limit: reservation.limit };
+  return { allowed: true, used: reservation.used, limit: reservation.limit };
 }
 
 export function reserveExaSearch(db, config, now = new Date()) {
   const period = utcMonth(now);
-  const used = db.getUsage('exa', 'micros_usd', period);
   const requestCost = 4000;
-  if (used + requestCost > config.exaMonthlyMicrosLimit) return { allowed: false, reason: 'Exa 90% monthly credit safety threshold reached.' };
-  db.incrementUsage('exa', 'micros_usd', period, requestCost);
-  return { allowed: true, usedMicros: used + requestCost, limitMicros: config.exaMonthlyMicrosLimit };
+  const reservation = db.reserveUsageLimit('exa', 'micros_usd', period, requestCost, Number(config.exaMonthlyMicrosLimit) || 0, now instanceof Date ? now.getTime() : Number(now));
+  if (!reservation.allowed) return { allowed: false, reason: 'Exa monthly credit capacity is exhausted.', usedMicros: reservation.used, limitMicros: reservation.limit };
+  return { allowed: true, usedMicros: reservation.used, limitMicros: reservation.limit };
 }
 
 export function reserveJinaRequest(db, config, now = Date.now()) {
-  const period = String(Math.floor(now / 60_000));
-  const used = db.getUsage('jina', 'requests', period);
-  if (used + 1 > config.jinaRpmLimit) return { allowed: false, reason: 'Jina 90% per-minute safety threshold reached.' };
-  db.incrementUsage('jina', 'requests', period, 1);
-  return { allowed: true, used: used + 1, limit: config.jinaRpmLimit };
+  const period = String(Math.floor(Number(now) / 60_000));
+  const reservation = db.reserveUsageLimit('jina', 'requests', period, 1, Number(config.jinaRpmLimit) || 0, Number(now));
+  if (!reservation.allowed) return { allowed: false, reason: 'Jina per-minute request capacity is exhausted.', used: reservation.used, limit: reservation.limit };
+  return { allowed: true, used: reservation.used, limit: reservation.limit };
 }
 
 export function estimateCloudflareNeurons(inputTokens, outputTokens, config) {

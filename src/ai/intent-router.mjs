@@ -75,11 +75,14 @@ export function parseFastIntent(input) {
 
 export function isSearchIntent(input) { return SEARCH.test(normalize(input)); }
 export function classifyAssistantTask(input) {
- const text=normalize(input);
- if(SEARCH.test(text))return 'research';
- if(/\\b(?:debug|bug|stack trace|architecture|implement|regression|security|diagnose|database|sqlite|provider|model|api|code)\\b/iu.test(text)||/(?:خطأ|مشكلة|كود|برمجة|قاعدة بيانات|صلاحيات)/u.test(text))return 'technical';
- if(/\\b(?:channel|role|permission|kick|ban|timeout|moderate|fleet|duel|room|delete|create|rename|lock|unlock)\\b/iu.test(text)||/(?:قناة|رتبة|صلاحيات|طرد|حظر|روم|غرفة|فليت|دويِل)/u.test(text))return 'administration';
- if(/[\\u0600-\\u06ff]/u.test(text))return 'multilingual';return 'casual';
+  const text = normalize(input);
+  if (SEARCH.test(text)) return 'research';
+  if (/\b(?:debug|bug|stack trace|architecture|implement|regression|security|diagnose|database|sqlite|provider|model|api|code)\b/iu.test(text) ||
+      /(?:خطأ|مشكلة|كود|برمجة|قاعدة بيانات|صلاحيات)/u.test(text)) return 'technical';
+  if (/\b(?:channel|role|permission|kick|ban|timeout|moderate|fleet|duel|room|delete|create|rename|lock|unlock)\b/iu.test(text) ||
+      /(?:قناة|رتبة|صلاحيات|طرد|حظر|روم|غرفة|فليت|دويِل)/u.test(text)) return 'administration';
+  if (/[\u0600-\u06FF]/u.test(text)) return 'multilingual';
+  return 'casual';
 }
 export function isLikelyAdminIntent(input) {
   const text = normalize(input);

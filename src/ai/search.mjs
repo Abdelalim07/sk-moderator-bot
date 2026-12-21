@@ -1,14 +1,67 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { reserveTavilyCredit, reserveExaSearch, reserveJinaRequest } from './quota.mjs';
 
 const clean = value => String(value || '').replace(/\s+/gu, ' ').trim();
-async function readJson(response) { return response.json().catch(() => ({})); }
+const TRACKING_PARAMS = /^(?:utm_.+|fbclid|gclid|dclid|mc_cid|mc_eid|ref_src|igshid)$/iu;
+
 function fail(message, code, status = null) {
   const error = new Error(message);
   error.code = code;
   if (status !== null) error.status = status;
   throw error;
 }
+
+function ipv6ToBigInt(input) {
+  let address = String(input || '').toLowerCase().split('%')[0];
+  if (address.includes('.')) {
+    const colon = address.lastIndexOf(':');
+    const ipv4 = address.slice(colon + 1).split('.').map(Number);
+    if (ipv4.length !== 4 || ipv4.some(value => !Number.isInteger(value) || value < 0 || value > 255)) return null;
+    const first = ((ipv4[0] << 8) | ipv4[1]).toString(16);
+    const second = ((ipv4[2] << 8) | ipv4[3]).toString(16);
+    address = address.slice(0, colon + 1) + first + ':' + second;
+  }
+  const halves = address.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const fill = halves.length === 2 ? 8 - left.length - right.length : 0;
+  if (fill < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const groups = halves.length === 2 ? [...left, ...Array(fill).fill('0'), ...right] : left;
+  if (groups.length !== 8 || groups.some(group => !/^[a-f0-9]{1,4}$/u.test(group))) return null;
+  return groups.reduce((value, group) => (value << 16n) | BigInt('0x' + group), 0n);
+}
+
+export function isPrivateOrReservedIp(address) {
+  const value = String(address || '').replace(/^\[|\]$/gu, '').split('%')[0];
+  const family = isIP(value);
+  if (family === 4) {
+    const octets = value.split('.').map(Number);
+    const [a, b, c] = octets;
+    return a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 192 && b === 88 && c === 99) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0 && c === 113);
+  }
+  if (family !== 6) return true;
+  const ip = ipv6ToBigInt(value);
+  if (ip === null) return true;
+  if ((ip >> 32n) === 0xffffn) {
+    const v4 = Number(ip & 0xffffffffn);
+    return isPrivateOrReservedIp([(v4 >>> 24) & 255, (v4 >>> 16) & 255, (v4 >>> 8) & 255, v4 & 255].join('.'));
+  }
+  const globalUnicast = (ip >> 125n) === 1n; // 2000::/3
+  const documentation = (ip >> 96n) === 0x20010db8n;
+  const sixToFour = (ip >> 112n) === 0x2002n;
+  const protocolAssignments = (ip >> 105n) === (0x2001n >> 7n);
+  return !globalUnicast || documentation || sixToFour || protocolAssignments;
+}
+
 function validatePublicHttpsUrl(raw) {
   let url;
   try { url = new URL(String(raw || '')); } catch { throw new Error('Provide a valid public HTTPS URL.'); }
@@ -18,11 +71,88 @@ function validatePublicHttpsUrl(raw) {
   if (isIP(unwrappedHost) || host === 'localhost' || host.endsWith('.localhost') ||
       host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home') ||
       host.endsWith('.lan') || host.endsWith('.onion') || host.endsWith('.test') ||
-      host === 'metadata.google.internal') throw new Error('Private and local network addresses are not allowed.');
+      host === 'metadata.google.internal') {
+    throw new Error('Private and local network addresses are not allowed.');
+  }
   return url.toString();
 }
-export function createWebResearch({ config, db, fetchImpl = fetch, promptGuard }) {
-  async function tavily(query) {
+
+function canonicalizeUrl(raw) {
+  const url = new URL(validatePublicHttpsUrl(raw));
+  url.hash = '';
+  for (const key of [...url.searchParams.keys()]) {
+    if (TRACKING_PARAMS.test(key)) url.searchParams.delete(key);
+  }
+  url.searchParams.sort();
+  if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/u, '');
+  return url.toString();
+}
+
+async function validateResolvedHost(url, lookupImpl) {
+  let records;
+  try {
+    records = await lookupImpl(url.hostname, { all: true, verbatim: true });
+  } catch {
+    throw new Error('The destination hostname could not be resolved safely.');
+  }
+  const addresses = Array.isArray(records) ? records : records ? [records] : [];
+  if (!addresses.length || addresses.some(item => isPrivateOrReservedIp(item.address))) {
+    throw new Error('The destination resolves to a private or reserved network address.');
+  }
+  return addresses;
+}
+
+function requestSignal(options, timeoutMs) {
+  const signals = [];
+  if (options?.signal) signals.push(options.signal);
+  const deadline = Number(options?.deadline);
+  const timeout = Number.isFinite(deadline) ? Math.min(timeoutMs, Math.max(1, deadline - Date.now())) : timeoutMs;
+  signals.push(AbortSignal.timeout(Math.max(1, timeout)));
+  return signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+}
+
+export async function validateRedirectChain(raw, {
+  lookupImpl = dnsLookup,
+  fetchImpl = fetch,
+  maxRedirects = 5,
+  signal,
+  timeoutMs = 10_000
+} = {}) {
+  let current = canonicalizeUrl(raw);
+  const visited = new Set();
+  for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount++) {
+    if (visited.has(current)) throw new Error('The destination returned a redirect loop.');
+    visited.add(current);
+    const url = new URL(current);
+    await validateResolvedHost(url, lookupImpl);
+    const response = await fetchImpl(current, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal: signal || AbortSignal.timeout(Math.max(1, timeoutMs))
+    });
+    const status = Number(response.status || 0);
+    if (status >= 300 && status < 400) {
+      const location = response.headers?.get?.('location');
+      if (!location) return current;
+      if (redirectCount === maxRedirects) throw new Error('The destination exceeded the redirect limit.');
+      let redirected;
+      try { redirected = new URL(location, current).toString(); } catch { throw new Error('The destination returned an invalid redirect.'); }
+      current = canonicalizeUrl(redirected);
+      continue;
+    }
+    return current;
+  }
+  throw new Error('The destination exceeded the redirect limit.');
+}
+
+export function createWebResearch({
+  config,
+  db,
+  fetchImpl = fetch,
+  lookupImpl = dnsLookup,
+  promptGuard = async () => ({ signal: 'unverified' })
+}) {
+  async function tavily(query, options = {}) {
     if (!config.tavilyKey) fail('Tavily key is not configured.', 'ERR_TAVILY_KEY_MISSING');
     const quota = reserveTavilyCredit(db, config);
     if (!quota.allowed) fail(String(quota.reason || 'Tavily quota is exhausted.'), 'ERR_TAVILY_QUOTA_EXHAUSTED');
@@ -37,9 +167,9 @@ export function createWebResearch({ config, db, fetchImpl = fetch, promptGuard }
         include_answer: false,
         include_raw_content: false
       }),
-      signal: AbortSignal.timeout(config.requestTimeoutMs)
+      signal: requestSignal(options, config.requestTimeoutMs || 10_000)
     });
-    const data = await readJson(response);
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) fail('Tavily returned HTTP ' + response.status, 'ERR_TAVILY_HTTP_' + response.status, response.status);
     return (data.results || []).slice(0, 5).map(item => ({
       title: clean(item.title).slice(0, 180),
@@ -48,7 +178,8 @@ export function createWebResearch({ config, db, fetchImpl = fetch, promptGuard }
       publishedAt: item.published_date || item.publishedDate || null
     }));
   }
-  async function exa(query) {
+
+  async function exa(query, options = {}) {
     if (!config.exaKey) fail('Exa key is not configured.', 'ERR_EXA_KEY_MISSING');
     const quota = reserveExaSearch(db, config);
     if (!quota.allowed) fail(String(quota.reason || 'Exa quota is exhausted.'), 'ERR_EXA_QUOTA_EXHAUSTED');
@@ -61,9 +192,9 @@ export function createWebResearch({ config, db, fetchImpl = fetch, promptGuard }
         numResults: 5,
         contents: { highlights: { query: clean(query).slice(0, 200), maxCharacters: 900 } }
       }),
-      signal: AbortSignal.timeout(config.requestTimeoutMs)
+      signal: requestSignal(options, config.requestTimeoutMs || 10_000)
     });
-    const data = await readJson(response);
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) fail('Exa returned HTTP ' + response.status, 'ERR_EXA_HTTP_' + response.status, response.status);
     return (data.results || []).slice(0, 5).map(item => ({
       title: clean(item.title).slice(0, 180),
@@ -72,38 +203,106 @@ export function createWebResearch({ config, db, fetchImpl = fetch, promptGuard }
       publishedAt: item.publishedDate || item.published_date || null
     }));
   }
+
+  function normalizeResults(rawResults, query) {
+    const byUrl = new Map();
+    for (const item of rawResults) {
+      let canonicalUrl;
+      try { canonicalUrl = canonicalizeUrl(item.url); } catch { continue; }
+      if (byUrl.has(canonicalUrl)) continue;
+      byUrl.set(canonicalUrl, {
+        title: clean(item.title) || canonicalUrl,
+        url: canonicalUrl,
+        canonicalUrl,
+        content: clean(item.content).slice(0, 900),
+        publishedAt: item.publishedAt || null,
+        query,
+        searched: true,
+        read: false,
+        retrievalStatus: 'search_result_unread',
+        trustStatus: 'unverified'
+      });
+    }
+    return [...byUrl.values()];
+  }
+
   return {
     promptGuard: text => promptGuard(text),
-    async search(query) {
+    async search(query, { variants = [], signal, deadline } = {}) {
       if (!config.tavilyKey && !config.exaKey) {
         fail('Search unavailable: TAVILY_API_KEY and EXA_API_KEY are both missing. No search was run.', 'ERR_SEARCH_KEYS_MISSING');
       }
+      const queries = [...new Set([clean(query), ...(Array.isArray(variants) ? variants : []).map(clean)].filter(Boolean))].slice(0, 3);
+      const resultsByUrl = new Map();
       const failures = [];
-      if (config.tavilyKey) {
-        try { return { provider: 'tavily', results: await tavily(query) }; }
-        catch (error) { failures.push(error); }
+      let usedProvider = null;
+      for (const item of queries) {
+        let rows = [];
+        if (config.tavilyKey) {
+          try {
+            rows = normalizeResults(await tavily(item, { signal, deadline }), item);
+            if (rows.length) usedProvider = usedProvider ? usedProvider + '+tavily' : 'tavily';
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+        if (!rows.length && config.exaKey) {
+          try {
+            rows = normalizeResults(await exa(item, { signal, deadline }), item);
+            if (rows.length) usedProvider = usedProvider ? usedProvider + '+exa' : 'exa';
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+        for (const row of rows) if (!resultsByUrl.has(row.canonicalUrl)) resultsByUrl.set(row.canonicalUrl, row);
+        if (signal?.aborted || (Number.isFinite(Number(deadline)) && Date.now() >= Number(deadline))) break;
       }
-      if (config.exaKey) {
-        try { return { provider: 'exa', results: await exa(query) }; }
-        catch (error) { failures.push(error); }
+      if (!resultsByUrl.size && failures.length && !queries.length) {
+        fail(failures.map(error => String(error.message || 'search failed')).join(' | '), 'ERR_SEARCH_PROVIDER_FAILURE');
       }
-      const quotaOnly = failures.length > 0 && failures.every(error => /quota|limit|credit/iu.test(String(error.code) + ' ' + String(error.message)));
-      fail(failures.map(error => String(error.message || 'search failed')).join(' | ') || 'No search provider is available.',
-        quotaOnly ? 'ERR_SEARCH_QUOTA_EXHAUSTED' : 'ERR_SEARCH_PROVIDER_FAILURE');
+      return { provider: usedProvider || (config.tavilyKey ? 'tavily' : 'exa'), results: [...resultsByUrl.values()].slice(0, 15) };
     },
-    async read(url) {
-      const safeUrl = validatePublicHttpsUrl(url);
+    async read(rawUrl, { signal, deadline } = {}) {
+      const canonicalUrl = await validateRedirectChain(rawUrl, {
+        lookupImpl,
+        fetchImpl,
+        signal: requestSignal({ signal, deadline }, config.requestTimeoutMs || 10_000)
+      });
       const quota = reserveJinaRequest(db, config);
       if (!quota.allowed) fail(String(quota.reason || 'Jina quota is exhausted.'), 'ERR_JINA_QUOTA_EXHAUSTED');
-      const response = await fetchImpl('https://r.jina.ai/' + safeUrl, {
+      const response = await fetchImpl('https://r.jina.ai/' + canonicalUrl, {
         headers: { accept: 'text/plain' },
-        signal: AbortSignal.timeout(config.requestTimeoutMs)
+        signal: requestSignal({ signal, deadline }, config.requestTimeoutMs || 10_000)
       });
       if (!response.ok) fail('Jina Reader returned HTTP ' + response.status, 'ERR_JINA_HTTP_' + response.status, response.status);
-      const text = (await response.text()).slice(0, 9000);
-      const signal = await promptGuard(text);
-      return { url: safeUrl, text, promptGuard: signal };
+      const text = String(await response.text()).slice(0, 9000);
+      let guard;
+      try { guard = await promptGuard(text); } catch { guard = { signal: 'unavailable' }; }
+      const label = String(guard?.label || guard?.signal || '').trim().toUpperCase();
+      if (label !== 'SAFE') {
+        return {
+          url: canonicalUrl,
+          canonicalUrl,
+          text: '',
+          read: false,
+          readAt: null,
+          retrievalStatus: 'prompt_guard_blocked',
+          trustStatus: label === 'SUSPICIOUS' ? 'suspicious' : 'unverified',
+          promptGuard: guard
+        };
+      }
+      return {
+        url: canonicalUrl,
+        canonicalUrl,
+        text,
+        read: true,
+        readAt: new Date().toISOString(),
+        retrievalStatus: 'read',
+        trustStatus: 'verified_untrusted_data',
+        promptGuard: guard
+      };
     }
   };
 }
-export { validatePublicHttpsUrl };
+
+export { canonicalizeUrl, validatePublicHttpsUrl };

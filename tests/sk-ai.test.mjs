@@ -11,9 +11,59 @@ import { reserveGroqRequest, reconcileGroqRequest, reserveTavilyCredit, reserveE
 import { createPendingAction, confirmPendingAction, cancelPendingAction } from '../src/ai/actions.mjs';
 import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter, isHardTurnForAnthropic } from '../src/ai/providers.mjs';
-import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '../src/ai/tools.mjs';
+import { randomUUID } from 'node:crypto';
+import { AI_TOOL_ALLOWLIST, createToolExecutor as createToolExecutorImpl, executeConfirmedAction as executeConfirmedActionImpl } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
 import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools } from '../src/ai/assistant.mjs';
+
+
+const mockActionRuns = new Map();
+const mockActionLedger = {
+  createActionRun({ id = randomUUID(), guildId, requesterId, steps, ttlMs = 120000, now = Date.now() } = {}) {
+    if (!guildId || !requesterId || !Array.isArray(steps) || !steps.length || steps.length > 3) throw new Error('Invalid mock action run.');
+    const run = {
+      id: String(id), guildId: String(guildId), requesterId: String(requesterId),
+      status: 'prepared', expiresAt: now + ttlMs,
+      steps: steps.map((step, index) => ({
+        id: randomUUID(), index, action: String(step.action), args: structuredClone(step.args),
+        idempotencyKey: randomUUID(), status: 'prepared', result: null, errorCode: null
+      }))
+    };
+    mockActionRuns.set(run.id, run);
+    return structuredClone(run);
+  },
+  getActionRun(id) {
+    const run = mockActionRuns.get(String(id));
+    return run ? structuredClone(run) : null;
+  },
+  updateActionStep(runId, stepIndex, status, { result = null, errorCode = null } = {}) {
+    const run = mockActionRuns.get(String(runId));
+    const step = run?.steps.find(item => item.index === Number(stepIndex));
+    if (!step) throw new Error('Mock action-run step not found.');
+    step.status = status;
+    if (result !== null) step.result = structuredClone(result);
+    if (errorCode !== null) step.errorCode = String(errorCode);
+    run.status = run.steps.some(item => item.status === 'outcome_unknown') ? 'outcome_unknown'
+      : run.steps.some(item => item.status === 'failed') ? 'failed'
+      : run.steps.every(item => item.status === 'succeeded') ? 'succeeded'
+      : run.steps.some(item => item.status === 'executing') ? 'executing' : 'prepared';
+    return structuredClone(run);
+  },
+  listActionRuns({ guildId, status = null, limit = 20 } = {}) {
+    return [...mockActionRuns.values()].filter(run => run.guildId === String(guildId) && (!status || run.status === status))
+      .sort((a, b) => b.expiresAt - a.expiresAt).slice(0, limit).map(run => structuredClone(run));
+  }
+};
+function durableTestDb(db) {
+  if (typeof db?.createActionRun === 'function' && typeof db?.getActionRun === 'function' && typeof db?.updateActionStep === 'function') return db;
+  return { ...(db && typeof db === 'object' ? db : {}), ...mockActionLedger };
+}
+function createToolExecutor(options = {}) {
+  return createToolExecutorImpl({ ...options, db: durableTestDb(options.db) });
+}
+function executeConfirmedAction(options = {}) {
+  return executeConfirmedActionImpl({ ...options, db: durableTestDb(options.db) });
+}
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-test-'));
@@ -675,6 +725,7 @@ test('assistant tool schemas are scoped to public capabilities and privileged re
 test('Claude Sonnet 5.5 handles hard turns with cached tool schemas; simple turns stay on free providers', async () => {
   await withDatabase(async db => {
     const config = {
+      anthropicEnabled: true,
       anthropicKey: 'mock-anthropic-key',
       anthropicModel: 'claude-sonnet-5-5',
       anthropicMonthlyCapMicros: 1_000_000,
@@ -2416,8 +2467,8 @@ test('configured ai-chat requires a mention by default, including from the owner
     assert.equal(requests.length, 1);
     assert.equal(requests[0].messages[0].role, 'system');
     assert.match(requests[0].messages[0].content, /You are SK Moderator/u);
-    assert.equal(requests[0].temperature, 0);
-    assert.equal(requests[0].top_p, 1);
+    assert.equal(requests[0].temperature, 0.75, 'casual chat uses the relaxed casual sampling profile.');
+    assert.equal(requests[0].top_p, 0.92);
     assert.equal(requests[0].tools, undefined, 'free-form chat is tool-free; administrative actions use deterministic intent routing.');
     assert.equal(requests[0].reasoning_effort, 'medium');
     assert.equal(requests[0].messages.at(-1).content, 'Can you help me with Starblast?', 'the bot mention is stripped before sending the prompt to the model.');
