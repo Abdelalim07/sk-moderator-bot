@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseFastIntent, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
-  buildIntentCatalog, classifyAssistantTask, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, countNumberedListItems, selectReasoningEffort
+  buildIntentCatalog, classifyAssistantTask, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, countNumberedListItems, selectReasoningEffort, parseFastIntent
 } from '../src/ai/intent-router.mjs';
 
 test('public-chat fast path handles owner phrasing and Arabic toggle language', () => {
@@ -62,6 +62,27 @@ test('moderation fast path parses Egyptian Arabic', () => {
     intent: 'moderate_member',
     args: { member_name: 'أحمد', operation: 'ban', reason: 'السب' }
   });
+});
+
+test('AI ban fast path separates explicitly marked custom DM text from the ban reason', () => {
+  assert.deepEqual(parseFastIntent('bot ban @Gucci for repeated spam and DM: "You were banned from Shadow Kings."'), {
+    intent: 'moderate_member',
+    args: {
+      member_name: '@Gucci',
+      operation: 'ban',
+      reason: 'repeated spam',
+      dm_message: 'You were banned from Shadow Kings.'
+    }
+  });
+  assert.deepEqual(parseFastIntent('ban @Gucci --dm "Custom notice"'), {
+    intent: 'moderate_member',
+    args: { member_name: '@Gucci', operation: 'ban', reason: 'No reason provided', dm_message: 'Custom notice' }
+  });
+  assert.deepEqual(parseFastIntent('bot ban Gucci for spam and send in his DM: Please contact staff.'), {
+    intent: 'moderate_member',
+    args: { member_name: 'Gucci', operation: 'ban', reason: 'spam', dm_message: 'Please contact staff.' }
+  });
+  assert.equal(parseFastIntent('bot ban Gucci and DM:'), null);
 });
 
 test('explicit remember/save/forget requests route to persistent server memory', () => {
