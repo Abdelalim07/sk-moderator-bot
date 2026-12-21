@@ -58,6 +58,7 @@ export function createEmbed({
   authorName = 'SK MODERATOR • SHADOW KINGS',
   iconURL,
   thumbnailURL,
+  imageURL,
   footerIconURL,
   footer = 'Dev by Abdelalim • SK Moderator',
   timestamp = true,
@@ -82,6 +83,7 @@ export function createEmbed({
   if (safeDescription) card.setDescription(safeDescription);
   if (safeFieldsList.length) card.addFields(safeFieldsList);
   if (thumbnailURL) card.setThumbnail(thumbnailURL);
+  if (imageURL) card.setImage(imageURL);
   if (timestamp) card.setTimestamp();
   return card;
 }
@@ -91,6 +93,7 @@ export function statusEmbed(type, title, description, {
   fields = [],
   thumbnail = false,
   thumbnailURL,
+  imageURL,
   footer,
   authorName,
 } = {}) {
@@ -104,6 +107,7 @@ export function statusEmbed(type, title, description, {
     authorName: authorName || 'SK MODERATOR • SHADOW KINGS',
     iconURL: avatar,
     thumbnailURL: thumbnailURL ?? (thumbnail ? avatar : undefined),
+    imageURL,
     footerIconURL: avatar,
     footer: footer || 'Dev by Abdelalim • ' + build,
     fields,
@@ -182,10 +186,12 @@ export function shadowKingsTagEmbed(client) {
     '👑 Wear the Shadow Kings identity with pride.\nCopy the exact tag below and add it to your in-game name.',
     {
       client,
-      thumbnailURL: SHADOW_KINGS_ECP_IMAGE_URL,
+      imageURL: SHADOW_KINGS_ECP_IMAGE_URL,
       authorName: 'SHADOW KINGS • CLAN IDENTITY',
       footer: 'Ѕᴋ↝  •  ONE IDENTITY. ONE KINGDOM.',
       fields: [
+        { name: 'ECP Shape', value: 'The original ECP artwork displayed as the banner.', inline: true },
+        { name: 'Ship color', value: '🔵 Blue', inline: true },
         { name: 'COPY & PASTE', value: '```\n' + SHADOW_KINGS_TAG + '\n```' },
         { name: 'THE SHADOW KINGS STANDARD', value: 'ONE CLAN. ONE STANDARD. STAND TOGETHER.' },
       ],
