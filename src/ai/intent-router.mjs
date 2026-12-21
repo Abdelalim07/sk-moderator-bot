@@ -113,15 +113,15 @@ export function explicitTimeoutDurationSeconds(input) {
 }
 function splitBanDmSuffix(value) {
   const patterns = [
-    /\\s+--dm(?:-message)?\\s+(.+)$/iu,
-    /\\s+(?:and\\s+)?(?:dm(?:\\s+message)?|direct\\s+message)\\s*[:=]\\s*(.+)$/iu,
-    /\\s+and\\s+send\\s+(?:(?:him|her|them)\\s+)?(?:this\\s+)?(?:dm|direct\\s+message)\\s*[:=]\\s*(.+)$/iu,
-    /\\s+and\\s+send\\s+in\\s+(?:his|her|their)\\s+dm\\s+(.+)$/iu
+    /\s+--dm(?:-message)?\s+(.+)$/iu,
+    /\s+(?:and\s+)?(?:dm(?:\s+message)?|direct\s+message)\s*[:=]\s*(.+)$/iu,
+    /\s+and\s+send\s+(?:(?:him|her|them)\s+)?(?:this\s+)?(?:dm|direct\s+message)\s*[:=]\s*(.+)$/iu,
+    /\s+and\s+send\s+in\s+(?:his|her|their)\s+dm(?:\s*[:=]\s*|\s+)(.+)$/iu
   ];
   for (const pattern of patterns) {
     const match = pattern.exec(String(value || ''));
     if (!match) continue;
-    const dmMessage = normalize(match[1]).replace(/^["'`]|["'`]$/gu, '').trim();
+    const dmMessage = normalize(match[1]).replace(/^["']|["']$/gu, '').trim();
     if (!dmMessage) return null;
     return { commandText: normalize(String(value).slice(0, match.index)), dmMessage };
   }
