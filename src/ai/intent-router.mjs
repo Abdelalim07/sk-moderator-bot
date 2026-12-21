@@ -84,6 +84,16 @@ export function classifyAssistantTask(input) {
   if (/[\u0600-\u06FF]/u.test(text)) return 'multilingual';
   return 'casual';
 }
+
+const EXPLICIT_DEEP_REASONING = /\b(?:step[- ]by[- ]step|in[- ]depth|deep dive|analy[sz]e|compare|evaluate|break down|explain (?:why|how)|think carefully|detailed|comprehensive|reason through)\b|(?:بالتفصيل|خطوة\s+بخطوة|حلل|تحليل\s+(?:عميق|معمق)|تفكير\s+عميق|قارن|قيّم|اشرح.{0,30}(?:لماذا|ليه|ازاي|إزاي))/iu;
+
+export function selectReasoningEffort(input, taskClass = classifyAssistantTask(input)) {
+  if (['technical', 'administration', 'research'].includes(String(taskClass || ''))) return 'medium';
+  const text = normalize(input);
+  if (text.length >= 420 || EXPLICIT_DEEP_REASONING.test(text)) return 'medium';
+  return 'low';
+}
+
 export function isLikelyAdminIntent(input) {
   const text = normalize(input);
   const explicitServerMemoryIntent = /\b(?:remember|save|store)\b.{0,80}\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b|\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b.{0,80}\b(?:remember|save|store)\b|\b(?:forget|delete)\b.{0,80}\b(?:server|guild)\s+(?:fact|rule|setting|memory)\b/iu.test(text);

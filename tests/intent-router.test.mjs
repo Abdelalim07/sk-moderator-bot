@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseFastIntent, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
-  buildIntentCatalog, parseStructuredIntentText
+  buildIntentCatalog, parseStructuredIntentText, selectReasoningEffort
 } from '../src/ai/intent-router.mjs';
 
 test('public-chat fast path handles owner phrasing and Arabic toggle language', () => {
@@ -42,6 +42,19 @@ test('ordinary remember/forget chat is not mistaken for server-memory administra
 test('search classification does not send common search phrasing to the admin router', () => {
   assert.equal(isSearchIntent('search the web for Starblast updates'), true);
   assert.equal(extractSearchQuery('search the web for Starblast updates'), 'Starblast updates');
+});
+
+test('adaptive reasoning keeps short everyday chats fast and deeper tasks deliberate', () => {
+  assert.equal(selectReasoningEffort('hey', 'casual'), 'low');
+  assert.equal(selectReasoningEffort('ازيك يا بوت', 'multilingual'), 'low');
+  assert.equal(selectReasoningEffort('What is 2 + 2?', 'casual'), 'low');
+  assert.equal(selectReasoningEffort('debug this stack trace', 'technical'), 'medium');
+  assert.equal(selectReasoningEffort('create a Discord channel', 'administration'), 'medium');
+  assert.equal(selectReasoningEffort('compare the latest official changes', 'research'), 'medium');
+  assert.equal(selectReasoningEffort('Please explain this idea step by step', 'casual'), 'medium');
+  assert.equal(selectReasoningEffort('Can you explain how the server tracking works?', 'casual'), 'medium');
+  assert.equal(selectReasoningEffort('اشرح بالتفصيل الفكرة دي', 'multilingual'), 'medium');
+  assert.equal(selectReasoningEffort('x'.repeat(420), 'casual'), 'medium');
 });
 
 test('JSON router rejects unexpected arguments and unknown intents', () => {
