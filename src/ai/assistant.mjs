@@ -35,7 +35,7 @@ export function compactConversationHistory(messages, { maxMessages = MAX_HISTORY
     .filter(message => message && ['user', 'assistant'].includes(String(message.role)))
     .map(message => ({
       role: String(message.role),
-      content: String(message.content || '').replace(/\u0000/gu, '').slice(0, 1_800)
+      content: String(message.content || '').replace(/\u0000/gu, '')
     }));
   if (rows.length <= limit) return rows;
 
@@ -52,7 +52,7 @@ export function compactConversationHistory(messages, { maxMessages = MAX_HISTORY
       if (carried) recap.push(carried);
       continue;
     }
-    const safe = redactRuntimeText(raw, 240)
+    const safe = redactRuntimeText(raw.slice(0, 1_800), 240)
       .replace(/<@!?(\d{17,22})>/gu, '[member mention]')
       .replace(/<@&(\d{17,22})>/gu, '[role mention]')
       .replace(/\b\d{17,22}\b/gu, '[Discord ID]')
@@ -558,6 +558,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         try {
           const fallback = await completeMeasured(classifierMessages, [], { temperature: 0, topP: 1 }, {
             jsonMode: true,
+            taskClass: 'administration',
             excludeProviders: providerName ? [providerName] : []
           });
           providerName = fallback.provider || providerName;
