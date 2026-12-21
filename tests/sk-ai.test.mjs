@@ -3401,7 +3401,7 @@ test('Cloudflare 400 errors preserve safe provider error codes and messages', as
 
 test('Prompt Guard 2 benign and malicious classifier labels are normalized without weakening unknown-label handling', () => {
   assert.equal(normalizePromptGuardOutput('benign'), 'safe');
-  assert.equal(normalizePromptGuardOutput('BENIGN\\n'), 'safe');
+  assert.equal(normalizePromptGuardOutput('BENIGN.'), 'safe');
   assert.equal(normalizePromptGuardOutput('safe'), 'safe');
   assert.equal(normalizePromptGuardOutput('malicious'), 'suspicious');
   assert.equal(normalizePromptGuardOutput('MALICIOUS'), 'suspicious');
