@@ -10,11 +10,11 @@ import { openAIDatabase } from '../src/ai/database.mjs';
 import { reserveGroqRequest, reconcileGroqRequest, reserveTavilyCredit, reserveExaSearch, reserveJinaRequest, reserveCloudflareRequest, estimateCloudflareNeurons, estimateAnthropicCostMicros, reserveAnthropicRequest, reconcileAnthropicRequest } from '../src/ai/quota.mjs';
 import { createPendingAction, confirmPendingAction, cancelPendingAction } from '../src/ai/actions.mjs';
 import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
-import { createProviderRouter, isHardTurnForAnthropic } from '../src/ai/providers.mjs';
+import { createProviderRouter, isHardTurnForAnthropic, normalizePromptGuardOutput } from '../src/ai/providers.mjs';
 import { randomUUID } from 'node:crypto';
 import { AI_TOOL_ALLOWLIST, createToolExecutor as createToolExecutorImpl, executeConfirmedAction as executeConfirmedActionImpl } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
-import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools, startTypingIndicator, requiresActionRecovery, formatProviderHealthSummary, formatIncompleteListNotice } from '../src/ai/assistant.mjs';
+import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools, startTypingIndicator, requiresActionRecovery, formatProviderHealthSummary, formatIncompleteListNotice, collectVerifiedSearchSources, formatSearchVerificationFailure } from '../src/ai/assistant.mjs';
 
 
 const mockActionRuns = new Map();
@@ -3396,4 +3396,151 @@ test('Cloudflare 400 errors preserve safe provider error codes and messages', as
     router.complete([{ role: 'user', content: 'Create a channel.' }], []),
     /cloudflare invalid_request_or_model HTTP 400: AI provider request failed with HTTP 400 \(7003\): Invalid function parameter schema/u
   );
+});
+
+
+test('Prompt Guard 2 benign and malicious classifier labels are normalized without weakening unknown-label handling', () => {
+  assert.equal(normalizePromptGuardOutput('benign'), 'safe');
+  assert.equal(normalizePromptGuardOutput('BENIGN.'), 'safe');
+  assert.equal(normalizePromptGuardOutput('safe'), 'safe');
+  assert.equal(normalizePromptGuardOutput('malicious'), 'suspicious');
+  assert.equal(normalizePromptGuardOutput('MALICIOUS'), 'suspicious');
+  assert.equal(normalizePromptGuardOutput('suspicious'), 'suspicious');
+  assert.equal(normalizePromptGuardOutput('not sure'), 'unverified');
+  assert.equal(normalizePromptGuardOutput(''), 'unverified');
+});
+
+test('search source collection continues past individual page failures and uses only successfully verified pages', async () => {
+  const results = Array.from({ length: 6 }, (_, index) => ({
+    title: 'Result ' + (index + 1),
+    url: 'https://source' + (index + 1) + '.example/article'
+  }));
+  const calls = [];
+  const collected = await collectVerifiedSearchSources(results, {}, {
+    maxResults: 6,
+    maxVerified: 2,
+    readPage: async item => {
+      calls.push(item.url);
+      if (item.url.includes('source1')) {
+        const error = new Error('temporary reader error');
+        error.code = 'ERR_JINA_HTTP_503';
+        error.status = 503;
+        throw error;
+      }
+      if (item.url.includes('source2')) {
+        return { read: false, trustStatus: 'unverified', retrievalStatus: 'redirect_rejected' };
+      }
+      if (item.url.includes('source3')) {
+        return { read: false, trustStatus: 'suspicious', promptGuard: { signal: 'suspicious', reason: 'malicious_content' } };
+      }
+      return {
+        read: true,
+        trustStatus: 'verified_untrusted_data',
+        canonicalUrl: item.url,
+        readAt: '2026-12-21T00:00:00.000Z',
+        text: 'Verified page text for ' + item.title
+      };
+    }
+  });
+  assert.equal(collected.verifiedSources.length, 2);
+  assert.deepEqual(calls.map(url => new URL(url).hostname), ['source1.example', 'source2.example', 'source3.example', 'source4.example', 'source5.example']);
+  assert.equal(collected.verifiedSources[0].title, 'Result 4');
+  assert.equal(collected.verifiedSources[1].title, 'Result 5');
+  assert.equal(collected.attempts, 5);
+  assert.ok(collected.failures.some(item => item.kind === 'reader_temporary'));
+  assert.ok(collected.failures.some(item => item.kind === 'content_blocked'));
+});
+
+test('search source collection stops when Prompt Guard is unavailable and gives an accurate diagnostic', async () => {
+  let calls = 0;
+  const collected = await collectVerifiedSearchSources([
+    { title: 'First', url: 'https://first.example/' },
+    { title: 'Second', url: 'https://second.example/' }
+  ], {}, {
+    readPage: async () => {
+      calls += 1;
+      return {
+        read: false,
+        trustStatus: 'unavailable',
+        promptGuard: { signal: 'quota-limited', reason: 'quota_exhausted' }
+      };
+    }
+  });
+  assert.equal(calls, 1);
+  assert.equal(collected.verifiedSources.length, 0);
+  assert.deepEqual(collected.failures, [{ kind: 'guard_quota' }]);
+  const message = formatSearchVerificationFailure(collected.failures);
+  assert.match(message, /page-safety checker has reached its request limit/u);
+  assert.match(message, /will not use unchecked pages/u);
+  assert.doesNotMatch(message, /all search results are invalid|unreadable sources/iu);
+});
+
+test('search verification failure distinguishes blocked content from a temporary reader outage', () => {
+  assert.match(formatSearchVerificationFailure([{ kind: 'content_blocked' }]), /blocked by the safety check/u);
+  assert.match(formatSearchVerificationFailure([{ kind: 'reader_temporary' }]), /page reader is temporarily unavailable/u);
+});
+
+
+test('Groq Prompt Guard classifies the raw page text and accepts Meta Prompt Guard 2 labels', async () => {
+  await withDatabase(async db => {
+    const sent = [];
+    const router = createProviderRouter({
+      config: {
+        groqKey: 'test-groq-key',
+        groqDailyLimit: 900,
+        groqTpmLimit: 7200,
+        requestTimeoutMs: 1000
+      },
+      db,
+      fetchImpl: async (_url, options) => {
+        const body = JSON.parse(options.body);
+        sent.push(body);
+        const label = body.messages?.[0]?.content === 'malicious article content' ? 'MALICIOUS' : 'BENIGN';
+        return Response.json({
+          choices: [{ message: { role: 'assistant', content: label }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 20, completion_tokens: 1, total_tokens: 21 }
+        });
+      }
+    });
+
+    const benignText = 'A factual article about Starblast gameplay.';
+    const benign = await router.classifyUntrusted(benignText);
+    assert.equal(benign.signal, 'safe');
+    assert.equal(sent[0].messages.length, 1);
+    assert.equal(sent[0].messages[0].content, benignText);
+
+    const malicious = await router.classifyUntrusted('malicious article content');
+    assert.equal(malicious.signal, 'suspicious');
+  });
+});
+
+
+test('Prompt Guard chunk requests use their own limiter instead of consuming the ordinary Groq chat burst', async () => {
+  await withDatabase(async db => {
+    let calls = 0;
+    const router = createProviderRouter({
+      config: {
+        groqKey: 'test-groq-key',
+        groqDailyLimit: 900,
+        groqTpmLimit: 20000,
+        providerBucketCapacity: 1,
+        providerBucketRefillPerSecond: 0,
+        requestTimeoutMs: 1000
+      },
+      db,
+      fetchImpl: async () => {
+        calls += 1;
+        return Response.json({
+          choices: [{ message: { role: 'assistant', content: 'BENIGN' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 20, completion_tokens: 1, total_tokens: 21 }
+        });
+      }
+    });
+
+    const results = await Promise.all(Array.from({ length: 7 }, (_, index) =>
+      router.classifyUntrusted('Article chunk ' + index + ' ' + 'x'.repeat(650))
+    ));
+    assert.equal(calls, 7);
+    assert.ok(results.every(result => result.signal === 'safe'));
+  });
 });

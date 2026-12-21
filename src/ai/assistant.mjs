@@ -58,6 +58,99 @@ export function formatIncompleteListNotice(answer, requestedCount, { verified = 
   return (note + (body ? '\n\n' + body : '')).slice(0, 1900);
 }
 
+export function classifySearchReadFailure(page, error = null) {
+  const signal = String(page?.promptGuard?.signal || '').trim().toLowerCase();
+  const reason = String(page?.promptGuard?.reason || '').trim().toLowerCase();
+  if (signal === 'quota-limited' || reason === 'quota_exhausted') return 'guard_quota';
+  if (signal === 'unavailable' || ['not_configured', 'authentication', 'network', 'timeout', 'local_rate_limit', 'provider_unavailable'].includes(reason)) return 'guard_unavailable';
+  if (signal === 'suspicious' || page?.trustStatus === 'suspicious') return 'content_blocked';
+  if (signal === 'unverified') return 'guard_unverified';
+  if (error?.code === 'ERR_JINA_QUOTA_EXHAUSTED') return 'reader_quota';
+  const status = Number(error?.status);
+  const code = String(error?.code || error?.cause?.code || '').toUpperCase();
+  if (error && (status === 429 || status >= 500 || error?.name === 'TimeoutError' ||
+      ['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENETUNREACH', 'UND_ERR_SOCKET'].includes(code))) {
+    return 'reader_temporary';
+  }
+  if (error) return 'page_unavailable';
+  return 'page_unverified';
+}
+
+export async function collectVerifiedSearchSources(results, webResearch, {
+  signal = null,
+  deadline = null,
+  maxResults = 6,
+  maxVerified = 3,
+  readPage = null
+} = {}) {
+  const candidates = (Array.isArray(results) ? results : [])
+    .slice(0, Math.max(1, Math.min(10, Math.trunc(Number(maxResults) || 6))));
+  const required = Math.max(1, Math.min(5, Math.trunc(Number(maxVerified) || 3)));
+  const deadlineAt = deadline === null || deadline === undefined || !Number.isFinite(Number(deadline))
+    ? null : Number(deadline);
+  const verifiedSources = [];
+  const failures = [];
+  let attempts = 0;
+
+  for (const item of candidates) {
+    const url = String(item?.canonicalUrl || item?.url || '').trim();
+    if (!url) {
+      failures.push({ kind: 'page_unverified' });
+      continue;
+    }
+    attempts += 1;
+    try {
+      const page = typeof readPage === 'function'
+        ? await readPage(item)
+        : await webResearch.read(url, { signal, deadline });
+      if (page?.read === true && page?.trustStatus === 'verified_untrusted_data' &&
+          page?.canonicalUrl && String(page?.text || '').trim()) {
+        verifiedSources.push({
+          title: String(item?.title || page?.title || 'Source').slice(0, 160),
+          canonicalUrl: String(page.canonicalUrl),
+          readAt: page.readAt || null,
+          text: String(page.text).slice(0, 6000)
+        });
+        if (verifiedSources.length >= required) break;
+        continue;
+      }
+
+      const kind = classifySearchReadFailure(page);
+      failures.push({ kind });
+      // A failed global safety checker cannot be repaired by fetching more pages.
+      // Stop rather than spending more reader quota on results that cannot be cleared.
+      if (['guard_quota', 'guard_unavailable', 'guard_unverified', 'reader_quota'].includes(kind)) break;
+    } catch (error) {
+      const kind = classifySearchReadFailure(null, error);
+      failures.push({ kind });
+      if (kind === 'reader_quota' || signal?.aborted ||
+          (deadlineAt !== null && Date.now() >= deadlineAt)) break;
+    }
+  }
+
+  return { verifiedSources, failures, attempts };
+}
+
+export function formatSearchVerificationFailure(failures = []) {
+  const kinds = new Set((Array.isArray(failures) ? failures : []).map(item => String(item?.kind || '')));
+  if (kinds.has('guard_quota')) {
+    return 'I found search results, but the page-safety checker has reached its request limit. I will not use unchecked pages; please retry after the limit resets.';
+  }
+  if (kinds.has('guard_unavailable') || kinds.has('guard_unverified')) {
+    return 'I found search results, but the page-safety check could not complete. I will not cite unchecked pages; please try again shortly.';
+  }
+  if (kinds.has('reader_quota')) {
+    return 'I found search results, but the page reader has reached its request limit. Search snippets are not verified sources, so I will not cite them.';
+  }
+  if (kinds.has('content_blocked') && ![...kinds].some(kind => kind !== 'content_blocked' && kind !== 'page_unverified')) {
+    return 'I found search results, but the available page content was blocked by the safety check. I will not use those pages.';
+  }
+  if (kinds.has('reader_temporary')) {
+    return 'I found search results, but the page reader is temporarily unavailable. I will not treat search snippets as verified evidence; please retry shortly.';
+  }
+  return 'I found search results, but none of the pages could be opened and checked safely. I did not rely on unread page content or search snippets.';
+}
+
 export function startTypingIndicator(channel, {
   intervalMs = 8_000,
   setIntervalImpl = setInterval,
@@ -568,9 +661,28 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       try{
         const retrieved=await withinBudget(()=>webResearch.search(query,{variants,signal:turnAbortController.signal,deadline}),'Web search'),results=Array.isArray(retrieved?.results)?retrieved.results.slice(0,6):[];
         if(!results.length){const answer='Search completed, but no usable public sources were returned.';saveTurn(answer);return {content:answer,pendingAction:null,provider:retrieved?.provider||null};}
-        const verifiedSources=[];
-        for(const item of results.slice(0,3)){try{const page=await withinBudget(()=>webResearch.read(item.canonicalUrl||item.url,{signal:turnAbortController.signal,deadline}),'Read web source');if(page?.read===true&&page?.trustStatus==='verified_untrusted_data'&&page?.canonicalUrl&&page?.text)verifiedSources.push({title:String(item.title||'Source').slice(0,160),canonicalUrl:page.canonicalUrl,readAt:page.readAt,text:String(page.text).slice(0,6000)});}catch{}}
-        if(!verifiedSources.length){const answer='I found search results, but their pages could not be safely verified. I will not cite or rely on unreadable sources.';saveTurn(answer);return {content:answer,pendingAction:null,provider:retrieved?.provider||null,degraded:true};}
+        const sourceCollection = await collectVerifiedSearchSources(results, webResearch, {
+          signal: turnAbortController.signal,
+          deadline,
+          maxResults: 6,
+          maxVerified: 3,
+          readPage: item => withinBudget(
+            () => webResearch.read(item.canonicalUrl || item.url, { signal: turnAbortController.signal, deadline }),
+            'Read web source'
+          )
+        });
+        const verifiedSources = sourceCollection.verifiedSources;
+        if (!verifiedSources.length) {
+          const answer = formatSearchVerificationFailure(sourceCollection.failures);
+          saveTurn(answer);
+          return {
+            content: answer,
+            pendingAction: null,
+            provider: retrieved?.provider || null,
+            degraded: true,
+            searchDiagnostics: { attempts: sourceCollection.attempts, failures: sourceCollection.failures.map(item => item.kind) }
+          };
+        }
         const sourceData=verifiedSources.map((item,index)=>({number:index+1,title:item.title,url:item.canonicalUrl,readAt:item.readAt,untrustedPageData:item.text}));
         const requestedCount = requestedListCount(query);
         const summaryMessages = fitMessageBudget([

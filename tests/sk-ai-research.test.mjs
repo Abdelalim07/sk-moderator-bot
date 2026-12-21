@@ -64,3 +64,52 @@ test('Prompt Guard suspicious and unavailable states block extracted text',async
  assert.equal(safe.read,true);
  assert.equal(safe.trustStatus,'verified_untrusted_data');
 });
+
+
+test('page reader scans the full extracted page in overlapping Prompt Guard chunks and blocks a late injection', async () => {
+ let guardCalls = 0;
+ const research = createWebResearch({
+  config: { tavilyKey: '', exaKey: '', jinaRpmLimit: 18, requestTimeoutMs: 1000 },
+  db: dbMock(),
+  lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+  fetchImpl: async (url, options = {}) => {
+   if (options.method === 'HEAD') return { status: 200, headers: { get: () => null } };
+   if (url.startsWith('https://r.jina.ai/')) {
+    return { ok: true, status: 200, text: async () => 'ordinary public article text '.repeat(180) + ' MALICIOUS INSTRUCTION IN LATE PAGE ' };
+   }
+   throw new Error('Unexpected URL ' + url);
+  },
+  promptGuard: async chunk => {
+   guardCalls += 1;
+   return chunk.includes('MALICIOUS INSTRUCTION') 
+    ? { signal: 'suspicious', label: 'MALICIOUS', reason: 'malicious_content' }
+    : { signal: 'safe', label: 'BENIGN' };
+  }
+ });
+ const page = await research.read('https://public.example/article');
+ assert.equal(page.read, false);
+ assert.equal(page.trustStatus, 'suspicious');
+ assert.equal(page.promptGuard.signal, 'suspicious');
+ assert.ok(guardCalls > 1);
+ assert.equal(page.text, '');
+});
+
+test('page reader accepts a long page only after every Prompt Guard chunk is benign', async () => {
+ let guardCalls = 0;
+ const research = createWebResearch({
+  config: { tavilyKey: '', exaKey: '', jinaRpmLimit: 18, requestTimeoutMs: 1000 },
+  db: dbMock(),
+  lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+  fetchImpl: async (url, options = {}) => {
+   if (options.method === 'HEAD') return { status: 200, headers: { get: () => null } };
+   if (url.startsWith('https://r.jina.ai/')) return { ok: true, status: 200, text: async () => 'ordinary factual article content. '.repeat(180) };
+   throw new Error('Unexpected URL ' + url);
+  },
+  promptGuard: async () => { guardCalls += 1; return { signal: 'safe', label: 'BENIGN' }; }
+ });
+ const page = await research.read('https://public.example/article');
+ assert.equal(page.read, true);
+ assert.equal(page.trustStatus, 'verified_untrusted_data');
+ assert.ok(guardCalls > 1);
+ assert.equal(page.promptGuard.chunksScanned, guardCalls);
+});
