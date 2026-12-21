@@ -3513,3 +3513,34 @@ test('Groq Prompt Guard classifies the raw page text and accepts Meta Prompt Gua
     assert.equal(malicious.signal, 'suspicious');
   });
 });
+
+
+test('Prompt Guard chunk requests use their own limiter instead of consuming the ordinary Groq chat burst', async () => {
+  await withDatabase(async db => {
+    let calls = 0;
+    const router = createProviderRouter({
+      config: {
+        groqKey: 'test-groq-key',
+        groqDailyLimit: 900,
+        groqTpmLimit: 7200,
+        providerBucketCapacity: 1,
+        providerBucketRefillPerSecond: 0,
+        requestTimeoutMs: 1000
+      },
+      db,
+      fetchImpl: async () => {
+        calls += 1;
+        return Response.json({
+          choices: [{ message: { role: 'assistant', content: 'BENIGN' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 20, completion_tokens: 1, total_tokens: 21 }
+        });
+      }
+    });
+
+    const results = await Promise.all(Array.from({ length: 7 }, (_, index) =>
+      router.classifyUntrusted('Article chunk ' + index + ' ' + 'x'.repeat(650))
+    ));
+    assert.equal(calls, 7);
+    assert.ok(results.every(result => result.signal === 'safe'));
+  });
+});
