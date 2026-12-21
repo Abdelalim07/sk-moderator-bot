@@ -5,10 +5,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCommunityManager, formatVoiceDuration, parseReminderDuration, periodStart } from '../discord-bot/community.mjs';
 
-test('reminder duration parser supports s/m/h/d/w/mo/y and combined durations', () => {
+test('reminder duration parser uses shared s/m/h/d/w/mo/y conversions and combined durations', () => {
+  assert.equal(parseReminderDuration('10s'), 10_000);
   assert.equal(parseReminderDuration('10m'), 600_000);
   assert.equal(parseReminderDuration('2h'), 7_200_000);
   assert.equal(parseReminderDuration('1d2h'), 26 * 3_600_000);
+  assert.equal(parseReminderDuration('1w'), 7 * 86_400_000);
+  assert.equal(parseReminderDuration('1h30m'), 90 * 60_000);
   assert.equal(parseReminderDuration('1mo'), 30 * 86_400_000);
   assert.equal(parseReminderDuration('1y'), 365 * 86_400_000);
   assert.throws(() => parseReminderDuration('0m'), /at least 10 seconds/u);

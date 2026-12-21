@@ -14,15 +14,35 @@ test('public-chat fast path handles owner phrasing and Arabic toggle language', 
   assert.deepEqual(parseFastIntent('افتح الشات العام'), { intent: 'set_public_chat_access', args: { enabled: true } });
 });
 
-test('moderation fast path parses English target, reason and duration', () => {
+test('moderation fast path parses English targets and every supported timeout unit', () => {
   assert.deepEqual(parseFastIntent('ban @ToxicUser for spamming'), {
     intent: 'moderate_member',
     args: { member_name: '@ToxicUser', operation: 'ban', reason: 'spamming' }
   });
+  assert.equal(parseFastIntent('ban Ahmed for 3s'), null);
   assert.deepEqual(parseFastIntent('mute Ahmed for 15m'), {
     intent: 'moderate_member',
     args: { member_name: 'Ahmed', operation: 'timeout', reason: 'No reason provided', duration_seconds: 900 }
   });
+  assert.deepEqual(parseFastIntent('timeout Ahmed for 3s'), {
+    intent: 'moderate_member',
+    args: { member_name: 'Ahmed', operation: 'timeout', reason: 'No reason provided', duration_seconds: 3 }
+  });
+  assert.deepEqual(parseFastIntent('mute Ahmed for 3s because spam'), {
+    intent: 'moderate_member',
+    args: { member_name: 'Ahmed', operation: 'timeout', reason: 'spam', duration_seconds: 3 }
+  });
+  assert.deepEqual(parseFastIntent('mute Ahmed for 3s spamming'), {
+    intent: 'moderate_member',
+    args: { member_name: 'Ahmed', operation: 'timeout', reason: 'spamming', duration_seconds: 3 }
+  });
+  assert.deepEqual(parseFastIntent('mute Ahmed for 1w'), {
+    intent: 'moderate_member',
+    args: { member_name: 'Ahmed', operation: 'timeout', reason: 'No reason provided', duration_seconds: 604_800 }
+  });
+  assert.equal(parseFastIntent('mute Ahmed for 1mo'), null);
+  assert.equal(parseFastIntent('mute Ahmed for 1y'), null);
+  assert.equal(parseFastIntent('mute Ahmed for 0s'), null);
 });
 
 test('moderation fast path parses Egyptian Arabic', () => {

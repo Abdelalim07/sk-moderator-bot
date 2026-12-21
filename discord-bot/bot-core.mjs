@@ -8,6 +8,7 @@ import { normalizePlayerName, isValidTrackerName, extractVerifiedGameLink } from
 import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { createCommunityManager, formatVoiceDuration } from './community.mjs';
+import { parseDuration, parseDurationPrefix, extractDuration } from './duration.mjs';
 import { parsePurgeArguments, purgeMessages, MAX_PURGE_COUNT } from './purge.mjs';
 import { createBotPrefixInvocation } from './invocation.mjs';
 import { scheduleResponseCleanup } from './response-cleanup.mjs';
@@ -65,7 +66,7 @@ const slashCommands = [
   new SlashCommandBuilder().setName('ban').setDescription('Ban a member').addUserOption(option => option.setName('user').setDescription('Member to ban').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('unban').setDescription('Unban a user ID').addStringOption(option => option.setName('user_id').setDescription('User ID').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('kick').setDescription('Kick a member').addUserOption(option => option.setName('user').setDescription('Member to kick').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason')),
-  new SlashCommandBuilder().setName('mute').setDescription('Timeout a member').addUserOption(option => option.setName('user').setDescription('Member to mute').setRequired(true)).addIntegerOption(option => option.setName('minutes').setDescription('Minutes').setMinValue(1).setMaxValue(40320)).addStringOption(option => option.setName('reason').setDescription('Reason')),
+  new SlashCommandBuilder().setName('mute').setDescription('Timeout a member').addUserOption(option => option.setName('user').setDescription('Member to mute').setRequired(true)).addStringOption(option => option.setName('duration').setDescription('3s, 10m, 2h, 1d, 1w, 1mo, 1y; a bare number means minutes').setMaxLength(40)).addStringOption(option => option.setName('reason').setDescription('Reason')),
   new SlashCommandBuilder().setName('unmute').setDescription('Remove a timeout').addUserOption(option => option.setName('user').setDescription('Member to unmute').setRequired(true)),
   new SlashCommandBuilder().setName('warn').setDescription('Warn a member').addUserOption(option => option.setName('user').setDescription('Member to warn').setRequired(true)).addStringOption(option => option.setName('reason').setDescription('Reason').setRequired(true)),
   new SlashCommandBuilder().setName('warnings').setDescription('Show a member warning history').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)),
@@ -74,7 +75,7 @@ const slashCommands = [
   purgeSlashCommand,
   new SlashCommandBuilder().setName('lock').setDescription('Lock the current channel'),
   new SlashCommandBuilder().setName('unlock').setDescription('Unlock the current channel'),
-  new SlashCommandBuilder().setName('slowmode').setDescription('Set channel slowmode').addIntegerOption(option => option.setName('seconds').setDescription('0-21600 seconds').setMinValue(0).setMaxValue(21600)),
+  new SlashCommandBuilder().setName('slowmode').setDescription('Set channel slowmode').addStringOption(option => option.setName('duration').setDescription('0 to disable; supports s/m/h/d/w/mo/y (bare number means seconds)').setMaxLength(40)),
   new SlashCommandBuilder().setName('nick').setDescription('Change a member nickname').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addStringOption(option => option.setName('nickname').setDescription('New nickname')),
   new SlashCommandBuilder().setName('role').setDescription('Add, remove or toggle a role').addStringOption(option => option.setName('action').setDescription('Action').setRequired(true).addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' }, { name: 'Toggle', value: 'toggle' })).addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addRoleOption(option => option.setName('role').setDescription('Role').setRequired(true)),
   new SlashCommandBuilder().setName('move').setDescription('Move a member to a voice channel').addUserOption(option => option.setName('user').setDescription('Member').setRequired(true)).addChannelOption(option => option.setName('channel').setDescription('Voice channel').setRequired(true)),
@@ -193,7 +194,7 @@ const commandHelp = {
   ban: { summary: 'Ban a server member.', usage: 'ban @user [reason]', access: 'Moderator; hierarchy enforced', example: '!ban @user repeated spam' },
   unban: { summary: 'Remove a ban using the Discord user ID.', usage: 'unban <user-id> [reason]', access: 'Moderator', example: '!unban 123456789012345678 appeal accepted' },
   kick: { summary: 'Remove a member from the server.', usage: 'kick @user [reason]', access: 'Moderator; hierarchy enforced', example: '!kick @user disruption' },
-  mute: { summary: 'Apply a Discord timeout.', usage: 'mute @user <minutes> [reason]', access: 'Moderator; hierarchy enforced', example: '!mute @user 15 flooding' },
+  mute: { summary: 'Apply a Discord timeout using s, m, h, d, w, mo or y. A bare number means minutes.', usage: 'mute @user <duration> [reason]', access: 'Moderator; hierarchy enforced', example: '!mute @user 3s spamming' },
   unmute: { summary: 'Remove an active timeout.', usage: 'unmute @user', access: 'Moderator; hierarchy enforced', example: '!unmute @user' },
   warn: { summary: 'Persist a warning and attempt a DM notice.', usage: 'warn @user <reason>', access: 'Moderator', example: '!warn @user Keep chat respectful' },
   warnings: { summary: 'Show a member warning history.', usage: 'warnings @user', access: 'Moderator', example: '!warnings @user' },
@@ -201,7 +202,7 @@ const commandHelp = {
   clear: { summary: 'Delete up to 1,000 recent messages.', usage: 'clear <1-1000> | clear msg <1-1000>', access: 'Moderator', example: '!clear 1000' },
   lock: { summary: 'Disable sending messages in the current channel.', usage: 'lock', access: 'Moderator', example: '!lock' },
   unlock: { summary: 'Restore sending messages in the current channel.', usage: 'unlock', access: 'Moderator', example: '!unlock' },
-  slowmode: { summary: 'Set the channel slowmode in seconds.', usage: 'slowmode <0-21600>', access: 'Moderator', example: '!slowmode 5' },
+  slowmode: { summary: 'Set channel slowmode using s, m, h, d, w, mo or y. A bare number means seconds; 0 disables slowmode.', usage: 'slowmode <duration>', access: 'Moderator', example: '!slowmode 5s' },
   nick: { summary: 'Change or clear a member nickname.', usage: 'nick @user [new name]', access: 'Moderator; hierarchy enforced', example: '!nick @user Pilot' },
   role: { summary: 'Apply a batch of add, remove and toggle role operations.', usage: 'role @user +Role -Role RoleToToggle', access: 'Moderator or Administrator; bot and actor hierarchy enforced', example: '!role @user +Verified -Muted Veteran' },
   give: { summary: 'Alias for the role command.', usage: 'give @user +Role -Role', access: 'Moderator or Administrator; role policy enforced', example: '!give @user +Verified' },
@@ -535,7 +536,7 @@ async function interactionAsMessage(interaction, actorMember) {
   let args = [];
   if (name === 'help') args = [options.getString('command') || ''];
   if (['ban', 'kick', 'warn'].includes(name)) args = [targetMember?.id, options.getString('reason') || 'No reason provided'];
-  else if (name === 'mute') args = [targetMember?.id, options.getInteger('minutes') || 10, options.getString('reason') || 'No reason provided'];
+  else if (name === 'mute') args = [targetMember?.id, options.getString('duration') || '10m', options.getString('reason') || 'No reason provided'];
   else if (name === 'unban') args = [options.getString('user_id'), options.getString('reason') || 'No reason provided'];
   else if (['unmute', 'warnings'].includes(name)) args = [targetMember?.id];
   else if (name === 'removewarn') args = [targetMember?.id, options.getInteger('number')];
@@ -551,7 +552,7 @@ async function interactionAsMessage(interaction, actorMember) {
   else if (name === 'leaderboard') args = [options.getString('type') || 'chat', options.getString('period') || 'week', options.getInteger('count') || 10];
   else if (name === 'remindme') args = [options.getString('time') || '', options.getString('reminder') || ''];
   else if (name === 'afk') args = [options.getString('reason') || ''];
-  else if (name === 'slowmode') args = [options.getInteger('seconds') ?? 0];
+  else if (name === 'slowmode') args = [options.getString('duration') ?? '0'];
   else if (name === 'nick') args = [targetMember?.id, options.getString('nickname') || ''];
   else if (name === 'role') args = [options.getString('action'), targetMember?.id, role ? '<@&' + role.id + '>' : ''];
   else if (name === 'move') args = [targetMember?.id];
@@ -885,9 +886,40 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
     const roleActionOffset = cmd.name === 'role' && ['add', 'remove', 'del', 'toggle'].includes(String(cmd.args[0] || '').toLowerCase()) ? 1 : 0;
     const member = await target(message, cmd.args[roleActionOffset]);
-    if (cmd.name === 'ban') return punish(message, config, 'ban', 'ban', member, why(cmd.args), () => member.ban({ reason: why(cmd.args) }));
+    if (cmd.name === 'ban') {
+      const reason = why(cmd.args);
+      if (reason && extractDuration(reason)) {
+        return reply(message, 'Timed bans unavailable', 'This **ban** command is permanent. A duration such as **3s** is not an expiry time. Use **mute** for a timed restriction; timed-ban expiry is not configured.', THEME.danger);
+      }
+      return punish(message, config, 'ban', 'ban', member, reason, () => member.ban({ reason }));
+    }
     if (cmd.name === 'kick') return punish(message, config, 'kick', 'kick', member, why(cmd.args), () => member.kick(why(cmd.args)));
-    if (cmd.name === 'mute') { const minutes = Math.min(40320, Math.max(1, Number(cmd.args[1]) || 10)); const reason = cmd.args.slice(2).join(' ') || 'No reason provided'; return punish(message, config, 'mute', 'muted', member, reason, () => member.timeout(minutes * 60000, reason)); }
+    if (cmd.name === 'mute') {
+      const rawDurationAndReason = cmd.args.slice(1).join(' ').trim();
+      let durationMs = 10 * 60_000;
+      let reason = 'No reason provided';
+      if (rawDurationAndReason) {
+        let parsed;
+        try {
+          parsed = parseDurationPrefix(rawDurationAndReason, {
+            defaultUnit: 'm',
+            minMs: 1_000,
+            maxMs: 28 * 24 * 60 * 60 * 1_000,
+          });
+        } catch {
+          return reply(message, 'Invalid timeout duration', 'Discord timeouts must be between **1s** and **28d**. Use s, m, h, d, w, mo or y; months and years are parsed but exceed Discord’s timeout limit.', THEME.danger);
+        }
+        if (parsed) {
+          durationMs = parsed.milliseconds;
+          reason = parsed.remainder || reason;
+        } else if (/^\d/u.test(rawDurationAndReason)) {
+          return reply(message, 'Invalid timeout duration', 'Use a duration such as **3s**, **10m**, **2h**, **1d**, **1w**, **1mo** or **1y**. A bare number means minutes.', THEME.danger);
+        } else {
+          reason = rawDurationAndReason;
+        }
+      }
+      return punish(message, config, 'mute', 'muted', member, reason, () => member.timeout(durationMs, reason));
+    }
     if (cmd.name === 'unmute') return punish(message, config, 'unmute', 'unmuted', member, 'Manual unmute', () => member.timeout(null));
     if (cmd.name === 'unban') {
       if (!cmd.args[0]) return reply(message, 'User ID required', `Use **${config.prefix}unban <user-id> [reason]**.`, 0xef4444);
@@ -967,7 +999,18 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: cmd.name, executorId: message.author.id }, { title: locked ? 'Channel locked' : 'Channel unlocked', description: '#' + message.channel.name + ' is now ' + (locked ? 'read-only' : 'open') + '.', color: locked ? 0xef4444 : 0x23a55a });
       return replyTransient(message, locked ? 'Channel locked' : 'Channel unlocked', '#' + message.channel.name + ' is now ' + (locked ? 'read-only' : 'open') + '.', locked ? 0xef4444 : 0x23a55a);
     }
-    if (cmd.name === 'slowmode') { const seconds = Math.min(21600, Math.max(0, Number(cmd.args[0]) || 0)); await message.channel.setRateLimitPerUser(seconds); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'slowmode', executorId: message.author.id, seconds }, { title: 'Slowmode updated', description: `${seconds} second(s) per user in <#${message.channel.id}>.`, color: 0x8b93ff }); return reply(message, 'Slowmode updated', `${seconds} second(s) per user.`, 0x8b93ff); }
+    if (cmd.name === 'slowmode') {
+      const rawDuration = String(cmd.args[0] ?? '0').trim() || '0';
+      let seconds;
+      try {
+        seconds = parseDuration(rawDuration, { defaultUnit: 's', minMs: 0, maxMs: 21_600_000 }) / 1_000;
+      } catch {
+        return reply(message, 'Invalid slowmode duration', 'Use **5s**, **3m**, **1h**, or **0** to disable slowmode. A bare number means seconds; maximum is 6h.', THEME.danger);
+      }
+      await message.channel.setRateLimitPerUser(seconds);
+      recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'slowmode', executorId: message.author.id, seconds }, { title: 'Slowmode updated', description: seconds + ' second(s) per user in <#' + message.channel.id + '>.', color: 0x8b93ff });
+      return reply(message, 'Slowmode updated', seconds + ' second(s) per user.', 0x8b93ff);
+    }
     if (cmd.name === 'nick') { if (!member) return reply(message, 'Target required', 'Mention a valid member.', 0xef4444); const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null); const safetyError = targetSafetyError({ actor: message.member, target: member, botMember, guildOwnerId: message.guild.ownerId, actorIsBotOwner: message.isBotOwner === true, requireBotHierarchy: true }); if (safetyError) return reply(message, 'Nickname change blocked', safetyError, 0xef4444); await member.setNickname(cmd.args.slice(1).join(' ') || null); recordAudit(message.client, { type: 'moderation', guildId: message.guild.id, action: 'nick', executorId: message.author.id, targetId: member.id }, { title: 'Nickname updated', description: `Nickname updated for <@${member.id}>.`, color: 0x23a55a }); return reply(message, 'Nickname updated', `${member.user.tag || member.user.username} has a new nickname.`, 0x23a55a); }
     if (cmd.name === 'role') {
       if (!member) return reply(message, 'Target required', 'Mention a valid member or provide a valid member ID.', 0xef4444);

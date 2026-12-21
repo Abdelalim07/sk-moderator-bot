@@ -8,6 +8,7 @@ import { executeRoleDMCampaign, normalizeRoleCampaignArguments } from './campaig
 import { resolveNamedEntity, normalizeEntityName, inferChannelName } from './names.mjs';
 import { validateCodeChangeProposal, createCodeChangePullRequest, createCodeChangeRollbackPullRequest } from './self-modify.mjs';
 import { verifyExecutedAction } from './verification.mjs';
+import { extractDuration } from '../../discord-bot/duration.mjs';
 const PLAN_ACTIONS=new Set(['create_channel','create_text_channel','manage_channel','delete_channel','delete_text_channel','set_channel_access','create_role','edit_role','delete_role','manage_member_role']);
 
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
@@ -379,7 +380,7 @@ export const AI_TOOL_ALLOWLIST = Object.freeze([
     function: {
       name: 'moderate_member',
       description: 'Prepare kicking, banning, unbanning a previously banned user, timing out or un-timing-out a member, or changing/resetting a nickname. Requires Administrator authorization, Discord permissions, role hierarchy checks, and confirmation.',
-      parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name or banned account name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'unban', 'timeout', 'remove_timeout', 'nickname', 'reset_nickname'] }, nickname: { type: 'string', maxLength: 32 }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 60, maximum: 2419200 } }, required: ['member_name', 'operation'], additionalProperties: false }
+      parameters: { type: 'object', properties: { member_name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable current server member name or banned account name; never ask for a Discord ID.' }, operation: { type: 'string', enum: ['kick', 'ban', 'unban', 'timeout', 'remove_timeout', 'nickname', 'reset_nickname'] }, nickname: { type: 'string', maxLength: 32 }, reason: { type: 'string', maxLength: 300 }, duration_seconds: { type: 'integer', minimum: 1, maximum: 2419200, description: 'Discord timeout length in seconds; accepted from 1 second up to 28 days.' } }, required: ['member_name', 'operation'], additionalProperties: false }
     }
   },
   {
@@ -864,7 +865,10 @@ async function validateAction(context, action, args, db, getFleetClient = () => 
       return { args: { memberId: member.id, memberLabel: member.displayName, operation, nickname, reason: String(args.reason || 'SK AI moderation action').slice(0, 300) }, actor, botMember, config };
     }
     const reason = String(args.reason || 'SK AI moderation action').replace(/[\r\n\u0000]/gu, ' ').slice(0, 300);
-    const durationSeconds = Number.isInteger(args.duration_seconds) ? Math.max(60, Math.min(2419200, args.duration_seconds)) : 600;
+    if (operation !== 'timeout' && (args.duration_seconds !== undefined || extractDuration(reason))) {
+      throw new Error('Only member timeouts accept a duration. Ban is permanent; timed-ban expiry is not configured.');
+    }
+    const durationSeconds = Number.isInteger(args.duration_seconds) ? Math.max(1, Math.min(2419200, args.duration_seconds)) : 600;
     return { args: { memberId: member.id, memberLabel: member.displayName, operation, reason, durationSeconds }, actor, botMember, config };
   }
 
