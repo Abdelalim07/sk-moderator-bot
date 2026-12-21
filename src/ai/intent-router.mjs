@@ -15,9 +15,42 @@ const INTENTS = Object.freeze([
   'create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr', 'execute_plan'
 ]);
 const ADVANCED = new Set(['create_self_repair_pr', 'create_code_change_pr', 'rollback_code_change_pr']);
-const SEARCH = /(?:\b(?:search(?:\s+the\s+web)?|look\s+up|research|find\s+online|latest\s+news|current\s+price|what(?:'s| is)\s+the\s+latest)\b|ابحث|دور\s+على|هات\s+آخر|آخر\s+الأخبار|اخر\s+الاخبار)/iu;
+const SEARCH = /(?:\b(?:search(?:\s+the\s+web)?|look\s+up|research|find\s+online|latest\s+news|current\s+price|what(?:'s| is)\s+the\s+latest)\b|\b(?:best|top|rank(?:ed|ing)?|recommend(?:ations?)?)\b.{0,120}\b20\d{2}\b|\b20\d{2}\b.{0,120}\b(?:best|top|rank(?:ed|ing)?|recommend(?:ations?)?)\b|ابحث|دور\s+على|هات\s+آخر|آخر\s+الأخبار|اخر\s+الاخبار)/iu;
 
 function normalize(value) { return String(value || '').normalize('NFKC').replace(/\s+/gu, ' ').trim(); }
+
+const NUMBER_WORDS = Object.freeze({ two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 });
+
+export function requestedListCount(input) {
+  const text = normalize(input);
+  const patterns = [
+    /\b(?:top|best)\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)\b/iu,
+    /\b(?:give|show|list|name|recommend)\s+(?:me\s+)?(?:the\s+)?(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)\b/iu,
+    /\b(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)\s+(?:best\s+)?(?:movies?|films?|shows?|games?|songs?|books?|ideas?|examples?|tips?|reasons?|ways?|items?|options?|places?|players?)\b/iu
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(text);
+    if (!match) continue;
+    const raw = String(match[1]).toLowerCase();
+    const count = NUMBER_WORDS[raw] || Number(raw);
+    if (Number.isInteger(count) && count >= 2 && count <= 20) return count;
+  }
+  return null;
+}
+
+export function countNumberedListItems(value) {
+  const text = String(value || '');
+  const numbered = new Set();
+  for (const match of text.matchAll(/^\s*(\d{1,2})[.)]\s+\S/gmu)) {
+    const number = Number(match[1]);
+    if (number >= 1 && number <= 20) numbered.add(number);
+  }
+  let numberedCount = 0;
+  while (numbered.has(numberedCount + 1)) numberedCount += 1;
+  const bulletCount = text.split(/\r?\n/u).filter(line => /^\s*(?:[-*•])\s+\S/u.test(line)).length;
+  return Math.max(numberedCount, bulletCount);
+}
+
 function parseDuration(value) {
   const match = /(?:^|\s)(\d{1,5})\s*(s|sec(?:ond)?s?|m|min(?:ute)?s?|h|hours?|d|days?|ثواني?|دقائق?|دقيقة|ساعات?|ساعة|أيام?|يوم)(?=\s|$)/iu.exec(value);
   if (!match) return null;

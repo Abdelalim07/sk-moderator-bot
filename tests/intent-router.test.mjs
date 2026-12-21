@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseFastIntent, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
-  buildIntentCatalog, parseStructuredIntentText, selectReasoningEffort
+  buildIntentCatalog, classifyAssistantTask, parseStructuredIntentText, requestedListCount, countNumberedListItems, selectReasoningEffort
 } from '../src/ai/intent-router.mjs';
 
 test('public-chat fast path handles owner phrasing and Arabic toggle language', () => {
@@ -39,9 +39,24 @@ test('ordinary remember/forget chat is not mistaken for server-memory administra
   assert.equal(isLikelyAdminIntent('forget the guild setting'), true);
   assert.equal(isLikelyAdminIntent('\u0635\u062d\u0629 \u0627\u0644\u0628\u0648\u062a'), true);
 });
-test('search classification does not send common search phrasing to the admin router', () => {
+test('search classification routes year-specific top rankings to verified research', () => {
   assert.equal(isSearchIntent('search the web for Starblast updates'), true);
   assert.equal(extractSearchQuery('search the web for Starblast updates'), 'Starblast updates');
+  const query = 'Best 10 movies of the 2026 year?';
+  assert.equal(isSearchIntent(query), true);
+  assert.equal(classifyAssistantTask(query), 'research');
+  assert.equal(extractSearchQuery(query), query);
+});
+
+test('explicit list counts and returned list lengths are detected without treating years as list items', () => {
+  assert.equal(requestedListCount('Best 10 movies of the 2026 year?'), 10);
+  assert.equal(requestedListCount('Give me five Starblast tips'), 5);
+  assert.equal(requestedListCount('List 3 reasons to upgrade'), 3);
+  assert.equal(requestedListCount('Best 1 movie'), null);
+  assert.equal(requestedListCount('Tell me about the 2026 movie year'), null);
+  assert.equal(countNumberedListItems('1. First\n2. Second\n3. Third'), 3);
+  assert.equal(countNumberedListItems('1. First\n3. Third'), 1);
+  assert.equal(countNumberedListItems('- First\n- Second\n- Third'), 3);
 });
 
 test('adaptive reasoning keeps short everyday chats fast and deeper tasks deliberate', () => {
