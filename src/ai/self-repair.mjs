@@ -155,6 +155,36 @@ function privateOptions(interaction) {
   return interaction.inGuild?.() ? { ephemeral: true } : {};
 }
 
+
+function diagnoseProviderFailure(error, router) {
+  const message = String(error?.message || '');
+  if (!/All configured AI providers failed:/iu.test(message)) return null;
+  const authenticationFailure = /authentication|unauthorized|HTTP 401|HTTP 403/iu.test(message);
+  const circuitOpen = /circuit breaker|circuit_open/iu.test(message);
+  if (!authenticationFailure && !circuitOpen) return null;
+
+  let healthSummary = '';
+  try {
+    const providers = router?.getHealthSnapshot?.()?.providers || {};
+    healthSummary = Object.entries(providers).slice(0, 4).map(([name, state]) =>
+      name + ': ' + String(state?.circuit || 'UNKNOWN') +
+      (state?.hardBlockedReason ? ' (blocked: ' + String(state.hardBlockedReason).slice(0, 32) + ')' : '')
+    ).join(' | ');
+  } catch {}
+
+  const lines = [
+    '**AI provider diagnosis — no code patch is appropriate for this incident.**',
+    authenticationFailure
+      ? 'The stored failure indicates that an AI provider previously rejected its credentials. The circuit breaker then kept excluding it, so this Fix action could not use that same provider to generate a patch.'
+      : 'The configured AI providers are currently excluded by their circuit breakers. This is a provider-health incident, not evidence of a source-code defect.',
+    'Check the Wispbyte environment variables: **GROQ_API_KEY** (and **SK_AI_GROQ_ZDR_CONFIRMED=true** when Groq is enabled), plus **CLOUDFLARE_API_TOKEN** and **CLOUDFLARE_ACCOUNT_ID** for Cloudflare.',
+    'Do not paste API keys into Discord or chat. After correcting any values, restart the bot once. The updated provider recovery path performs one controlled authentication probe after restart; a still-invalid credential is blocked again.',
+    healthSummary ? '**Current provider health:** ' + healthSummary : '',
+    'No GitHub PR, merge, deployment, or Discord moderation action was performed.'
+  ].filter(Boolean);
+  return { diagnosticOnly: true, message: lines.join('\n') };
+}
+
 function selfRepairUserMessage(error) {
   const classification = classifyRecoveryFailure(error);
   if (classification.category === 'capacity_exhausted') {
@@ -323,10 +353,12 @@ export function createSelfRepairService({
 
   async function diagnoseError({ guild, actorId, fingerprint }) {
     requireOwner(guild, actorId);
-    const token = githubToken(env);
     const error = store.getError(fingerprint);
     if (!error) throw new Error('The selected runtime error record is unavailable.');
     if (error.occurrenceCount < SELF_REPAIR_REPEAT_THRESHOLD) throw new Error('This error has not reached the repeat threshold.');
+    const providerDiagnosis = diagnoseProviderFailure(error, router);
+    if (providerDiagnosis) return providerDiagnosis;
+    const token = githubToken(env);
     const paths = sourcePathsFromStack(error.stack);
     if (!paths.length) throw new Error('The sanitized stack does not identify an approved source file. No speculative patch was created.');
     const files = [];
@@ -584,6 +616,14 @@ export function createSelfRepairService({
     try {
       if (action === 'fix') {
         const result = await requestRepair({ guild, actorId: interaction.user.id, fingerprint: id });
+        if (result.diagnosticOnly) {
+          await interaction.editReply({
+            content: result.message,
+            components: [],
+            allowedMentions: { parse: [] }
+          });
+          return true;
+        }
         if (result.queued) {
           await interaction.editReply({
             content: 'The repair request was safely queued because AI capacity is temporarily unavailable. It will retry automatically when a provider becomes eligible. No patch, Discord action, merge or deployment has occurred.',
@@ -643,12 +683,16 @@ export function createSelfRepairService({
         if (record.occurrenceCount < SELF_REPAIR_REPEAT_THRESHOLD ||
             !store.shouldNotify(record.fingerprint, guild.id, record.occurrenceCount)) continue;
         try {
+          const providerIncident = record.source === 'ai-intent-fallback' &&
+            /All configured AI providers failed:/iu.test(record.message);
           const owner = await client.users.fetch(String(guild.ownerId));
           await owner.send({
             embeds: [new EmbedBuilder()
               .setAuthor({ name: 'SK  /  SELF-REPAIR MONITOR' })
-              .setTitle('Repeated Runtime Error')
-              .setDescription('The same sanitized runtime error occurred ' + record.occurrenceCount + ' times. A guarded repair is ready to be requested.')
+              .setTitle(providerIncident ? 'AI Provider Failure' : 'Repeated Runtime Error')
+              .setDescription(providerIncident
+                ? 'Repeated AI provider failures were detected. Run a provider diagnosis; this may be a configuration or recovery-state issue, not a code defect.'
+                : 'The same sanitized runtime error occurred ' + record.occurrenceCount + ' times. A guarded repair is ready to be requested.')
               .addFields(
                 { name: 'ERROR', value: record.name.slice(0, 100), inline: true },
                 { name: 'SOURCE', value: record.source.slice(0, 100), inline: true },
@@ -660,7 +704,7 @@ export function createSelfRepairService({
             components: [new ActionRowBuilder().addComponents(
               new ButtonBuilder()
                 .setCustomId('sk-repair-fix:' + guild.id + ':' + record.fingerprint)
-                .setLabel('Fix')
+                .setLabel(providerIncident ? 'Diagnose' : 'Fix')
                 .setStyle(ButtonStyle.Primary)
             )],
             allowedMentions: { parse: [] }
