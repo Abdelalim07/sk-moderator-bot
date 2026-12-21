@@ -443,6 +443,16 @@ test('pending actions are requester-bound, guild-bound, expiring and one-time', 
   assert.equal(expired.ok, false);
 });
 
+test('timeout confirmation displays its exact duration, separately from confirmation expiry', () => {
+  const pending = createPendingAction({
+    guildId: 'guild-timeout',
+    requesterId: 'user-timeout',
+    action: 'moderate_member',
+    args: { operation: 'timeout', memberId: '12345678901234567', memberLabel: 'NARTAX', durationSeconds: 2, reason: 'testing' }
+  });
+  assert.equal(pending.description, 'timeout member NARTAX for 2 seconds');
+});
+
 test('pending actions can only be cancelled by their original requester', () => {
   const pending = createPendingAction({ guildId: 'guild-3', requesterId: 'user-4', action: 'create_text_channel', args: { name: 'test-room' } });
   assert.equal(cancelPendingAction({ id: pending.id, guildId: 'guild-3', requesterId: 'other' }), false);
