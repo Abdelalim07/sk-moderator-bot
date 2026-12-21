@@ -206,3 +206,65 @@ test('owner development creates a repair/* PR to master, verifies CI, and never 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test('Fix on a provider circuit incident returns local diagnostics without AI or GitHub calls', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-self-repair-provider-diagnosis-'));
+  const guild = { id: '123456789012345678', ownerId: '987654321098765432' };
+  let aiCalls = 0;
+  let githubCalls = 0;
+  const replies = [];
+  const client = new EventEmitter();
+  client.guilds = { cache: new Map([[guild.id, guild]]) };
+  client.users = { fetch: async () => ({ send: async () => {} }) };
+  const router = {
+    async complete() {
+      aiCalls += 1;
+      throw new Error('The provider router must not be called for a provider-auth diagnosis.');
+    },
+    getHealthSnapshot() {
+      return {
+        providers: {
+          groq: { circuit: 'OPEN', hardBlockedReason: 'authentication' },
+          cloudflare: { circuit: 'OPEN' }
+        }
+      };
+    }
+  };
+  const service = createSelfRepairService({
+    client,
+    dataRoot: directory,
+    router,
+    env: {},
+    fetchImpl: async () => {
+      githubCalls += 1;
+      throw new Error('GitHub must not be called for a provider-auth diagnosis.');
+    }
+  });
+
+  try {
+    const error = new Error('All configured AI providers failed: groq circuit_open: Provider excluded by its circuit breaker (last failure: authentication).');
+    let record = null;
+    for (let i = 0; i < 5; i += 1) {
+      record = service.store.recordError(error, { source: 'ai-intent-fallback', guildId: guild.id });
+    }
+    await service.handleInteraction({
+      customId: 'sk-repair-fix:' + guild.id + ':' + record.fingerprint,
+      guild: null,
+      user: { id: guild.ownerId },
+      inGuild: () => true,
+      deferReply: async () => {},
+      editReply: async payload => replies.push(payload)
+    });
+
+    assert.equal(aiCalls, 0);
+    assert.equal(githubCalls, 0);
+    assert.match(replies.at(-1).content, /AI provider diagnosis/i);
+    assert.match(replies.at(-1).content, /GROQ_API_KEY/u);
+    assert.match(replies.at(-1).content, /CLOUDFLARE_API_TOKEN/u);
+    assert.match(replies.at(-1).content, /No GitHub PR, merge, deployment/u);
+  } finally {
+    service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

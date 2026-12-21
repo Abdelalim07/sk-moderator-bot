@@ -734,7 +734,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       }
     }
   });
-  providerHealth.restore(persistedProviderHealth);
+  providerHealth.restore(persistedProviderHealth, { probeAuthenticationBlocks: true });
   const providerBuckets = new Map(['anthropic', 'groq', 'cloudflare'].map(provider => [
     provider,
     createTokenBucket({
@@ -1293,12 +1293,17 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       const eligible = provider => {
         const gate = providerHealth.canAttempt(provider);
         if (gate.allowed) return true;
+        const blockedBy = String(gate.reason || '');
         failures.push({
           provider,
-          category: gate.reason || 'circuit_open',
+          category: 'circuit_open',
+          blockedBy: blockedBy || null,
           status: null,
-          code: null,
-          message: 'Provider excluded by its circuit breaker.',
+          code: 'ERR_PROVIDER_CIRCUIT_OPEN',
+          retryAt: Number.isFinite(Number(gate.retryAt)) ? Number(gate.retryAt) : null,
+          message: blockedBy === 'probe_in_flight'
+            ? 'A controlled provider recovery probe is already in progress.'
+            : 'Provider excluded by its circuit breaker' + (blockedBy ? ' (last failure: ' + blockedBy + ')' : '') + '.',
           attempts: 0,
           retryable: true
         });
@@ -1385,15 +1390,17 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         : (excludedProviders.size ? 'No alternate AI provider is available.' : 'No configured AI provider is eligible.'));
       aggregate.code = 'ERR_ALL_PROVIDERS_FAILED';
       aggregate.providerFailures = failures;
-      aggregate.failureCategory = failures.length && failures.every(item => item.category === 'quota_exhausted')
-        ? 'quota_exhausted'
-        : failures.length && failures.every(item => item.category === 'authentication')
-          ? 'authentication'
-          : failures.length && failures.every(item => item.category === 'rate_limit')
-            ? 'rate_limit'
-            : failures.some(item => item.category === 'timeout' || item.category === 'network')
-              ? 'connectivity'
-              : 'provider_unavailable';
+      aggregate.failureCategory = failures.length && failures.every(item => item.category === 'circuit_open')
+        ? 'provider_circuit_open'
+        : failures.length && failures.every(item => item.category === 'quota_exhausted')
+          ? 'quota_exhausted'
+          : failures.length && failures.every(item => item.category === 'authentication')
+            ? 'authentication'
+            : failures.length && failures.every(item => item.category === 'rate_limit')
+              ? 'rate_limit'
+              : failures.some(item => item.category === 'timeout' || item.category === 'network')
+                ? 'connectivity'
+                : 'provider_unavailable';
       const retryTimes = failures.map(item => Number(item.retryAt)).filter(value => Number.isFinite(value) && value > Date.now());
       if (retryTimes.length) aggregate.retryAt = Math.min(...retryTimes);
       aggregate.userSafe = true;
