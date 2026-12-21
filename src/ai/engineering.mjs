@@ -298,18 +298,27 @@ export function createProviderHealth({
   maxCooldownMs = 120_000,
   latencySampleCapacity = 512,
   now = Date.now,
-  onChange = null
+  onChange = null,
+  probeTimeoutMs = 35_000
 } = {}) {
   const scoreWeights = validateWeights(weights);
   const providers = new Map();
   const incidents = new Map();
+  const probeWaiters = new Map();
+  const boundedProbeTimeoutMs = Math.max(1_000, Math.min(120_000, Math.trunc(Number(probeTimeoutMs) || 35_000)));
   let incidentSequence = 0;
   let recoveryDurationTotalMs = 0;
   let recoveryCount = 0;
 
   function notifyChanged() {
-    if (typeof onChange !== 'function') return;
-    try { onChange(snapshot()); } catch {}
+    if (typeof onChange === 'function') {
+      try { onChange(snapshot()); } catch {}
+    }
+    for (const [provider, waiters] of [...probeWaiters.entries()]) {
+      const state = providers.get(provider);
+      if (state?.probeInFlight) continue;
+      for (const waiter of [...waiters]) waiter.finish(true);
+    }
   }
 
   function stateFor(provider) {
@@ -332,6 +341,7 @@ export function createProviderHealth({
         openUntil: 0,
         openCount: 0,
         probeInFlight: false,
+        probeStartedAt: null,
         hardBlockedReason: null,
         anomaly: createRobustAnomalyDetector()
       };
@@ -419,6 +429,7 @@ export function createProviderHealth({
         state.openUntil = 0;
         state.openCount = 0;
         state.probeInFlight = false;
+        state.probeStartedAt = null;
         state.hardBlockedReason = null;
       }
       closeIncidents(String(provider), timestamp);
@@ -441,9 +452,9 @@ export function createProviderHealth({
         state.openUntil = state.hardBlockedReason
           ? Number.POSITIVE_INFINITY
           : timestamp + Math.min(maxCooldownMs, cooldownMs * (2 ** Math.max(0, state.openCount - 1)));
-        state.probeInFlight = false;
-      } else {
-        state.probeInFlight = false;
+        // Keep the half-open lease held until runProvider's finally block.
+        // A transient first-attempt failure can still be retried by this same
+        // request; other requests must wait for that complete probe outcome.
       }
     }
     notifyChanged();
@@ -452,18 +463,66 @@ export function createProviderHealth({
 
   function canAttempt(provider, at = now()) {
     const state = stateFor(provider);
-    if (state.hardBlockedReason) return { allowed: false, state: state.circuit, reason: state.hardBlockedReason };
     const timestamp = Number(at);
+    if (state.probeInFlight) {
+      const probeAge = timestamp - Number(state.probeStartedAt);
+      if (Number.isFinite(probeAge) && probeAge >= boundedProbeTimeoutMs) {
+        // A request that outlives its bounded provider timeout must not leave
+        // the circuit permanently busy. Expire the lease and cool the circuit.
+        state.probeInFlight = false;
+        state.probeStartedAt = null;
+        if (!state.hardBlockedReason) {
+          state.openCount += 1;
+          state.circuit = 'OPEN';
+          state.openedAt = timestamp;
+          state.openUntil = timestamp + Math.min(maxCooldownMs, cooldownMs * (2 ** Math.max(0, state.openCount - 1)));
+          addIncident(String(provider), 'probe_lease_timeout', null, 'high', timestamp);
+        }
+        notifyChanged();
+      } else if (!state.hardBlockedReason) {
+        return { allowed: false, state: state.circuit, reason: 'probe_in_flight' };
+      }
+    }
+    if (state.hardBlockedReason) return { allowed: false, state: state.circuit, reason: state.hardBlockedReason };
     if (state.circuit === 'OPEN') {
       if (timestamp < state.openUntil) return { allowed: false, state: 'OPEN', retryAt: state.openUntil };
       state.circuit = 'HALF_OPEN';
     }
     if (state.circuit === 'HALF_OPEN') {
-      if (state.probeInFlight) return { allowed: false, state: 'HALF_OPEN', reason: 'probe_in_flight' };
       state.probeInFlight = true;
+      state.probeStartedAt = timestamp;
       notifyChanged();
     }
     return { allowed: true, state: state.circuit };
+  }
+
+  function waitForProbe(provider, timeoutMs = 15_000) {
+    const key = String(provider);
+    const state = stateFor(key);
+    if (!state.probeInFlight) return Promise.resolve(true);
+    const timeout = Math.max(0, Math.min(60_000, Math.trunc(Number(timeoutMs) || 0)));
+    if (timeout === 0) return Promise.resolve(false);
+    return new Promise(resolve => {
+      let waiters = probeWaiters.get(key);
+      if (!waiters) {
+        waiters = new Set();
+        probeWaiters.set(key, waiters);
+      }
+      const waiter = {
+        timer: null,
+        finish(settled) {
+          if (!waiters.has(waiter)) return;
+          waiters.delete(waiter);
+          if (!waiters.size) probeWaiters.delete(key);
+          if (waiter.timer) clearTimeout(waiter.timer);
+          resolve(Boolean(settled));
+        }
+      };
+      waiters.add(waiter);
+      waiter.timer = setTimeout(() => waiter.finish(false), timeout);
+      // Recheck after registration; no probe completion may be missed.
+      if (!stateFor(key).probeInFlight) waiter.finish(true);
+    });
   }
 
   function score(provider, { quotaHeadroom = 1, costEfficiency = 1, taskAffinity = 0.5 } = {}) {
@@ -567,8 +626,9 @@ export function createProviderHealth({
       } else if (state.circuit === 'OPEN' && state.openUntil <= Number(now())) {
         state.circuit = 'HALF_OPEN';
       }
-      // A probe lease is process-local. A restart expires the old lease and permits one new probe.
+      // Probe leases are process-local and never restored across restarts.
       state.probeInFlight = false;
+      state.probeStartedAt = null;
     }
     incidents.clear();
     for (const item of (Array.isArray(saved.incidents) ? saved.incidents : []).slice(-100)) {
@@ -596,8 +656,9 @@ export function createProviderHealth({
 
   function cancelAttempt(provider) {
     const state = stateFor(provider);
-    if (state.circuit === 'HALF_OPEN' && state.probeInFlight) {
+    if (state.probeInFlight) {
       state.probeInFlight = false;
+      state.probeStartedAt = null;
       notifyChanged();
     }
     return true;
@@ -605,6 +666,7 @@ export function createProviderHealth({
 
   return {
     canAttempt,
+    waitForProbe,
     restore,
     cancelAttempt,
     score,

@@ -12,7 +12,7 @@ import { AI_TOOL_ALLOWLIST, createToolExecutor, executeConfirmedAction } from '.
 import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { inferRoleDMCampaignIntent } from './campaigns.mjs';
-import { buildIntentCatalog, classifyAssistantTask, countNumberedListItems, extractSearchQuery, isLikelyAdminIntent, isSearchIntent, parseFastIntent, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, selectReasoningEffort } from './intent-router.mjs';
+import { buildIntentCatalog, classifyAssistantTask, countNumberedListItems, extractSearchQuery, isLikelyAdminIntent, isSearchIntent, isTimedBanRequest, parseFastIntent, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, selectReasoningEffort } from './intent-router.mjs';
 import { verifyExecutedAction, reconcileUnknownActionRuns } from './verification.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
 import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engineering.mjs';
@@ -655,6 +655,11 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       const code = error?.code ?? error?.rawError?.code ?? null;
       return code === null || code === undefined ? '' : ' (code ' + String(code).slice(0, 48) + ')';
     };
+    if (isTimedBanRequest(clean)) {
+      const answer = 'Not done — a Discord ban is permanent; it cannot expire after 3 seconds. Use a timeout for a temporary restriction (for example, “bot timeout Gucci 3s”). A separate direct message must be requested separately. No moderation or DM action was executed.';
+      saveTurn(answer);
+      return { content: answer, pendingAction: null, provider: null };
+    }
     const notDone = error => {
       const message = String(error?.message || 'The request could not be completed.').replace(/[\r\n]+/gu, ' ').slice(0, 420);
       const uncertain = error?.code === 'ERR_POST_ACTION_VERIFICATION_FAILED';

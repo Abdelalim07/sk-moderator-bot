@@ -12,6 +12,8 @@ import { createPendingAction, confirmPendingAction, cancelPendingAction } from '
 import { validatePublicHttpsUrl } from '../src/ai/search.mjs';
 import { createProviderRouter, isHardTurnForAnthropic, normalizePromptGuardOutput, normalizeLlamaGuardOutput, hasStrongPromptInjectionSignal } from '../src/ai/providers.mjs';
 import { randomUUID } from 'node:crypto';
+import { createProviderHealth } from '../src/ai/engineering.mjs';
+import { isTimedBanRequest } from '../src/ai/intent-router.mjs';
 import { AI_TOOL_ALLOWLIST, createToolExecutor as createToolExecutorImpl, executeConfirmedAction as executeConfirmedActionImpl } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
 import { resolveMemberByName } from '../src/ai/tools.mjs';
@@ -3908,4 +3910,85 @@ test('Cloudflare direct Llama Guard fallback rejects unsafe output and never tre
     const unknown = await router.classifyUntrusted('Another ordinary page.');
     assert.equal(unknown.signal, 'unverified');
   });
+});
+
+
+test('concurrent AI turns wait for the complete half-open Groq probe and then continue', async () => {
+  await withDatabase(async db => {
+    const config = {
+      groqKey: 'mock-groq-key',
+      groqModel: 'openai/gpt-oss-120b',
+      cloudflareAccountId: '',
+      cloudflareToken: '',
+      cloudflareModel: '',
+      anthropicKey: '',
+      maxOutputTokens: 80,
+      groqDailyLimit: 900,
+      groqTpmLimit: 7200,
+      cfDailyNeuronLimit: 9000,
+      cfInputNeuronsPerMillion: 18182,
+      cfOutputNeuronsPerMillion: 27273,
+      requestTimeoutMs: 1_000,
+      providerCircuitFailureThreshold: 1,
+      providerCircuitCooldownMs: 1_000,
+      providerCircuitMaxCooldownMs: 4_000
+    };
+
+    const seedTime = Date.now() - 5_000;
+    const savedHealth = createProviderHealth({
+      failureThreshold: 1,
+      cooldownMs: 1_000,
+      maxCooldownMs: 4_000,
+      now: () => seedTime
+    });
+    savedHealth.recordFailure('groq', 20, { category: 'transient_http', status: 503 }, seedTime);
+    db.setProviderHealthSnapshot(savedHealth.snapshot());
+
+    let groqCalls = 0;
+    let releaseRetry;
+    let markRetryStarted;
+    const retryGate = new Promise(resolve => { releaseRetry = resolve; });
+    const retryStarted = new Promise(resolve => { markRetryStarted = resolve; });
+    const success = text => Response.json({
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: text } }],
+      usage: { prompt_tokens: 40, completion_tokens: 12 }
+    });
+
+    const router = createProviderRouter({
+      config,
+      db,
+      random: () => 0,
+      sleepImpl: async () => {
+        markRetryStarted();
+        await retryGate;
+      },
+      fetchImpl: async url => {
+        assert.match(String(url), /api\.groq\.com/u);
+        groqCalls += 1;
+        if (groqCalls === 1) return Response.json({ error: { message: 'temporary probe failure' } }, { status: 503 });
+        return success(groqCalls === 2 ? 'probe recovered' : 'queued request completed');
+      }
+    });
+
+    const first = router.complete([{ role: 'user', content: 'first request' }], []);
+    await retryStarted;
+    const second = router.complete([{ role: 'user', content: 'ban Gucci' }], []);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    releaseRetry();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    assert.equal(firstResult.provider, 'groq');
+    assert.equal(firstResult.choices[0].message.content, 'probe recovered');
+    assert.equal(secondResult.provider, 'groq');
+    assert.equal(secondResult.choices[0].message.content, 'queued request completed');
+    assert.equal(groqCalls, 3, 'the second turn starts only after the original recovery retry completes');
+  });
+});
+
+test('timed Discord bans are detected before AI routing while separate delayed messages are not misclassified', () => {
+  assert.equal(isTimedBanRequest('bot ban gucci 3s and send in his dm test'), true);
+  assert.equal(isTimedBanRequest('please ban Gucci for 3 seconds'), true);
+  assert.equal(isTimedBanRequest('bot ban Gucci and send him a DM in 3s'), false);
+  assert.equal(isTimedBanRequest('bot timeout Gucci 3s'), false);
+  assert.equal(isTimedBanRequest('bot ban Gucci permanently'), false);
 });

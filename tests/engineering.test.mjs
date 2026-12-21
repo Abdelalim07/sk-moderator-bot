@@ -348,3 +348,53 @@ test('persisted authentication hard-block allows one controlled probe after rest
     reason: 'authentication'
   });
 });
+
+
+test('provider probe waiters remain queued through a retryable failure until the full probe is released', async () => {
+  let now = 1_000;
+  const health = createProviderHealth({
+    failureThreshold: 1,
+    cooldownMs: 1_000,
+    maxCooldownMs: 4_000,
+    probeTimeoutMs: 5_000,
+    now: () => now
+  });
+  health.recordFailure('groq', 20, { category: 'transient_http', status: 503 }, now);
+  now += 1_001;
+  assert.deepEqual(health.canAttempt('groq', now), { allowed: true, state: 'HALF_OPEN' });
+
+  const waiting = health.waitForProbe('groq', 250);
+  now += 1;
+  health.recordFailure('groq', 20, { category: 'transient_http', status: 503 }, now);
+  assert.deepEqual(health.canAttempt('groq', now + 1), {
+    allowed: false,
+    state: 'OPEN',
+    reason: 'probe_in_flight'
+  });
+
+  health.cancelAttempt('groq');
+  assert.equal(await waiting, true);
+  const afterRelease = health.canAttempt('groq', now + 2);
+  assert.equal(afterRelease.allowed, false);
+  assert.equal(afterRelease.state, 'OPEN');
+});
+
+test('provider probe waiters time out without releasing the active probe lease', async () => {
+  let now = 1_000;
+  const health = createProviderHealth({
+    failureThreshold: 1,
+    cooldownMs: 1_000,
+    probeTimeoutMs: 5_000,
+    now: () => now
+  });
+  health.recordFailure('groq', 10, { category: 'transient_http', status: 503 }, now);
+  now = 2_001;
+  assert.deepEqual(health.canAttempt('groq', now), { allowed: true, state: 'HALF_OPEN' });
+  assert.equal(await health.waitForProbe('groq', 5), false);
+  assert.deepEqual(health.canAttempt('groq', now + 1), {
+    allowed: false,
+    state: 'HALF_OPEN',
+    reason: 'probe_in_flight'
+  });
+  health.cancelAttempt('groq');
+});

@@ -715,8 +715,14 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
   let lastHealthPersistAt = 0;
   let lastCircuitFingerprint = JSON.stringify(Object.entries(persistedProviderHealth?.providers || {})
     .map(([name, item]) => [name, item.circuit, item.hardBlockedReason]));
+  const providerProbeTimeoutMs = Math.min(
+    120_000,
+    Math.max(5_000, (Number(config.requestTimeoutMs) || 10_000) * MAX_PROVIDER_ATTEMPTS +
+      MAX_RETRY_AFTER_MS + RETRY_MAX_BACKOFF_MS + 1_000)
+  );
   const providerHealth = createProviderHealth({
     weights: config.providerScoreWeights,
+    probeTimeoutMs: providerProbeTimeoutMs,
     latencyTargetMs: config.providerLatencyTargetMs,
     failureThreshold: config.providerCircuitFailureThreshold,
     cooldownMs: config.providerCircuitCooldownMs,
@@ -1290,8 +1296,31 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
         failures.push(details);
         console.warn('[SK AI] Provider request failed:', JSON.stringify(details));
       };
-      const eligible = provider => {
-        const gate = providerHealth.canAttempt(provider);
+      const eligible = async provider => {
+        let gate = providerHealth.canAttempt(provider);
+        if (!gate.allowed && gate.reason === 'probe_in_flight') {
+          const remainingBudget = Number(options?.deadline) - Date.now();
+          const providerTimeout = Math.max(1_000, Number(config.requestTimeoutMs) || 10_000);
+          const waitBudget = Number.isFinite(remainingBudget)
+            ? Math.max(0, Math.min(12_000, remainingBudget - providerTimeout - 500))
+            : 12_000;
+          const settled = waitBudget > 0 && await providerHealth.waitForProbe(provider, waitBudget);
+          gate = providerHealth.canAttempt(provider);
+          if (!settled && gate.reason === 'probe_in_flight') {
+            failures.push({
+              provider,
+              category: 'circuit_open',
+              blockedBy: 'probe_wait_timeout',
+              status: null,
+              code: 'ERR_PROVIDER_PROBE_BUSY',
+              retryAt: null,
+              message: 'Another request is still validating this provider. The bounded wait expired; no duplicate recovery request was started.',
+              attempts: 0,
+              retryable: true
+            });
+            return false;
+          }
+        }
         if (gate.allowed) return true;
         const blockedBy = String(gate.reason || '');
         failures.push({
@@ -1301,9 +1330,7 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
           status: null,
           code: 'ERR_PROVIDER_CIRCUIT_OPEN',
           retryAt: Number.isFinite(Number(gate.retryAt)) ? Number(gate.retryAt) : null,
-          message: blockedBy === 'probe_in_flight'
-            ? 'A controlled provider recovery probe is already in progress.'
-            : 'Provider excluded by its circuit breaker' + (blockedBy ? ' (last failure: ' + blockedBy + ')' : '') + '.',
+          message: 'Provider excluded by its circuit breaker' + (blockedBy ? ' (last failure: ' + blockedBy + ')' : '') + '.',
           attempts: 0,
           retryable: true
         });
@@ -1340,12 +1367,16 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
           }
           recordFailure(provider, error);
           return null;
+        } finally {
+          // The half-open lease covers the entire retry sequence, not only its
+          // first HTTP attempt. Always release it after the complete outcome.
+          providerHealth.cancelAttempt(provider);
         }
       };
 
       const hardTurn = Boolean(config.anthropicEnabled === true && config.anthropicKey && config.anthropicMonthlyCapMicros > 0 && config.anthropicModel &&
         !options?.jsonMode && !excludedProviders.has('anthropic') && isHardTurnForAnthropic(messages, tools));
-      if (hardTurn && eligible('anthropic')) {
+      if (hardTurn && await eligible('anthropic')) {
         const result = await runProvider(
           'anthropic',
           'Claude Sonnet 5.5 (' + config.anthropicModel + ')',
@@ -1355,11 +1386,11 @@ export function createProviderRouter({ config, db, fetchImpl = fetch, sleepImpl 
       }
 
       const freeCandidates = [];
-      if (config.groqKey && config.groqModel && !excludedProviders.has('groq') && eligible('groq')) {
+      if (config.groqKey && config.groqModel && !excludedProviders.has('groq') && await eligible('groq')) {
         freeCandidates.push('groq');
       }
       if (config.cloudflareAccountId && config.cloudflareToken && config.cloudflareModel &&
-          !excludedProviders.has('cloudflare') && eligible('cloudflare')) {
+          !excludedProviders.has('cloudflare') && await eligible('cloudflare')) {
         freeCandidates.push('cloudflare');
       }
 
