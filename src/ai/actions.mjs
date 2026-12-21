@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 const pending = new Map();
 const ACTION_ALLOWLIST = new Set([
-  'create_text_channel', 'create_channel', 'delete_text_channel', 'delete_channel', 'manage_channel', 'set_channel_access', 'send_channel_message', 'send_direct_message', 'send_role_dm_campaign', 'manage_member_role',
+  'create_text_channel', 'create_channel', 'delete_text_channel', 'delete_messages', 'delete_channel', 'manage_channel', 'set_channel_access', 'send_channel_message', 'send_direct_message', 'send_role_dm_campaign', 'manage_member_role',
   'create_role', 'edit_role', 'delete_role', 'moderate_member', 'remember_server_fact', 'forget_server_fact',
   'fleet_room_action', 'fleet_stop_room', 'fleet_host_duel', 'create_code_change_pr', 'create_self_repair_pr', 'rollback_code_change_pr', 'set_public_chat_access', 'execute_plan'
 ]);
@@ -46,6 +46,7 @@ function describeAction(action, args) {
   if (action === 'manage_member_role') return (args.operation === 'add' ? 'Assign role ' : 'Remove role ') + (args.roleName || args.roleId) + ' for member ' + (args.memberLabel || args.memberId);
   if (action === 'create_role') return 'Create Discord role ' + args.name;
   if (action === 'delete_role') return 'Delete Discord role ' + (args.roleName || args.roleId);
+  if (action === 'delete_messages') return 'Delete up to ' + args.count + ' ' + args.filter + ' message(s) from #' + args.channelName;
   if (action === 'delete_text_channel') return 'Delete channel #' + (args.channelName || args.channelId);
   if (action === 'moderate_member') return String(args.operation || 'moderate') + ' member ' + (args.memberLabel || args.memberId);
   if (action === 'fleet_host_duel') return 'Host private SK Duel room in ' + (args.regionName || args.preset) + (args.channelName ? ' named ' + args.channelName : '');

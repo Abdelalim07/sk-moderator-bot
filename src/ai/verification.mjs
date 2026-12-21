@@ -41,6 +41,10 @@ export async function verifyExecutedAction({ guild, item, result, db, publicChat
     if (String(data.status || '') !== String(stored.status || '')) fail('Persisted campaign status did not match the execution result.');
     return { verified: true, method: 'sqlite-campaign-refetch' };
   }
+  if (action === 'delete_messages') {
+    if (String(data.channelId || '') !== String(args.channelId || '') || !Number.isInteger(data.deleted) || data.deleted < 0 || data.deleted > Number(args.count || 0) || !Number.isInteger(data.scanned) || data.scanned < data.deleted) fail('Message deletion result did not match the confirmed channel and count.');
+    return { verified: true, method: 'discord-delete-api-result' };
+  }
   if (action === 'moderate_member') {
     const userId = String(data.memberId || arg(args, 'member_id', 'memberId') || '');
     const operation = String(args.operation || '');

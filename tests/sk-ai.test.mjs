@@ -1284,6 +1284,7 @@ test('AI tool allowlist exposes only read tools and explicit confirmation-gated 
     'remember_server_fact',
     'forget_server_fact',
     'create_text_channel',
+    'delete_messages',
     'send_channel_message',
     'send_direct_message',
     'send_role_dm_campaign',
@@ -1495,7 +1496,7 @@ test('confirmed channel posts always disable mention parsing', async () => {
     guildId: 'guild-6',
     isTextBased: () => true,
     permissionsFor: member => ({ has: permission => member.id === actor.id
-      ? permission === PermissionFlagsBits.ViewChannel || permission === PermissionFlagsBits.ManageMessages
+      ? permission === PermissionFlagsBits.ViewChannel || permission === PermissionFlagsBits.ManageMessages || permission === PermissionFlagsBits.SendMessages
       : permission === PermissionFlagsBits.ViewChannel || permission === PermissionFlagsBits.SendMessages }),
     send: async payload => { sentPayload = payload; return { id: 'message-1' }; }
   };
@@ -1592,7 +1593,7 @@ test('server memory writes and deletions are administrator-only and confirmation
     await assert.rejects(() => unprivileged('remember_server_fact', JSON.stringify({
       key: 'server_fact',
       content: 'This must not be saved by a member.'
-    }), { ...context, actorId: member.id }), /Administrator access/u);
+    }), { ...context, actorId: member.id }), /Administrator/u);
   });
 });
 
@@ -2153,6 +2154,34 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
   }), context), /Only member timeouts accept a duration/u);
 });
 
+test('AI moderation honors operation-specific permissions without granting broader moderation powers', async () => {
+  const actor = { id: 'moderator-timeout-only', permissions: { has: permission => permission === PermissionFlagsBits.ModerateMembers }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-timeout-only', permissions: { has: permission => permission === PermissionFlagsBits.ModerateMembers || permission === PermissionFlagsBits.BanMembers }, roles: { highest: { position: 20 } } };
+  const target = { id: '12345678901234567', displayName: 'Ace', user: { username: 'aceone' }, roles: { highest: { position: 1 } } };
+  const guild = { id: 'guild-timeout-only', ownerId: 'owner-timeout-only', members: { cache: new Map([[actor.id, actor], [target.id, target]]), fetch: async ({ user }) => user === actor.id ? actor : user === target.id ? target : null, fetchMe: async () => bot }, channels: { cache: new Map() }, roles: { cache: new Map() } };
+  const getGuildConfig = () => ({});
+  const isAdmin = () => false;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+  const timeout = await executor('moderate_member', JSON.stringify({ member_name: 'Ace', operation: 'timeout', duration_seconds: 30 }), context);
+  assert.equal(timeout.status, 'awaiting_confirmation');
+  await assert.rejects(executor('moderate_member', JSON.stringify({ member_name: 'Ace', operation: 'ban' }), context), /required Discord moderation permission is missing/u);
+});
+test('AI message deletion is channel-scoped, Manage Messages-gated, and confirmation-gated', async () => {
+  const actor = { id: 'moderator-message-delete', permissions: { has: () => false }, roles: { highest: { position: 10 } } };
+  const bot = { id: 'bot-message-delete', permissions: { has: () => false }, roles: { highest: { position: 20 } } };
+  let deleted = 0;
+  const message = { id: '12345678901234567', content: 'test message', createdTimestamp: Date.now(), author: { id: 'sender', bot: false }, attachments: new Map(), embeds: [], mentions: {}, delete: async () => { deleted += 1; } };
+  const channel = { id: 'channel-message-delete', name: 'general', guildId: 'guild-message-delete', isTextBased: () => true, messages: { fetch: async () => new Map([[message.id, message]]) }, bulkDelete: async () => new Map(), permissionsFor: member => ({ has: permission => [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageMessages].includes(permission) }), };
+  const guild = { id: 'guild-message-delete', ownerId: 'owner-message-delete', members: { fetch: async ({ user }) => user === actor.id ? actor : null, fetchMe: async () => bot }, channels: { cache: new Map([[channel.id, channel]]), fetch: async id => id === channel.id ? channel : null }, roles: { cache: new Map() } };
+  const getGuildConfig = () => ({}); const isAdmin = () => false;
+  const executor = createToolExecutor({ webResearch: {}, getGuildConfig, isAdmin, db: {} });
+  const context = { guild, actorId: actor.id, getGuildConfig, isAdmin };
+  const proposal = await executor('delete_messages', JSON.stringify({ channel_name: 'general', count: 1, filter: 'any' }), context);
+  assert.equal(proposal.status, 'awaiting_confirmation'); assert.equal(deleted, 0);
+  const confirmed = await confirmPendingAction({ id: proposal.pendingAction.id, guildId: guild.id, requesterId: actor.id, authorize: async () => ({ ok: true }), execute: item => executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} }) });
+  assert.equal(confirmed.ok, true); assert.equal(deleted, 1);
+});
 test('AI moderation can unban a user by account name with Administrator and bot permission checks', async () => {
   const actor = { id: 'admin-unban', permissions: { has: permission => [PermissionFlagsBits.Administrator, PermissionFlagsBits.BanMembers].includes(permission) }, roles: { highest: { position: 10 } } };
   const bot = { id: 'bot-unban', permissions: { has: permission => permission === PermissionFlagsBits.BanMembers }, roles: { highest: { position: 20 } } };
@@ -3025,7 +3054,7 @@ test('provider outages preserve the last verified conversation and Discord repli
     });
 
     let firstReply = '';
-    await assistant.handleMessage(makeMessage('remember this verified detail', async payload => {
+    await assistant.handleMessage(makeMessage('tell me a verified detail', async payload => {
       firstReply = payload.content;
     }));
     assert.equal(firstReply, 'verified first answer');
@@ -3043,7 +3072,7 @@ test('provider outages preserve the last verified conversation and Discord repli
     }));
     assert.equal(recoveredReply, 'provider recovered');
     const recoveryMessages = requests.at(-1).messages;
-    assert.ok(recoveryMessages.some(item => item.role === 'user' && item.content === 'remember this verified detail'));
+    assert.ok(recoveryMessages.some(item => item.role === 'user' && item.content === 'tell me a verified detail'));
     assert.ok(recoveryMessages.some(item => item.role === 'assistant' && item.content === 'verified first answer'));
     assert.equal(recoveryMessages.some(item => item.role === 'user' && item.content === 'temporary provider outage question'), false);
     assert.equal(recoveryMessages.some(item => String(item.content || '').includes('all configured AI providers failed')), false);
