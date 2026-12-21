@@ -14,6 +14,7 @@ import { createProviderRouter, isHardTurnForAnthropic, normalizePromptGuardOutpu
 import { randomUUID } from 'node:crypto';
 import { AI_TOOL_ALLOWLIST, createToolExecutor as createToolExecutorImpl, executeConfirmedAction as executeConfirmedActionImpl } from '../src/ai/tools.mjs';
 import { createFleetClient } from '../src/ai/fleet.mjs';
+import { resolveMemberByName } from '../src/ai/tools.mjs';
 import { createAIAssistant, collectDiscordMentions, resolveDiscordMentionText, isGenericRefusal, selectAssistantTools, startTypingIndicator, requiresActionRecovery, formatProviderHealthSummary, formatIncompleteListNotice, collectVerifiedSearchSources, formatSearchVerificationFailure } from '../src/ai/assistant.mjs';
 
 
@@ -1267,6 +1268,18 @@ test('SQLite server memory is guild-scoped, persistent, and has no member-profil
   });
 });
 
+test('saved memory alias overrides fuzzy matches and resolves the exact username outside the cache', async () => {
+  await withDatabase(async db => {
+    const original = { id: '1481751904361910424', displayName: 'Ѕᴋ↝THE MADARAア❄', user: { username: 'gofvenom._39924' } };
+    const decoy = { id: '22345678901234567', displayName: 'Madara Fan', user: { username: 'another_madara' } };
+    const searched = [];
+    const guild = { id: 'guild-madara', members: { cache: new Map([[decoy.id, decoy]]), search: async ({ query }) => { searched.push(query); return query === original.user.username ? new Map([[original.id, original]]) : new Map(); } } };
+    db.saveGuildMemory(guild.id, 'note-madara-alias', '@Ѕᴋ↝THE MADARAア❄ (@gofvenom._39924) is madara');
+    const resolved = await resolveMemberByName(guild, 'madara', db);
+    assert.equal(resolved.id, original.id);
+    assert.deepEqual(searched, ['gofvenom._39924']);
+  });
+});
 test('AI tool allowlist exposes only read tools and explicit confirmation-gated write tools', async () => {
   const names = AI_TOOL_ALLOWLIST.map(tool => tool.function.name);
   assert.deepEqual(names, [
@@ -1554,7 +1567,7 @@ test('server memory writes and deletions are administrator-only and confirmation
 
     const pendingSave = await executor('remember_server_fact', JSON.stringify({
       key: 'tournament_rules',
-      content: 'SK tournaments use best of three rounds.'
+      content: 'SK tournaments use best of three rounds. Resolved mentions: member @Pilot (@pilot)'
     }), context);
     assert.equal(pendingSave.status, 'awaiting_confirmation');
     assert.equal(db.hasGuildMemory(guild.id, 'tournament_rules'), false);
@@ -1568,6 +1581,7 @@ test('server memory writes and deletions are administrator-only and confirmation
     });
     assert.equal(saved.ok, true);
     assert.equal(db.hasGuildMemory(guild.id, 'tournament_rules'), true);
+    assert.equal(db.listGuildMemory(guild.id)[0].content, 'SK tournaments use best of three rounds.');
 
     const recalled = await executor('recall_server_memory', JSON.stringify({ query: 'best of three' }), context);
     assert.equal(recalled.trust, 'SERVER_MEMORY_REFERENCE_ONLY');

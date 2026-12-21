@@ -131,3 +131,28 @@ export function extractDuration(input, options = {}) {
 }
 
 export const DURATION_UNIT_MS = UNIT_MS;
+
+
+/** Parse the timeout duration/reason tail; bare numbers mean minutes. */
+export function parseTimeoutCommand(input, { defaultDurationMs = 10 * 60_000 } = {}) {
+  const value = String(input ?? '').normalize('NFKC').trim();
+  let durationMs = validateRange(defaultDurationMs, { minMs: 1_000, maxMs: 28 * DAY_MS });
+  let reason = 'No reason provided';
+  if (value) {
+    const parsed = parseDurationPrefix(value, { defaultUnit: 'm', minMs: 1_000, maxMs: 28 * DAY_MS });
+    if (parsed) { durationMs = parsed.milliseconds; reason = parsed.remainder || reason; }
+    else if (/^\d/u.test(value)) throw new Error('Use a valid timeout duration such as 3s, 10m, 2h, or 1d.');
+    else reason = value;
+  }
+  return { durationMs, reason };
+}
+
+/** Convert a validated timeout length into one absolute expiry timestamp. */
+export function timeoutExpiryTimestamp(durationMs, now = Date.now()) {
+  const duration = validateRange(Number(durationMs), { minMs: 1_000, maxMs: 28 * DAY_MS });
+  const start = Number(now);
+  if (!Number.isSafeInteger(start) || start <= 0) throw new Error('Invalid timeout start timestamp.');
+  const expiry = start + duration;
+  if (!Number.isSafeInteger(expiry)) throw new Error('Timeout expiry is outside the supported range.');
+  return expiry;
+}

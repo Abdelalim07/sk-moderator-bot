@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseFastIntent, isSearchIntent, isLikelyAdminIntent, extractSearchQuery,
-  buildIntentCatalog, classifyAssistantTask, parseStructuredIntentText, requestedListCount, countNumberedListItems, selectReasoningEffort
+  buildIntentCatalog, classifyAssistantTask, explicitTimeoutDurationSeconds, parseStructuredIntentText, requestedListCount, countNumberedListItems, selectReasoningEffort
 } from '../src/ai/intent-router.mjs';
 
 test('public-chat fast path handles owner phrasing and Arabic toggle language', () => {
@@ -24,6 +24,10 @@ test('moderation fast path parses English targets and every supported timeout un
     intent: 'moderate_member',
     args: { member_name: 'Ahmed', operation: 'timeout', reason: 'No reason provided', duration_seconds: 900 }
   });
+  assert.deepEqual(parseFastIntent('timeout madara 3m testing'), {
+    intent: 'moderate_member',
+    args: { member_name: 'madara', operation: 'timeout', reason: 'testing', duration_seconds: 180 }
+  });
   assert.deepEqual(parseFastIntent('timeout Ahmed for 3s'), {
     intent: 'moderate_member',
     args: { member_name: 'Ahmed', operation: 'timeout', reason: 'No reason provided', duration_seconds: 3 }
@@ -43,6 +47,10 @@ test('moderation fast path parses English targets and every supported timeout un
   assert.equal(parseFastIntent('mute Ahmed for 1mo'), null);
   assert.equal(parseFastIntent('mute Ahmed for 1y'), null);
   assert.equal(parseFastIntent('mute Ahmed for 0s'), null);
+  assert.equal(explicitTimeoutDurationSeconds('bot timeout madara 3m testing'), 180);
+  assert.equal(explicitTimeoutDurationSeconds('timeout madara 10s'), 10);
+  assert.equal(explicitTimeoutDurationSeconds('timeout madara'), null);
+  assert.throws(() => explicitTimeoutDurationSeconds('timeout madara 30d'), /maximum allowed/u);
 });
 
 test('moderation fast path parses Egyptian Arabic', () => {

@@ -86,6 +86,14 @@ function parseTarget(value, needsDuration = false) {
   return { target, reason, durationSeconds };
 }
 
+export function explicitTimeoutDurationSeconds(input) {
+  const text = String(input || '').normalize('NFKC');
+  const hasUnitToken = /\b\d+\s*(?:mo|months?|mos|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|y|yrs?|years?)\b/iu.test(text);
+  if (!hasUnitToken) return null;
+  const parsed = extractDuration(text, { minMs: 1_000, maxMs: 28 * 24 * 60 * 60 * 1_000 });
+  if (!parsed) throw new Error('The explicit timeout duration could not be parsed. Use 3s, 10m, 2h, or 1d.');
+  return parsed.milliseconds / 1_000;
+}
 export function parseFastIntent(input) {
   const text = normalize(input).replace(/^<@!?\d{17,22}>\s*/u, '');
   const memoryMatch = /^(?:please\s+)?(?:remember|save|store)\s+(?:this|that|the following|in memory)?\s*[:—-]?\s*(.+)$/iu.exec(text);

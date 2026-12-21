@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { friendlyDiscordError, isCommandAllowed, isModerator, sendSafeDM, targetSafetyError } from '../discord-bot/policy.mjs';
+import { friendlyDiscordError, hasTimeoutPermission, isCommandAllowed, isModerator, sendSafeDM, targetSafetyError } from '../discord-bot/policy.mjs';
 const member=(id,roleIds,position,permissions=[])=>({id,permissions:{has:value=>permissions.includes(value)},roles:{cache:new Map(roleIds.map(role=>[role,{}])),highest:{position}}});
+test('Moderate Members allows timeout without granting general moderator access', () => {
+  const timeoutOnly = member('timeout-only', [], 1, ['ModerateMembers']);
+  assert.equal(hasTimeoutPermission(timeoutOnly), true);
+  assert.equal(isModerator(timeoutOnly, {}), false);
+  assert.equal(hasTimeoutPermission(member('no-timeout', [], 1)), false);
+});
+
 test('moderator access accepts Discord permissions and configured mod roles',()=>{assert.equal(isModerator(member('a',[],1,['ManageGuild']),{}),true);assert.equal(isModerator(member('b',['mod'],1),{modRoles:['mod']}),true);assert.equal(isModerator(member('c',[],1),{}),false);});
 test('per-command roles and channels are enforced',()=>{const m={member:member('u',['staff'],1),channel:{id:'mods'}};const c={commands:{warn:{allowedRoles:['staff'],ignoredRoles:['muted'],allowedChannels:['mods']}}};assert.equal(isCommandAllowed(m,c,'warn'),true);assert.equal(isCommandAllowed(m,{commands:{warn:{enabled:false}}},'warn'),false);assert.equal(isCommandAllowed({...m,channel:{id:'general'}},c,'warn'),false);assert.equal(isCommandAllowed({member:member('u',['staff','muted'],1),channel:{id:'mods'}},c,'warn'),false);});
 test('role hierarchy blocks self, owner, equal and higher roles',()=>{const a=member('mod',['mod'],5),b=member('bot',['bot'],10);assert.match(targetSafetyError({actor:a,target:a,botMember:b,guildOwnerId:'owner'}),/yourself/);assert.match(targetSafetyError({actor:a,target:member('owner',[],0),botMember:b,guildOwnerId:'owner'}),/owner/);assert.match(targetSafetyError({actor:a,target:member('peer',[],5),botMember:b,guildOwnerId:'owner'}),/equal to or above/);assert.equal(targetSafetyError({actor:a,target:member('low',[],1),botMember:b,guildOwnerId:'owner'}),null);assert.match(targetSafetyError({actor:member('owner',[],20),target:member('high',[],11),botMember:b,guildOwnerId:'owner'}),/SK Moderator role/);});

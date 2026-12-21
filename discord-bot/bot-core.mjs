@@ -5,10 +5,10 @@ import path from 'node:path';
 import { getState, guildConfig, persist, addLog, dataRoot, closeStateStore } from './storage.mjs';
 import { startTracker } from './tracker.mjs';
 import { normalizePlayerName, isValidTrackerName, extractVerifiedGameLink } from './tracker-core.mjs';
-import { isModerator, isAdmin, isCommandAllowed, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
+import { isModerator, isAdmin, isCommandAllowed, hasTimeoutPermission, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { createCommunityManager, formatVoiceDuration } from './community.mjs';
-import { parseDuration, parseDurationPrefix, extractDuration } from './duration.mjs';
+import { parseDuration, parseDurationPrefix, extractDuration, parseTimeoutCommand, timeoutExpiryTimestamp } from './duration.mjs';
 import { parsePurgeArguments, purgeMessages, MAX_PURGE_COUNT } from './purge.mjs';
 import { createBotPrefixInvocation } from './invocation.mjs';
 import { scheduleResponseCleanup } from './response-cleanup.mjs';
@@ -32,7 +32,7 @@ const aliases = {
   unlock: ['unlock', 'فتح'], slowmode: ['slowmode', 'بطء'], nick: ['nick', 'اسم'], role: ['role', 'give', 'رتبة'],
   move: ['move', 'نقل'], track: ['track', 'تتبع'], tracklist: ['tracklist'], untrack: ['untrack', 'stoptrack', 'removetrack'], trackchannel: ['trackchannel'], logs: ['logs', 'auditlogs'], logchannel: ['logchannel'],
   newgamedetect: ['newgamedetect', 'newdetect', 'كشف-لعبة'], purge: ['purge', 'prune'], leaderboard: ['leaderboard', 'lb'], remindme: ['remindme', 'remind'], afk: ['afk'],
-  prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'],
+  prefix: ['prefix', 'بادئة'], alias: ['alias', 'اختصار'], memory: ['memory', 'memories', 'ذاكرة'],
   announce: ['announce', 'broadcast', 'اعلان'], duel: ['duel'], ping: ['ping', 'بنغ'], 'ai-access': ['ai-access', 'aiaccess', 'ذكاء-صلاحيات']
 };
 const commandMap = new Map(Object.entries(aliases).flatMap(([name, values]) => values.map(value => [value, name])));
@@ -108,6 +108,11 @@ const slashCommands = [
       .addSubcommand(sub => sub.setName('list').setDescription('List authorized Duel hosts'))),
   ...(isAIEnabled() ? [
     new SlashCommandBuilder().setName('ai').setDescription('Ask the SK AI Assistant').addStringOption(option => option.setName('prompt').setDescription('Your question or task').setRequired(true).setMaxLength(3500)),
+    new SlashCommandBuilder().setName('memory').setDescription('Manage persistent shared SK server memory')
+      .addSubcommand(sub => sub.setName('list').setDescription('Show saved memory items privately').addStringOption(option => option.setName('query').setDescription('Optional search filter').setMaxLength(80)))
+      .addSubcommand(sub => sub.setName('add').setDescription('Add a memory item').addStringOption(option => option.setName('key').setDescription('Unique key, for example server-rule').setRequired(true).setMinLength(2).setMaxLength(64)).addStringOption(option => option.setName('content').setDescription('Memory content').setRequired(true).setMinLength(5).setMaxLength(1000)))
+      .addSubcommand(sub => sub.setName('edit').setDescription('Edit an existing memory item').addStringOption(option => option.setName('key').setDescription('Existing memory key').setRequired(true).setMinLength(2).setMaxLength(64)).addStringOption(option => option.setName('content').setDescription('Replacement memory content').setRequired(true).setMinLength(5).setMaxLength(1000)))
+      .addSubcommand(sub => sub.setName('remove').setDescription('Remove a memory item').addStringOption(option => option.setName('key').setDescription('Existing memory key').setRequired(true).setMinLength(2).setMaxLength(64))),
     new SlashCommandBuilder().setName('ai-settings').setDescription('Administrator-only SK AI instructions').addStringOption(option => option.setName('instructions').setDescription('Replace this server AI instruction set').setRequired(true).setMaxLength(3000)),
     new SlashCommandBuilder().setName('ai-access').setDescription('Manage who may use SK AI').addStringOption(option => option.setName('action').setDescription('Access action').setRequired(true).addChoices({ name: 'Add member', value: 'add' }, { name: 'Remove member', value: 'remove' }, { name: 'List members', value: 'list' }, { name: 'Turn AI on', value: 'on' }, { name: 'Turn AI off', value: 'off' })).addUserOption(option => option.setName('user').setDescription('Member to add or remove')),
     new SlashCommandBuilder().setName('ai-doctor').setDescription('Owner-only live checks for LLM, Search, Discord, Fleet and SQLite')
@@ -184,13 +189,14 @@ const HELP_GROUPS = [
   },
   {
     key: 'admin', label: 'Administration', access: 'Admin',
-    commands: ['announce', 'logs', 'logchannel', 'prefix', 'alias', 'newgamedetect'],
+    commands: ['announce', 'logs', 'logchannel', 'prefix', 'alias', 'newgamedetect', 'memory'],
   },
 ];
 
 const commandHelp = {
   help: { summary: 'Open the command directory or inspect one command.', usage: 'help [command]', access: 'Everyone', example: '!help role' },
   ping: { summary: 'Show the live Discord WebSocket heartbeat ping and this command handler response time.', usage: 'ping', access: 'Everyone', example: '!ping' },
+  memory: { summary: 'Privately list, add, edit or remove persistent shared server memory.', usage: 'memory <list|add|edit|remove> [key] [content]', access: 'Server Administrator', example: '!memory list' },
   ban: { summary: 'Ban a server member.', usage: 'ban @user [reason]', access: 'Moderator; hierarchy enforced', example: '!ban @user repeated spam' },
   unban: { summary: 'Remove a ban using the Discord user ID.', usage: 'unban <user-id> [reason]', access: 'Moderator', example: '!unban 123456789012345678 appeal accepted' },
   kick: { summary: 'Remove a member from the server.', usage: 'kick @user [reason]', access: 'Moderator; hierarchy enforced', example: '!kick @user disruption' },
@@ -564,6 +570,7 @@ async function interactionAsMessage(interaction, actorMember) {
   else if (name === 'newgamedetect') args = [options.getBoolean('enabled') ? 'on' : 'off', options.getString('destination') || '', selectedChannel?.id || '', recipient?.id || '', options.getString('ping') || ''];
   else if (name === 'prefix') args = [options.getString('value')];
   else if (name === 'alias') args = [options.getString('command'), options.getString('alias'), options.getString('action') || 'add'];
+  else if (name === 'memory') { const action = options.getSubcommand(); args = [action, options.getString('key') || '', options.getString('content') || '', options.getString('query') || '']; }
   else if (name === 'announce') {
     const destination = options.getString('destination');
     const targetId = destination === 'channel' ? (selectedChannel?.id || '') : (recipient?.id || '');
@@ -844,9 +851,9 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       }
     }
 
-    if (['announce', 'logs', 'logchannel', 'trackchannel'].includes(cmd.name)) {
+    if (['announce', 'logs', 'logchannel', 'trackchannel', 'memory'].includes(cmd.name)) {
       if (!administrator(message, config)) return reply(message, 'Access Restricted', 'This command is limited to the server owner, native Administrators, and configured Administrator Roles.', 0xef4444);
-    } else if (!moderator(message, config) && !(cmd.name === 'role' && administrator(message, config)) && !['track', 'tracklist', 'untrack', 'duel', 'ping', 'leaderboard', 'remindme', 'afk'].includes(cmd.name)) {
+    } else if (!moderator(message, config) && !(['mute', 'unmute'].includes(cmd.name) && hasTimeoutPermission(message.member)) && !(cmd.name === 'role' && administrator(message, config)) && !['track', 'tracklist', 'untrack', 'duel', 'ping', 'leaderboard', 'remindme', 'afk'].includes(cmd.name)) {
       return reply(message, 'Moderator Access Required', 'You need a configured Moderator role or Manage Server permission to use this command.', 0xef4444);
     }
     if (cmd.name === 'logs') {
@@ -884,6 +891,30 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
       recordAudit(message.client, { type: 'log-channel-config', guildId: message.guild.id, action: 'log-channel-' + category, executorId: message.author.id, channelId: config.logChannels[category] || null }, { kind: 'all', title: 'Audit destination updated', description: '**' + category + '** → ' + (config.logChannels[category] ? '<#' + config.logChannels[category] + '>' : 'disabled'), color: 0x23a55a });
       return reply(message, 'Log destination updated', '**' + category + '** logs → ' + (config.logChannels[category] ? '<#' + config.logChannels[category] + '>' : 'disabled; fallback to All logs when configured') + '.', 0x23a55a);
     }
+    if (cmd.name === 'memory') {
+      if (!aiAssistant?.manageMemory) return reply(message, 'Memory Unavailable', 'SK AI persistent memory is not initialized on this bot process.', THEME.danger);
+      const action = String(cmd.args?.[0] || 'list').toLowerCase();
+      const key = String(cmd.args?.[1] || '').trim();
+      const content = message.commandName ? String(cmd.args?.[2] || '') : (cmd.args || []).slice(2).join(' ');
+      const query = message.commandName ? String(cmd.args?.[3] || '') : action === 'list' ? (cmd.args || []).slice(1).join(' ') : '';
+      let outcome;
+      try { outcome = await aiAssistant.manageMemory({ guild: message.guild, actorId: message.author.id, action, key, content, query }); }
+      catch (error) { return reply(message, 'Memory Action Failed', String(error.message || 'The memory change failed.').slice(0, 700), THEME.danger); }
+      if (action === 'list' || action === 'view') {
+        const items = outcome.items || [];
+        if (!items.length) return reply(message, 'Saved Server Memory', 'No saved memory items matched this request.', THEME.primary);
+        const shown = items.slice(0, 10);
+        const body = shown.map((item, index) => '**' + (index + 1) + '. ' + item.key + '**\n' + String(item.content || '').slice(0, 125)).join('\n\n') + (items.length > shown.length ? '\n\nShowing 10 of ' + items.length + ' items. Filter with memory list <search>.' : '');
+        if (!message.commandName) {
+          const dm = await sendSafeDM(message.author, { content: ('**Saved server memory**\n\n' + body).slice(0, 1800), allowedMentions: { parse: [] } });
+          if (!dm.sent) return reply(message, 'Memory List Not Delivered', 'I could not send saved memory privately. Enable DMs from server members and retry; memory contents were not posted in this channel.', THEME.danger);
+          return reply(message, 'Memory List Sent Privately', 'Sent **' + items.length + '** matching saved item(s) to your DMs.', THEME.success);
+        }
+        return reply(message, 'Saved Server Memory', body.slice(0, 1800), THEME.primary);
+      }
+      if (['add', 'edit', 'remove', 'delete'].includes(action)) return reply(message, action === 'add' ? 'Memory Added' : action === 'edit' ? 'Memory Updated' : 'Memory Removed', action === 'remove' || action === 'delete' ? 'Removed **' + key + '** from shared server memory.' : 'Saved **' + outcome.key + '** in persistent shared server memory.', THEME.success);
+      return reply(message, 'Memory Command Syntax', 'memory list [search]\nmemory add <key> <content>\nmemory edit <key> <new content>\nmemory remove <key>', THEME.danger);
+    }
     const roleActionOffset = cmd.name === 'role' && ['add', 'remove', 'del', 'toggle'].includes(String(cmd.args[0] || '').toLowerCase()) ? 1 : 0;
     const member = await target(message, cmd.args[roleActionOffset]);
     if (cmd.name === 'ban') {
@@ -895,32 +926,23 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
     }
     if (cmd.name === 'kick') return punish(message, config, 'kick', 'kick', member, why(cmd.args), () => member.kick(why(cmd.args)));
     if (cmd.name === 'mute') {
-      const rawDurationAndReason = cmd.args.slice(1).join(' ').trim();
-      let durationMs = 10 * 60_000;
-      let reason = 'No reason provided';
-      if (rawDurationAndReason) {
-        let parsed;
-        try {
-          parsed = parseDurationPrefix(rawDurationAndReason, {
-            defaultUnit: 'm',
-            minMs: 1_000,
-            maxMs: 28 * 24 * 60 * 60 * 1_000,
-          });
-        } catch {
-          return reply(message, 'Invalid timeout duration', 'Discord timeouts must be between **1s** and **28d**. Use s, m, h, d, w, mo or y; months and years are parsed but exceed Discord’s timeout limit.', THEME.danger);
-        }
-        if (parsed) {
-          durationMs = parsed.milliseconds;
-          reason = parsed.remainder || reason;
-        } else if (/^\d/u.test(rawDurationAndReason)) {
-          return reply(message, 'Invalid timeout duration', 'Use a duration such as **3s**, **10m**, **2h**, **1d**, **1w**, **1mo** or **1y**. A bare number means minutes.', THEME.danger);
-        } else {
-          reason = rawDurationAndReason;
-        }
-      }
-      return punish(message, config, 'mute', 'muted', member, reason, () => member.timeout(durationMs, reason));
+      const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+      if (!hasTimeoutPermission(message.member)) return reply(message, 'Timeout Permission Required', 'You need the Discord **Moderate Members** permission to timeout members.', THEME.danger);
+      if (!hasTimeoutPermission(botMember)) return reply(message, 'Bot Permission Missing', 'SK Moderator needs **Moderate Members** to apply Discord timeouts.', THEME.danger);
+      let timeout;
+      try { timeout = parseTimeoutCommand(cmd.args.slice(1).join(' ')); }
+      catch { return reply(message, 'Invalid timeout duration', 'Discord timeouts must be between **1s** and **28d**. Use s, m, h, d, w, mo or y; a bare number means minutes.', THEME.danger); }
+      return punish(message, config, 'mute', 'muted', member, timeout.reason, () => {
+        const expiresAt = timeoutExpiryTimestamp(timeout.durationMs);
+        return member.disableCommunicationUntil(new Date(expiresAt), timeout.reason);
+      });
     }
-    if (cmd.name === 'unmute') return punish(message, config, 'unmute', 'unmuted', member, 'Manual unmute', () => member.timeout(null));
+    if (cmd.name === 'unmute') {
+      const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+      if (!hasTimeoutPermission(message.member)) return reply(message, 'Timeout Permission Required', 'You need the Discord **Moderate Members** permission to remove timeouts.', THEME.danger);
+      if (!hasTimeoutPermission(botMember)) return reply(message, 'Bot Permission Missing', 'SK Moderator needs **Moderate Members** to remove Discord timeouts.', THEME.danger);
+      return punish(message, config, 'unmute', 'unmuted', member, 'Manual unmute', () => member.disableCommunicationUntil(null, 'Manual unmute'));
+    }
     if (cmd.name === 'unban') {
       if (!cmd.args[0]) return reply(message, 'User ID required', `Use **${config.prefix}unban <user-id> [reason]**.`, 0xef4444);
       try {

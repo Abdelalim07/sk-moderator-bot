@@ -1,4 +1,8 @@
 const ids = value => Array.isArray(value) ? value.map(String).filter(Boolean) : [];
+export function hasTimeoutPermission(member) {
+  return Boolean(member?.permissions?.has?.('ModerateMembers'));
+}
+
 export function isModerator(member, config = {}) {
   if (!member) return false;
   if (member.permissions?.has?.('ManageGuild') || member.permissions?.has?.('Administrator')) return true;

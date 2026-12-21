@@ -335,10 +335,11 @@ export async function openAIDatabase(dataRoot, { bootId = ACTION_RUN_BOOT_ID } =
     hasGuildMemory(guildId, key) {
       return Boolean(getMemory.get(String(guildId), String(key).trim().toLowerCase()));
     },
-    listGuildMemory(guildId, query = '') {
+    listGuildMemory(guildId, query = '', limit = 100) {
       const rows = listMemory.all(String(guildId));
       const needle = String(query || '').trim().toLowerCase();
-      return (needle ? rows.filter(row => (row.memory_key + ' ' + row.content).toLowerCase().includes(needle)) : rows).slice(0, 5).map(row => ({ key: row.memory_key, content: row.content, updatedAt: row.updated_at }));
+      const boundedLimit = Math.min(100, Math.max(1, Number(limit) || 100));
+      return (needle ? rows.filter(row => (row.memory_key + ' ' + row.content).toLowerCase().includes(needle)) : rows).slice(0, boundedLimit).map(row => ({ key: row.memory_key, content: row.content, updatedAt: row.updated_at }));
     },
     saveGuildMemory(guildId, key, content, actorId = 'unknown') {
       const normalizedKey = String(key).trim().toLowerCase();
@@ -357,6 +358,17 @@ export async function openAIDatabase(dataRoot, { bootId = ACTION_RUN_BOOT_ID } =
       upsertMemory.run(String(guildId), normalizedKey, value, updatedAt);
       saveSearchDocument(guildId, 'memory', normalizedKey, normalizedKey, value, updatedAt);
       return { key: normalizedKey, content: value };
+    },
+    updateGuildMemory(guildId, key, content, actorId = 'unknown') {
+      const normalizedKey = String(key).trim().toLowerCase();
+      const value = String(content).trim();
+      if (!/^[a-z0-9][a-z0-9_-]{1,63}$/u.test(normalizedKey)) throw new Error('Memory key must be 2–64 lowercase letters, numbers, underscores, or hyphens.');
+      if (value.length < 5 || value.length > 1000) throw new Error('Server memory content must contain 5–1000 characters.');
+      if (!getMemory.get(String(guildId), normalizedKey)) throw new Error('No server memory item exists with that key; use memory add to create it.');
+      const updatedAt = new Date().toISOString();
+      upsertMemory.run(String(guildId), normalizedKey, value, updatedAt);
+      saveSearchDocument(guildId, 'memory', normalizedKey, normalizedKey, value, updatedAt);
+      return { key: normalizedKey, content: value, updatedBy: String(actorId), updatedAt };
     },
     listGuildMemoryConflicts(guildId, status = 'open', limit = 20) {
       return listMemoryConflicts.all(String(guildId), String(status), Math.min(100, Math.max(1, Number(limit) || 20)));
