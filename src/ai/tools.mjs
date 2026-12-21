@@ -1058,8 +1058,11 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
         throw new Error('Only the actual Discord server owner (guild.ownerId) can change owner auto-confirm.');
       }
       if (typeof args.enabled !== 'boolean') throw new Error('Choose whether owner auto-confirm should be enabled or disabled.');
-      if (typeof db?.setOwnerAutoConfirm !== 'function') throw new Error('Persistent owner confirmation settings are unavailable. No setting was changed.');
-      db.setOwnerAutoConfirm(guild.id, args.enabled, context.actorId);
+      if (typeof db?.setOwnerAutoConfirm !== 'function' || typeof db?.createActionRun !== 'function') throw new Error('Persistent owner confirmation settings or action-run storage are unavailable. No setting was changed.');
+      const settingRun = db.createActionRun({ guildId: guild.id, requesterId: context.actorId, steps: [{ action: name, args }] });
+      db.updateActionStep(settingRun.id, 0, 'executing');
+      try { db.setOwnerAutoConfirm(guild.id, args.enabled, context.actorId); db.updateActionStep(settingRun.id, 0, 'succeeded', { result: { enabled: args.enabled } }); }
+      catch (error) { try { db.updateActionStep(settingRun.id, 0, 'failed', { errorCode: String(error?.code || 'OWNER_CONFIRMATION_SETTING_FAILED') }); } catch {} throw error; }
       db.audit?.({
         guildId: guild.id,
         actorId: context.actorId,
@@ -1259,6 +1262,8 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
     const actionName = name;
     const actionContext = { ...context, getGuildConfig, isAdmin, isBotOwner, isActualGuildOwner, isAuthorizedBotOperator, publicChatChannelId, publicChatChannelName };
     const validated = await validateAction(actionContext, actionName, args, db, getFleetClient);
+    if (typeof db?.createActionRun !== 'function') throw new Error('Durable action-run storage is unavailable. No Discord or Fleet write was prepared.');
+    const actionRun = db.createActionRun({ guildId: context.guild.id, requesterId: context.actorId, steps: [{ action: actionName, args: validated.args }] });
     const isGuildOwner = isActualGuildOwner(context.actorId, context.guild);
     const ownerAutoConfirm = isGuildOwner && db?.getOwnerAutoConfirm?.(context.guild.id) === true;
     const alwaysConfirmActions = new Set(['create_code_change_pr', 'rollback_code_change_pr', 'create_self_repair_pr']);
@@ -1266,10 +1271,12 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
       const result = await executeConfirmedAction({
         guild: context.guild,
         actorId: context.actorId,
-        item: { id: randomUUID(), action: actionName, args: validated.args },
+        item: { id: actionRun.id, runId: actionRun.id, stepIndex: 0, action: actionName, args: validated.args },
         getGuildConfig,
         isAdmin,
         isBotOwner,
+        isActualGuildOwner,
+        isAuthorizedBotOperator,
         db,
         fleetClientFactory: getFleetClient,
         campaignActiveFallback,
@@ -1287,6 +1294,7 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
       }
       return {
         status: actionName === 'send_role_dm_campaign' ? String(result?.status || 'failed') : 'executed',
+        actionRunId: actionRun.id,
         ownerDirectExecution: true,
         ownerAutoConfirm: true,
         result
@@ -1296,19 +1304,23 @@ export function createToolExecutor({ webResearch, getGuildConfig, isAdmin, isBot
       guildId: context.guild.id,
       requesterId: context.actorId,
       action: actionName,
-      args: validated.args
+      args: validated.args,
+      runId: actionRun.id,
+      stepIndex: 0
     });
     return {
       status: 'awaiting_confirmation',
+      actionRunId: actionRun.id,
       pendingAction,
       message: 'No change has been made. A one-time confirmation button is required.'
     };
   };
 }
 
-export async function executeConfirmedAction({ guild, actorId, item, getGuildConfig, isAdmin, isBotOwner = () => false, isActualGuildOwner = (identity, targetGuild) => String(identity?.id || identity) === String(targetGuild?.ownerId || ''), isAuthorizedBotOperator = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
+async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig, isAdmin, isBotOwner = () => false, isActualGuildOwner = (identity, targetGuild) => String(identity?.id || identity) === String(targetGuild?.ownerId || ''), isAuthorizedBotOperator = () => false, db, selfRepair = null, fleetClientFactory = createFleetClient, fleetHostDuel = hostFleetDuel, campaignActiveFallback = 'discord_presence', campaignCooldownMs = 10 * 60_000, campaignMaxRecipients = 500 }) {
   const context = { guild, actorId, getGuildConfig, isAdmin, isBotOwner, isActualGuildOwner, isAuthorizedBotOperator };
   const validated = await validateAction(context, item.action, item.args, db, fleetClientFactory);
+  if (item.runId && typeof db?.updateActionStep === 'function') db.updateActionStep(item.runId, Number(item.stepIndex) || 0, 'executing');
   if (item.action === 'create_code_change_pr') {
     return createCodeChangePullRequest({ guild, actorId, input: validated.args });
   }
@@ -1483,4 +1495,20 @@ export async function executeConfirmedAction({ guild, actorId, item, getGuildCon
     return { message: outcome.operation + ' role ' + outcome.role.name + ' for member ' + outcome.member.id, memberId: outcome.member.id, roleId: outcome.role.id };
   }
   throw new Error('Action is not allowlisted.');
+}
+
+function markActionRunFailure(db, item, error) {
+  const runId = String(item?.runId || '');
+  if (!runId || typeof db?.getActionRun !== 'function' || typeof db?.updateActionStep !== 'function') return;
+  try {
+    const stepIndex = Number(item.stepIndex) || 0;
+    const step = db.getActionRun(runId)?.steps?.find(row => row.index === stepIndex);
+    const next = step?.status === 'prepared' ? 'failed' : step?.status === 'executing' ? 'outcome_unknown' : null;
+    if (next) db.updateActionStep(runId, stepIndex, next, { errorCode: String(error?.code || (next === 'outcome_unknown' ? 'ERR_ACTION_OUTCOME_UNKNOWN' : 'ERR_ACTION_EXECUTION_FAILED')).slice(0,100) });
+  } catch {}
+}
+
+export async function executeConfirmedAction(options = {}) {
+  try { return await executeConfirmedActionCore(options); }
+  catch (error) { markActionRunFailure(options.db, options.item, error); throw error; }
 }

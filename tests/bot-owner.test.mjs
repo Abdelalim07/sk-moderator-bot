@@ -72,8 +72,14 @@ test('delegated owner access is guild-scoped; explicit Snowflake override and re
     const guild = { id: GUILD_ID, ownerId: realGuildOwner, members: { fetch: async () => new Map([[OWNER_ID, member(OWNER_ID, 'abdelalim_1')]]) } };
     await authority.initialize({ guilds: { cache: new Map([[GUILD_ID, guild]]) } });
     assert.equal(authority.isBotOwner(OWNER_ID, guild), true);
+    assert.equal(authority.isActualGuildOwner(OWNER_ID, guild), false);
+    assert.equal(authority.isAuthorizedBotOperator(OWNER_ID, guild), true);
     assert.equal(authority.isBotOwner(OTHER_ID, { id: '1480312403877957722', ownerId: realGuildOwner }), true);
+    assert.equal(authority.isActualGuildOwner(OTHER_ID, { id: '1480312403877957722', ownerId: realGuildOwner }), false);
+    assert.equal(authority.isAuthorizedBotOperator(OTHER_ID, { id: '1480312403877957722', ownerId: realGuildOwner }), true);
     assert.equal(authority.isBotOwner(realGuildOwner, guild), true);
+    assert.equal(authority.isActualGuildOwner(realGuildOwner, guild), true);
+    assert.equal(authority.isAuthorizedBotOperator(realGuildOwner, guild), false);
     assert.equal(authority.isBotOwner('157000000000000003', guild), false);
   } finally {
     await rm(dataRoot, { recursive: true, force: true });

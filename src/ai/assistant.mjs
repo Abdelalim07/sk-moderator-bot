@@ -23,6 +23,16 @@ const MAX_HISTORY = 8;
 const HISTORY_TTL_MS = 30 * 60_000;
 const USER_RATE_LIMIT = 5;
 const USER_RATE_WINDOW_MS = 60_000;
+
+function markActionRunFailure(db, runId, stepIndex, error) {
+  if (!runId || typeof db?.getActionRun !== 'function' || typeof db?.updateActionStep !== 'function') return;
+  try {
+    const index = Number(stepIndex) || 0;
+    const step = db.getActionRun(runId)?.steps?.find(item => item.index === index);
+    const next = step?.status === 'prepared' ? 'failed' : step?.status === 'executing' ? 'outcome_unknown' : null;
+    if (next) db.updateActionStep(runId, index, next, { errorCode: String(error?.code || (next === 'outcome_unknown' ? 'ERR_ACTION_OUTCOME_UNKNOWN' : 'ERR_ACTION_EXECUTION_FAILED')).slice(0,100) });
+  } catch {}
+}
 const READ_ONLY_TOOLS = new Set([
   'get_server_overview', 'search_web', 'read_webpage', 'recall_server_memory', 'search_server_knowledge',
   'list_server_structure', 'get_fleet_rooms', 'get_bot_health', 'get_member_name_change_audit'
@@ -343,7 +353,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         throw error;
       }
     };
-    const isGuildOwner = isBotOwner(actorId, guild);
+    const isGuildOwner = isActualGuildOwner(actorId, guild);
     const historyKey = String(guild.id) + ':' + String(channel?.id || 'unknown') + ':' + String(actorId);
     const historyScope = { guildId: guild.id, channelId: channel?.id || 'unknown', userId: actorId };
     const priorHistory = getHistory(historyKey, historyScope);
@@ -547,8 +557,9 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     }
 
     const context = { guild, channel, actorId, getGuildConfig, isAdmin, discordMentions };
+    let execution = null;
     try {
-      const execution = await withinBudget(
+      execution = await withinBudget(
         () => executeTool(parsedIntent.intent, JSON.stringify(parsedIntent.args), context),
         'Deterministic action executor'
       );
@@ -573,6 +584,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
           fleetClientFactory: createFleetClient
         }), 'Post-action verification');
         if (!verified?.verified) throw Object.assign(new Error('Action was executed but verification did not pass.'), { code: 'ERR_POST_ACTION_VERIFICATION_FAILED' });
+        if (execution.actionRunId) db.updateActionStep(execution.actionRunId, 0, 'succeeded', { result: { verified: true } });
         const campaign = parsedIntent.intent === 'send_role_dm_campaign';
         const campaignResult = execution.result || execution;
         const message = campaign
@@ -587,6 +599,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       saveTurn(answer);
       return { content: answer, pendingAction: null, provider: providerName };
     } catch (error) {
+      if (execution?.actionRunId) markActionRunFailure(db, execution.actionRunId, 0, error);
       await selfRepair.recordRuntimeError(error, 'ai-action-' + parsedIntent.intent, guild.id);
       const answer = notDone(error);
       saveTurn(answer);
@@ -595,8 +608,8 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
   }
 
   async function runAIDoctor(guild, actorId) {
-    if (!guild || !isBotOwner(actorId, guild)) {
-      throw Object.assign(new Error('Only the Discord server owner or configured SK bot owner can run /ai-doctor.'), { code: 'ERR_AI_DOCTOR_OWNER_ONLY' });
+    if (!guild || !isActualGuildOwner(actorId, guild)) {
+      throw Object.assign(new Error('Only the actual Discord server owner (guild.ownerId) can run /ai-doctor.'), { code: 'ERR_AI_DOCTOR_OWNER_ONLY' });
     }
     const runCheck = async (name, operation) => {
       const started = performance.now();
@@ -725,7 +738,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     db.setGuildInstructions(interaction.guildId, instructions, interaction.user.id);
     db.audit({ guildId: interaction.guildId, actorId: interaction.user.id, action: 'update-ai-instructions', status: 'completed' });
     await interaction.reply({
-      content: 'SK AI instructions updated for this server. They are stored in the existing Railway data volume.',
+      content: 'SK AI instructions updated for this server. They are stored in the configured persistent bot data directory.',
       ephemeral: true,
       allowedMentions: { parse: [] }
     });
@@ -737,7 +750,11 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
     const id = interaction.customId.slice(isConfirm ? 'sk-ai-confirm:'.length : 'sk-ai-cancel:'.length);
     if (!isConfirm) {
       const cancelled = cancelPendingAction({ id, guildId: interaction.guildId, requesterId: interaction.user.id });
-      if (cancelled) db.audit({ guildId: interaction.guildId, actorId: interaction.user.id, action: 'cancel-ai-action', status: 'cancelled' });
+      if (cancelled) {
+        const run = db.getActionRun?.(id);
+        if (run?.steps?.[0]?.status === 'prepared') db.updateActionStep(id, 0, 'failed', { errorCode: 'CONFIRMATION_CANCELLED' });
+        db.audit({ guildId: interaction.guildId, actorId: interaction.user.id, action: 'cancel-ai-action', status: 'cancelled' });
+      }
       await interaction.reply({
         content: cancelled ? 'Pending action cancelled.' : 'This action cannot be cancelled by this user or is no longer pending.',
         ephemeral: true,
@@ -775,6 +792,7 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
         return { ok: true, context: { guild } };
       },
       execute: async item => {
+        try {
         const executed = await executeConfirmedAction({
           guild: interaction.guild,
           actorId: interaction.user.id,
@@ -799,10 +817,21 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
           publicChatChannelId: config.publicChatChannelId,
           fleetClientFactory: createFleetClient
         });
+        if (item.runId) db.updateActionStep(item.runId, Number(item.stepIndex) || 0, 'succeeded', { result: { verified: true } });
         return executed;
+        } catch (error) {
+          markActionRunFailure(db, item.runId, item.stepIndex, error);
+          throw error;
+        }
       }
       });
+      if (!outcome?.ok && !String(outcome?.reason || '').startsWith('Only the original requester')) {
+        const run = db.getActionRun?.(id);
+        if (run?.steps?.[0]?.status === 'prepared') db.updateActionStep(id, 0, 'failed', { errorCode: 'CONFIRMATION_NOT_EXECUTED' });
+      }
     } catch (error) {
+      const run = db.getActionRun?.(id);
+      if (run?.steps?.[0]?.status === 'prepared') db.updateActionStep(id, 0, 'failed', { errorCode: String(error?.code || 'CONFIRMATION_FAILED') });
       outcome = {
         ok: false,
         reason: String(error.message || 'The action failed during execution.').slice(0, 300),

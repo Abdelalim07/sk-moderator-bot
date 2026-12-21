@@ -4,7 +4,9 @@ import { createSelfRepairStore, redactRuntimeText, SELF_REPAIR_REPEAT_THRESHOLD 
 import { createRecoveryEngine, classifyRecoveryFailure } from './recovery.mjs';
 
 const REPOSITORY = 'Abdelalim07/sk-moderator-bot';
-const BASE_BRANCH = 'feat/ai-agent-v2';
+// master is the integration target: the audit baseline confirmed that
+// feat/ai-agent-v2 is 44 commits behind it. Repairs remain PR-only.
+const BASE_BRANCH = 'master';
 const API = 'https://api.github.com';
 const CI_TIMEOUT_MS = 8 * 60 * 1000;
 const CI_POLL_MS = 10 * 1000;
@@ -25,14 +27,14 @@ const BLOCKED_SEGMENTS = new Set([
   'error-store', 'secret', 'secrets', 'credential', 'credentials'
 ]);
 
-function requireOwner(guild, actorId, isBotOwner = () => false) {
-  if (!guild?.id || !guild?.ownerId || (String(actorId) !== String(guild.ownerId) && !isBotOwner(actorId, guild))) {
-    throw new Error('Only the Discord server owner or configured SK bot owner can manage Self-repair.');
+function requireOwner(guild, actorId) {
+  if (!guild?.id || !guild?.ownerId || String(actorId) !== String(guild.ownerId)) {
+    throw new Error('Only the actual Discord server owner (guild.ownerId) can manage Self-repair.');
   }
 }
 function githubToken(env) {
   const token = String(env.SK_GITHUB_TOKEN || '').trim();
-  if (!token) throw new Error('SK_GITHUB_TOKEN is missing from Railway Variables. No GitHub changes were made.');
+  if (!token) throw new Error('SK_GITHUB_TOKEN is missing from the configured bot environment. No GitHub changes were made.');
   return token;
 }
 function validateFilePath(value) {
@@ -175,7 +177,7 @@ function selfRepairUserMessage(error) {
 }
 
 export function createSelfRepairService({
-  client, dataRoot, router, db, env = process.env, fetchImpl = fetch, isBotOwner = () => false,
+  client, dataRoot, router, db, env = process.env, fetchImpl = fetch,
   ciTimeoutMs = CI_TIMEOUT_MS, pollIntervalMs = CI_POLL_MS
 }) {
   const store = createSelfRepairStore(dataRoot);
@@ -225,7 +227,7 @@ export function createSelfRepairService({
   }
 
   async function createRepairPR({ guild, actorId, proposal, errorFingerprint = null }) {
-    requireOwner(guild, actorId, isBotOwner);
+    requireOwner(guild, actorId);
     const patch = validateSelfRepairProposal(proposal);
     const token = githubToken(env);
     await assertNoOpenPR(token);
@@ -320,7 +322,7 @@ export function createSelfRepairService({
   }
 
   async function diagnoseError({ guild, actorId, fingerprint }) {
-    requireOwner(guild, actorId, isBotOwner);
+    requireOwner(guild, actorId);
     const token = githubToken(env);
     const error = store.getError(fingerprint);
     if (!error) throw new Error('The selected runtime error record is unavailable.');
@@ -388,8 +390,8 @@ export function createSelfRepairService({
       }
       try {
         const requesterId = String(job.payload?.actorId || guild.ownerId);
-        if (requesterId !== String(guild.ownerId) && !isBotOwner(requesterId, guild)) {
-          recovery.failPermanent(job, recoveryWorkerId, 'The original delegated bot owner is no longer authorized in this guild.');
+        if (requesterId !== String(guild.ownerId)) {
+          recovery.failPermanent(job, recoveryWorkerId, 'The original requester is no longer the actual Discord guild owner.');
           return;
         }
         const result = job.type === 'self_repair.generate'
@@ -426,7 +428,7 @@ export function createSelfRepairService({
   }
 
   async function createOwnerDevelopmentPRNow({ guild, actorId, input }) {
-    requireOwner(guild, actorId, isBotOwner);
+    requireOwner(guild, actorId);
     const token = githubToken(env);
     const request = redactRuntimeText(input?.request || input?.description || '', 3000).trim();
     if (request.length < 12) throw new Error('Describe the requested development change in at least 12 characters.');
@@ -455,7 +457,7 @@ export function createSelfRepairService({
   }
 
   async function queueOrCreateOwnerDevelopmentPR({ guild, actorId, input }) {
-    requireOwner(guild, actorId, isBotOwner);
+    requireOwner(guild, actorId);
     const request = redactRuntimeText(input?.request || input?.description || '', 3000).trim();
     if (request.length < 12) throw new Error('Describe the requested development change in at least 12 characters.');
     const requestHash = createHash('sha256').update(request.toLowerCase()).digest('hex').slice(0, 32);
@@ -522,7 +524,7 @@ export function createSelfRepairService({
   }
 
   async function markRepairReviewed({ requestId, guild, actorId }) {
-    requireOwner(guild, actorId, isBotOwner);
+    requireOwner(guild, actorId);
     const request = store.getRepairRequest(requestId);
     if (!request || request.status !== 'awaiting_approval' ||
         request.guildId !== String(guild.id) ||
@@ -538,7 +540,7 @@ export function createSelfRepairService({
   }
 
   async function rejectRepair({ requestId, guild, actorId }) {
-    requireOwner(guild, actorId, isBotOwner);
+    requireOwner(guild, actorId);
     const request = store.getRepairRequest(requestId);
     if (!request || request.status !== 'awaiting_approval' ||
         request.guildId !== String(guild.id) ||
@@ -570,7 +572,7 @@ export function createSelfRepairService({
         if (pending) guild = client.guilds.cache.get(String(pending.guildId)) || null;
       }
     }
-    if (!guild || (String(interaction.user?.id || '') !== String(guild.ownerId) && !isBotOwner(interaction.user, guild))) {
+    if (!guild || String(interaction.user?.id || '') !== String(guild.ownerId)) {
       await interaction.reply({
         content: 'Only the Discord server owner or configured SK bot owner may use Self-repair controls.',
         ...privateOptions(interaction),

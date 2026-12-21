@@ -45,17 +45,22 @@ test('AI feature is disabled by default and uses only the approved model default
   assert.equal(isAIEnabled({ SK_AI_ENABLED: 'true' }), true);
   const config = getAIConfig({});
   assert.equal(config.groqModel, 'openai/gpt-oss-20b');
+  assert.equal(config.groqDailyLimit, 90);
   assert.equal(config.cloudflareModel, '@cf/openai/gpt-oss-20b');
   assert.equal(config.anthropicKey, '');
   assert.equal(config.anthropicModel, 'claude-sonnet-5-5');
-  assert.equal(config.anthropicMonthlyCapMicros, 5_000_000);
-  const anthropicConfig = getAIConfig({
-    ANTHROPIC_API_KEY: 'test-anthropic-key',
-    SK_AI_ANTHROPIC_MODEL: 'claude-sonnet-5-5',
-    SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '2.5'
-  });
-  assert.equal(anthropicConfig.anthropicKey, 'test-anthropic-key');
-  assert.equal(anthropicConfig.anthropicMonthlyCapMicros, 2_500_000);
+  assert.equal(config.anthropicMonthlyCapMicros, 0);
+  assert.equal(config.anthropicEnabled, false);
+  const keyWithoutOptIn = getAIConfig({ ANTHROPIC_API_KEY: 'test-anthropic-key', SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '2.5' });
+  assert.equal(keyWithoutOptIn.anthropicKey, '');
+  assert.equal(keyWithoutOptIn.anthropicEnabled, false);
+  const optedInAnthropic = getAIConfig({ SK_AI_ANTHROPIC_ENABLED: 'true', ANTHROPIC_API_KEY: 'test-anthropic-key', SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '2.5' });
+  assert.equal(optedInAnthropic.anthropicKey, 'test-anthropic-key');
+  assert.equal(optedInAnthropic.anthropicEnabled, true);
+  assert.equal(optedInAnthropic.anthropicMonthlyCapMicros, 2_500_000);
+  const invalidAnthropicCap = getAIConfig({ SK_AI_ANTHROPIC_ENABLED: 'true', ANTHROPIC_API_KEY: 'test', SK_AI_ANTHROPIC_MONTHLY_CAP_USD: 'broken' });
+  assert.equal(invalidAnthropicCap.anthropicMonthlyCapMicros, 0);
+  assert.equal(invalidAnthropicCap.anthropicKey, '');
   assert.equal(getAIConfig({ SK_AI_ANTHROPIC_MONTHLY_CAP_USD: '0' }).anthropicMonthlyCapMicros, 0);
   assert.equal(config.publicChatChannelId, '1579967386025468025');
   assert.equal(getAIConfig({ SK_AI_PUBLIC_CHAT_CHANNEL_ID: '1579967386025468030' }).publicChatChannelId, '1579967386025468030');
@@ -95,6 +100,7 @@ test('language detection and localized fallbacks cover every advertised language
     ['ja', 'いや、その作戦はひどいね'],
     ['ko', '와, 그건 정말 어이없네'],
     ['zh', '这操作也太离谱了吧'],
+    ['nl', 'bro, wat een rare zet'],
     ['nl', 'bro, wat een rare zet']
   ];
   for (const [language, sample] of samples) {
@@ -120,10 +126,10 @@ test('SQLite stores server instructions, usage and audit without member-profile 
     inspect.close();
     const applicationTables = tables.filter(name => !name.startsWith('ai_search_documents_fts_'));
     assert.deepEqual(applicationTables.sort(), [
-      'ai_access_settings', 'ai_allowed_senders', 'ai_audit', 'ai_channel_access_settings',
-      'ai_confirmation_settings', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings',
-      'ai_jobs', 'ai_provider_health', 'ai_quota_reservations', 'ai_search_documents',
-      'ai_search_documents_fts', 'ai_server_memory', 'ai_usage', 'app_data_migrations', 'sqlite_sequence'
+      'ai_access_settings', 'ai_action_runs', 'ai_action_steps', 'ai_allowed_senders', 'ai_audit', 'ai_channel_access_settings',
+      'ai_confirmation_settings', 'ai_conversations', 'ai_dm_campaigns', 'ai_guild_settings', 'ai_jobs', 'ai_provider_health',
+      'ai_quota_reservations', 'ai_search_documents', 'ai_search_documents_fts', 'ai_server_memory', 'ai_server_memory_conflicts',
+      'ai_usage', 'app_data_migrations', 'sqlite_sequence'
     ].sort());
   });
 });
@@ -187,12 +193,13 @@ test('SQLite persists bounded conversation history across restarts with guild, c
     const now = Date.now();
     const messages = Array.from({ length: 20 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: 'message-' + index }));
     db = await openAIDatabase(directory);
-    assert.equal(db.saveConversation({ ...scope, messages, now }), 16);
+    assert.equal(db.saveConversation({ ...scope, messages, now }), 8);
     db.close();
     db = await openAIDatabase(directory);
-    assert.equal(db.loadConversation({ ...scope, now: now + 1_000 }).length, 16);
+    assert.equal(db.loadConversation({ ...scope, now: now + 1_000 }).length, 8);
     assert.equal(db.loadConversation({ guildId: 'guild-2', channelId: 'channel-1', userId: 'user-1', now: now + 1_000 }).length, 0);
     assert.equal(db.loadConversation({ ...scope, now: now + 1_000 }).at(-1).content, 'message-19');
+    assert.equal(db.loadConversation({ ...scope, now: now + 1_000 })[0].content, 'message-12');
     assert.equal(db.loadConversation({ ...scope, now: now + 30 * 60_000 + 1 }).length, 0);
     assert.equal(db.clearConversation(scope), false);
   } finally {

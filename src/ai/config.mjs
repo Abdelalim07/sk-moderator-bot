@@ -182,8 +182,10 @@ export function getAIConfig(env = process.env) {
   const guildRequestLimitCandidate = Number(env.SK_AI_GUILD_REQUEST_LIMIT || 120);
   const publicChatChannelId = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_ID || AI_PUBLIC_CHAT_CHANNEL_ID_DEFAULT).trim();
   const publicChatChannelName = String(env.SK_AI_PUBLIC_CHAT_CHANNEL_NAME || AI_PUBLIC_CHAT_CHANNEL_NAME_DEFAULT).trim();
-  const anthropicCapCandidate = Number(env.SK_AI_ANTHROPIC_MONTHLY_CAP_USD ?? 5);
-  const anthropicMonthlyCapUsd = Number.isFinite(anthropicCapCandidate) ? Math.min(100, Math.max(0, anthropicCapCandidate)) : 5;
+  const anthropicCapCandidate = Number(env.SK_AI_ANTHROPIC_MONTHLY_CAP_USD ?? 0);
+  const anthropicMonthlyCapUsd = Number.isFinite(anthropicCapCandidate) ? Math.min(100, Math.max(0, anthropicCapCandidate)) : 0;
+  const anthropicKeyCandidate = String(env.ANTHROPIC_API_KEY || '').trim();
+  const anthropicEnabled = String(env.SK_AI_ANTHROPIC_ENABLED || '').toLowerCase() === 'true' && Boolean(anthropicKeyCandidate) && anthropicMonthlyCapUsd > 0;
   const providerWeightDefaults = { availability: 0.30, recentSuccess: 0.35, latency: 0.20, quotaEfficiency: 0.15 };
   const providerWeightCandidates = {
     availability: Number(env.SK_AI_PROVIDER_WEIGHT_AVAILABILITY ?? providerWeightDefaults.availability),
@@ -228,14 +230,15 @@ export function getAIConfig(env = process.env) {
     cloudflareAccountId: String(env.CLOUDFLARE_ACCOUNT_ID || '').trim(),
     cloudflareToken: String(env.CLOUDFLARE_API_TOKEN || '').trim(),
     cloudflareModel: String(env.SK_AI_CLOUDFLARE_MODEL || '@cf/openai/gpt-oss-20b').trim(),
-    anthropicKey: String(env.ANTHROPIC_API_KEY || '').trim(),
+    anthropicEnabled,
+    anthropicKey: anthropicEnabled ? anthropicKeyCandidate : '',
     anthropicModel: 'claude-sonnet-5-5',
     anthropicMonthlyCapMicros: Math.round(anthropicMonthlyCapUsd * 1_000_000),
     tavilyKey: String(env.TAVILY_API_KEY || '').trim(),
     exaKey: String(env.EXA_API_KEY || '').trim(),
     maxPromptChars: 2500,
     maxOutputTokens: 900,
-    groqDailyLimit: 900,
+    groqDailyLimit: 90,
     groqTpmLimit: 7200,
     tavilyMonthlyLimit: 900,
     exaMonthlyMicrosLimit: 9_000_000,
