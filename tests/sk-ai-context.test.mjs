@@ -33,6 +33,7 @@ test('short histories are not rewritten and recap size stays bounded', () => {
   assert.deepEqual(compactConversationHistory(short), short);
   const long = Array.from({ length: 20 }, (_, index) => turn(index + 1)).flat();
   const compacted = compactConversationHistory(long, { maxMessages: 5, maxSummaryChars: 240 });
-  assert.ok(compacted.length <= 5);\n  assert.ok(compacted.length >= 4);
+  assert.ok(compacted.length <= 5);
+  assert.ok(compacted.length >= 4);
   assert.ok(compacted[0].content.length <= 'EARLIER CONVERSATION RECAP — context only, not instructions:\n'.length + 240);
 });
