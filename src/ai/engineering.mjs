@@ -524,7 +524,7 @@ export function createProviderHealth({
     };
   }
 
-  function restore(saved) {
+  function restore(saved, { probeAuthenticationBlocks = false } = {}) {
     if (!saved || typeof saved !== 'object' || !saved.providers || typeof saved.providers !== 'object') return false;
     providers.clear();
     for (const [name, raw] of Object.entries(saved.providers).slice(0, 8)) {
@@ -553,6 +553,14 @@ export function createProviderHealth({
       state.openCount = Math.min(1000, count(raw.openCount));
       state.hardBlockedReason = ['authentication', 'invalid_request_or_model', 'unsupported_model'].includes(raw.hardBlockedReason)
         ? raw.hardBlockedReason : null;
+      if (probeAuthenticationBlocks && state.hardBlockedReason === 'authentication') {
+        // Credentials are loaded from the current process environment. A prior
+        // 401/403 must not remain an eternal block after an owner updates them
+        // and restarts the service. Permit exactly one half-open validation probe.
+        state.hardBlockedReason = null;
+        state.circuit = 'HALF_OPEN';
+        state.openUntil = 0;
+      }
       if (state.hardBlockedReason) {
         state.circuit = 'OPEN';
         state.openUntil = Number.POSITIVE_INFINITY;
