@@ -16,7 +16,7 @@ const { ChannelType, PermissionFlagsBits } = await import("discord.js");
 const { loadState, refreshState, getState, guildConfig, persist } = await import("./discord-bot/storage.mjs");
 const { createDiscordBot } = await import("./discord-bot/bot-core.mjs");
 const { performanceSnapshot, stopPerformanceMonitoring } = await import("./discord-bot/performance.mjs");
-const { buildHealthResponse } = await import("./discord-bot/health.mjs");
+const { buildHealthResponse, resolveReleaseCommitSha } = await import("./discord-bot/health.mjs");
 const { bearerOrSession, oauthEnabled, oauthStart, oauthCallback, canManageGuild } = await import("./discord-bot/dashboard-auth.mjs");
 
 const port = Number(process.env.SERVER_PORT || process.env.PORT || 3000);
@@ -235,7 +235,7 @@ const server = createServer(async (request, response) => {
       const health = buildHealthResponse({
         botState: state.bot,
         startedAt: state.startedAt,
-        commitSha: process.env.RAILWAY_GIT_COMMIT_SHA || null,
+        commitSha: resolveReleaseCommitSha(process.env),
         aiState: state.aiState,
       });
       const statusCode = url.pathname === "/ready"

@@ -1,3 +1,10 @@
+export function resolveReleaseCommitSha(env = process.env) {
+  for (const key of ["SK_RELEASE_SHA", "GITHUB_SHA", "RAILWAY_GIT_COMMIT_SHA"]) {
+    const value = String(env?.[key] || "").trim();
+    if (/^[a-f0-9]{40}$/iu.test(value)) return value;
+  }
+  return null;
+}
 export function buildHealthResponse({ botState, startedAt, now = Date.now(), commitSha = null, aiState = null } = {}) {
   const ready = botState?.ready === true && botState?.status === 'online';
   const uptimeSeconds = Number.isFinite(Number(startedAt))
