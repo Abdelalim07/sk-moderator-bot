@@ -2126,11 +2126,13 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
     permissions: { has: permission => permission === PermissionFlagsBits.ModerateMembers || permission === PermissionFlagsBits.BanMembers },
     roles: { highest: { position: 20 } },
   };
+  let appliedTimeout = null;
   const target = {
     id: '12345678901234567',
     displayName: 'Ace',
     user: { username: 'aceone' },
     roles: { highest: { position: 1 } },
+    disableCommunicationUntil: async (expiry, reason) => { appliedTimeout = { expiry, reason }; },
   };
   const guild = {
     id: 'guild-timeout-units',
@@ -2155,15 +2157,24 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
   }), context);
   assert.equal(timeout.status, 'awaiting_confirmation');
   let confirmedTimeoutArgs;
+  let confirmedAt;
   const confirmedTimeout = await confirmPendingAction({
     id: timeout.pendingAction.id,
     guildId: guild.id,
     requesterId: actor.id,
     authorize: async () => ({ ok: true }),
-    execute: async item => { confirmedTimeoutArgs = item.args; return {}; },
+    execute: async item => {
+      confirmedTimeoutArgs = item.args;
+      confirmedAt = Date.now();
+      return executeConfirmedAction({ guild, actorId: actor.id, item, getGuildConfig, isAdmin, db: {} });
+    },
   });
   assert.equal(confirmedTimeout.ok, true);
   assert.equal(confirmedTimeoutArgs.durationSeconds, 3);
+  assert.ok(appliedTimeout?.expiry instanceof Date, 'confirmed Discord timeout must receive a Date expiry');
+  assert.ok(appliedTimeout.expiry.getTime() - confirmedAt >= 2_900, 'confirmed timeout must retain at least 2.9 seconds');
+  assert.ok(appliedTimeout.expiry.getTime() - confirmedAt <= 3_100, 'confirmed timeout must not fall back to 600 seconds');
+  assert.equal(confirmedTimeout.result.message, 'timeout applied to Ace for 3 seconds');
 
   await assert.rejects(() => executor('moderate_member', JSON.stringify({
     member_name: 'Ace',
