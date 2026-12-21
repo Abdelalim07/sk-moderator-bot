@@ -54,7 +54,11 @@ const slashCommands = [
   new SlashCommandBuilder().setName('trackchannel').setDescription('Set the default player-alert channel; omit to validate the built-in default').addChannelOption(option => option.setName('channel').setDescription('Text channel for default alerts').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder().setName('logs').setDescription('Search or export audit logs').addStringOption(option => option.setName('category').setDescription('Log category').addChoices({ name: 'All', value: 'all' }, { name: 'Moderation', value: 'moderation' }, { name: 'Announcements', value: 'announcements' }, { name: 'Duel', value: 'duel' }, { name: 'Tracking', value: 'tracking' }, { name: 'Members', value: 'members' }, { name: 'Messages', value: 'messages' }, { name: 'Avatars', value: 'avatars' })).addStringOption(option => option.setName('search').setDescription('Text to search for')).addBooleanOption(option => option.setName('export').setDescription('Export matching entries as JSON')),
   new SlashCommandBuilder().setName('logchannel').setDescription('Set an audit log destination').addStringOption(option => option.setName('category').setDescription('Log category').setRequired(true).addChoices({ name: 'All', value: 'all' }, { name: 'Moderation', value: 'moderation' }, { name: 'Announcements', value: 'announcements' }, { name: 'Duel', value: 'duel' }, { name: 'Tracking', value: 'tracking' }, { name: 'Members', value: 'members' }, { name: 'Messages', value: 'messages' }, { name: 'Avatars', value: 'avatars' })).addChannelOption(option => option.setName('channel').setDescription('Text channel; omit to disable the category').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
-  new SlashCommandBuilder().setName('newgamedetect').setDescription('Enable or disable new-game alerts').addBooleanOption(option => option.setName('enabled').setDescription('Enable detection').setRequired(true)),
+  new SlashCommandBuilder().setName('newgamedetect').setDescription('Configure new-game alerts to a channel, DM or both')
+    .addBooleanOption(option => option.setName('enabled').setDescription('Enable or disable detection').setRequired(true))
+    .addStringOption(option => option.setName('destination').setDescription('Where new-game alerts are delivered').addChoices({ name: 'Channel', value: 'channel' }, { name: 'DM', value: 'dm' }, { name: 'Both', value: 'both' }))
+    .addChannelOption(option => option.setName('channel').setDescription('Text channel for new-game alerts').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+    .addUserOption(option => option.setName('recipient').setDescription('Member who receives new-game DMs')),
   new SlashCommandBuilder().setName('prefix').setDescription('Change the server command prefix').addStringOption(option => option.setName('value').setDescription('One or more prefix characters').setRequired(true).setMinLength(1).setMaxLength(3)),
   new SlashCommandBuilder().setName('alias').setDescription('Add or remove a command alias').addStringOption(option => option.setName('command').setDescription('Command name').setRequired(true)).addStringOption(option => option.setName('alias').setDescription('Alias text').setRequired(true)).addStringOption(option => option.setName('action').setDescription('Add or remove').addChoices({ name: 'Add', value: 'add' }, { name: 'Remove', value: 'remove' })),
   new SlashCommandBuilder().setName('announce').setDescription('Send an administrator announcement').addStringOption(option => option.setName('destination').setDescription('Delivery destination').setRequired(true).addChoices({ name: 'Channel', value: 'channel' }, { name: 'Direct message', value: 'dm' })).addStringOption(option => option.setName('message').setDescription('Announcement text').setRequired(true).setMaxLength(2000)).addChannelOption(option => option.setName('channel').setDescription('Destination text channel').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)).addUserOption(option => option.setName('recipient').setDescription('DM recipient')).addMentionableOption(option => option.setName('mention').setDescription('Optional user or role to mention')).addBooleanOption(option => option.setName('mass_mentions').setDescription('Explicitly allow @here and @everyone')),
@@ -165,7 +169,7 @@ const commandHelp = {
   tracklist: { summary: 'List active trackers for this server.', usage: 'tracklist', access: 'Everyone', example: '!tracklist' },
   untrack: { summary: 'Remove your trackers for a player; staff can remove all matching trackers.', usage: 'untrack "Player"', access: 'Tracker owner, Moderator or Administrator', example: '!untrack "Pilot"' },
   trackchannel: { summary: 'Set the verified default text channel for player alerts. You may reset it to the built-in channel.', usage: 'trackchannel <#channel|reset>', access: 'Server owner, Administrator or configured Administrator role', example: '!trackchannel #alerts' },
-  newgamedetect: { summary: 'Enable or disable new-game notifications.', usage: 'newgamedetect on|off', access: 'Moderator', example: '!newgamedetect on' },
+  newgamedetect: { summary: 'Detect newly appearing SK rooms and deliver alerts to a channel, DM or both.', usage: 'newgamedetect on|off [channel|dm|both] [#channel] [@user]', access: 'Moderator', example: '!newgamedetect on both #new-games @user' },
   prefix: { summary: 'Change the server command prefix.', usage: 'prefix <1-3 characters>', access: 'Moderator or Manage Server', example: '!prefix ?' },
   alias: { summary: 'Register or remove a custom alias.', usage: 'alias <command> <alias> [add|remove]', access: 'Moderator or Manage Server', example: '!alias clear Cls add' },
   announce: { summary: 'Send an announcement to a channel or a user DM.', usage: 'announce channel #channel <message> | announce dm @user <message> [--mass]', access: 'Server owner, native Administrator or configured Administrator role', example: '!announce channel #news Server event starts at 8 PM' },
@@ -500,7 +504,7 @@ async function interactionAsMessage(interaction, actorMember) {
   else if (name === 'trackchannel') args = [selectedChannel?.id || ''];
   else if (name === 'logs') args = [options.getString('category') || 'all', options.getString('search') || '', ...(options.getBoolean('export') ? ['export'] : [])];
   else if (name === 'logchannel') args = [options.getString('category'), options.getChannel('channel')?.id || 'off'];
-  else if (name === 'newgamedetect') args = [options.getBoolean('enabled') ? 'on' : 'off'];
+  else if (name === 'newgamedetect') args = [options.getBoolean('enabled') ? 'on' : 'off', options.getString('destination') || '', selectedChannel?.id || '', recipient?.id || ''];
   else if (name === 'prefix') args = [options.getString('value')];
   else if (name === 'alias') args = [options.getString('command'), options.getString('alias'), options.getString('action') || 'add'];
   else if (name === 'announce') {
@@ -1015,7 +1019,104 @@ export function createDiscordBot({ onStatus = () => {} } = {}) {
         { name: 'Scope', value: privileged ? 'All matching server trackers' : 'Your matching trackers' },
       ]);
     }
-    if (cmd.name === 'newgamedetect') { const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(cmd.args[0]).toLowerCase()); config.newGameDetect = { ...(config.newGameDetect || {}), enabled }; await persist(); return reply(message, 'New-game detection', enabled ? 'Enabled.' : 'Disabled.', enabled ? 0x23a55a : 0xef4444); }
+    if (cmd.name === 'newgamedetect') {
+      const args = cmd.args || [];
+      const enabled = ['on', 'enable', 'enabled', 'true', 'تشغيل'].includes(String(args[0] || '').toLowerCase());
+      const current = config.newGameDetect || {};
+      if (!enabled) {
+        config.newGameDetect = { ...current, enabled: false };
+        await persist();
+        return reply(message, 'New-game detection disabled', 'No new-game alerts will be sent for this server.', THEME.warning);
+      }
+
+      const destination = String(args[1] || current.destination || 'channel').toLowerCase();
+      if (!['channel', 'dm', 'both'].includes(destination)) {
+        return reply(message, 'Invalid alert destination', 'Choose Channel, DM, or Both.', THEME.danger);
+      }
+      const wantsChannel = destination === 'channel' || destination === 'both';
+      const wantsDM = destination === 'dm' || destination === 'both';
+      const channelMention = message.mentions?.channels?.first?.() || null;
+      const recipientMention = message.mentions?.users?.first?.() || null;
+      const channelArgument = String(args[2] || '').replace(/[<#>]/gu, '');
+      const recipientArgument = String(args[3] || '').replace(/[<@!>]/gu, '');
+      const channelId = wantsChannel
+        ? channelArgument || channelMention?.id || current.channelId || String(message.channel?.id || '')
+        : '';
+      const recipientId = wantsDM
+        ? recipientArgument || recipientMention?.id || current.recipientId || String(message.author.id)
+        : '';
+
+      let channel = null;
+      if (wantsChannel) {
+        if (!/^\d{17,22}$/u.test(channelId)) {
+          return reply(message, 'New-game channel required', 'Select a text channel with /newgamedetect or use !newgamedetect on channel #channel.', THEME.danger);
+        }
+        channel = message.guild.channels.cache.get(channelId) ||
+          await message.guild.channels.fetch(channelId).catch(() => null);
+        if (!channel || ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type) || !channel.isTextBased()) {
+          return reply(message, 'Invalid alert channel', 'Choose a server text or announcement channel.', THEME.danger);
+        }
+        const botMember = message.guild.members.me ||
+          await message.guild.members.fetch(message.client.user.id).catch(() => null);
+        const permissions = botMember ? channel.permissionsFor(botMember) : null;
+        if (!permissions?.has([
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.EmbedLinks,
+        ])) {
+          return reply(message, 'Alert channel permissions missing', 'The bot needs View Channel, Send Messages, and Embed Links in the selected channel.', THEME.danger);
+        }
+      }
+
+      let recipientUser = null;
+      if (wantsDM) {
+        if (!/^\d{17,20}$/u.test(recipientId)) {
+          return reply(message, 'DM recipient required', 'Choose a server member for DM delivery.', THEME.danger);
+        }
+        const recipientMember = recipientId === message.author.id
+          ? message.member
+          : message.guild.members.cache.get(recipientId) || await message.guild.members.fetch(recipientId).catch(() => null);
+        if (!recipientMember || recipientMember.user?.bot) {
+          return reply(message, 'Invalid DM recipient', 'The selected DM recipient must be a non-bot member of this server.', THEME.danger);
+        }
+        recipientUser = recipientMember.user || await message.client.users.fetch(recipientId).catch(() => null);
+        if (!recipientUser || recipientUser.bot) {
+          return reply(message, 'Invalid DM recipient', 'The selected DM recipient is not available.', THEME.danger);
+        }
+      }
+
+      const setupNotice = embed(
+        'New-game detection configured',
+        'This destination is verified. SK Moderator will notify you when a new live room first appears after activation.',
+        THEME.success,
+        message.client,
+        [{ name: 'Delivery', value: destination.toUpperCase() }]
+      );
+      try {
+        if (channel) await channel.send({ embeds: [setupNotice], allowedMentions: { parse: [] } });
+        if (recipientUser) await recipientUser.send({ embeds: [setupNotice], allowedMentions: { parse: [] } });
+      } catch (error) {
+        return reply(message, 'New-game alerts not enabled', 'The setup test could not be delivered, so the previous settings were kept. ' + friendlyDiscordError(error), THEME.danger);
+      }
+
+      config.newGameDetect = {
+        ...current,
+        enabled: true,
+        destination,
+        channelId: wantsChannel ? channelId : '',
+        recipientId: wantsDM ? recipientId : '',
+        mention: String(current.mention || ''),
+      };
+      await persist();
+      const channelLabel = channel ? '<#' + channelId + '>' : 'Not used';
+      const recipientLabel = recipientUser ? '<@' + recipientId + '>' : 'Not used';
+      return reply(
+        message,
+        'New-game detection enabled',
+        'Delivery: ' + destination.toUpperCase() + '\nChannel: ' + channelLabel + '\nDM recipient: ' + recipientLabel + '\n\nThe setup test was delivered. Future alerts are sent only for rooms first detected after activation.',
+        THEME.success
+      );
+    }
     if (cmd.name === 'prefix') { const value = String(cmd.args[0] || '').trim(); if (!/^[^\s]{1,3}$/u.test(value)) return reply(message, 'Invalid prefix', 'Use one to three non-space characters, for example `!`, `?`, or `sk!`.', 0xef4444); config.prefix = value; await persist(); return reply(message, 'Prefix updated', `The server prefix is now **${value}**.`, 0x23a55a); }
     if (cmd.name === 'alias') {
       const requestedCommand = String(cmd.args[0] || '').toLowerCase();

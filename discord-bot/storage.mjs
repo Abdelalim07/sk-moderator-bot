@@ -14,7 +14,7 @@ const defaults = {
       logChannels: { all: 'mod-logs', avatars: 'avatar-logs', members: 'member-logs', messages: 'message-logs', moderation: 'mod-logs', announcements: 'mod-logs', duel: 'mod-logs', tracking: 'mod-logs' },
       tracking: { defaultChannelId: '1580179966505787404' },
       aliases: { ban: ['حظر'], clear: ['مسح'], mute: ['اسكات'] }, commands: {},
-      dmPunishments: true, newGameDetect: { enabled: true, channelId: 'game-links', mention: '@here' }
+      dmPunishments: true, newGameDetect: { enabled: false, destination: 'channel', channelId: '', recipientId: '', mention: '' }
     }
   },
   trackers: [{ id: 'preview-1', guildId: 'demo', playerName: 'Abdelalim', forever: true, remaining: null, requesterId: 'preview', channelId: 'game-links', status: 'Watching / Offline' }],
@@ -32,6 +32,13 @@ let pending = Promise.resolve();
 
 function normalizeGuild(id, saved = {}) {
   const base = structuredClone(defaults.guilds.demo);
+  const newGameDetect = { ...base.newGameDetect, ...(saved.newGameDetect || {}) };
+  if (!['channel', 'dm', 'both'].includes(String(newGameDetect.destination || '').toLowerCase())) newGameDetect.destination = 'channel';
+  if (!/^\d{17,22}$/u.test(String(newGameDetect.channelId || ''))) newGameDetect.channelId = '';
+  if (!/^\d{17,20}$/u.test(String(newGameDetect.recipientId || ''))) newGameDetect.recipientId = '';
+  const needsChannel = newGameDetect.destination === 'channel' || newGameDetect.destination === 'both';
+  const needsDM = newGameDetect.destination === 'dm' || newGameDetect.destination === 'both';
+  if ((needsChannel && !newGameDetect.channelId) || (needsDM && !newGameDetect.recipientId)) newGameDetect.enabled = false;
   return {
     ...base, ...saved, id, name: saved.name || id,
     modRoles: Array.isArray(saved.modRoles) ? saved.modRoles : [],
@@ -45,7 +52,7 @@ function normalizeGuild(id, saved = {}) {
     tracking: { ...base.tracking, ...(saved.tracking || {}) },
     aliases: { ...base.aliases, ...(saved.aliases || {}) },
     commands: saved.commands && typeof saved.commands === 'object' ? saved.commands : {},
-    newGameDetect: { ...base.newGameDetect, ...(saved.newGameDetect || {}) },
+    newGameDetect,
     warnings: saved.warnings && typeof saved.warnings === 'object' ? saved.warnings : {}
   };
 }

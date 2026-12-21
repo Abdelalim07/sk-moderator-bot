@@ -279,47 +279,108 @@ async function finalizeTrackerSession(session, now) {
   return complete;
 }
 
-async function announceNewGame(room) {
-  const state = getState();
+function newGameAlertEmbed(room) {
+  return createEmbed({
+    title: 'New SK Game Detected',
+    description: 'A new live room is available on SK Server Radar.',
+    color: THEME.primary,
+    iconURL: runtime?.client?.user?.displayAvatarURL?.({ extension: 'png', size: 128 }),
+    footer: 'SK MODERATOR • LIVE RADAR',
+    fields: [
+      { name: 'GAME', value: String(room.name || room.roomId || room.id || 'Unknown') },
+      { name: 'MODE', value: String(room.mode || 'Unknown') },
+      { name: 'REGION', value: String(room.region || 'Unknown') },
+      { name: 'PLAYERS', value: String(room.count ?? 'Unknown') },
+      { name: 'GAME LINK', value: isVerifiedGameUrl(room.link) ? '[Open Game Room](' + room.link + ')' : 'Unavailable' },
+    ],
+  });
+}
+
+async function announceNewGame(room, { state = getState(), client = runtime?.client } = {}) {
+  if (!client) return false;
   state.newGameDelivered ||= {};
   let completed = true;
-  for (const config of Object.values(state.guilds)) {
-    if (!config.newGameDetect?.enabled) continue;
-    const guild = runtime.client.guilds.cache.get(config.id);
-    const channel = channelFor(guild, config.newGameDetect.channelId);
-    if (!channel?.isTextBased()) { completed = false; continue; }
-    const sentGuilds = new Set(state.newGameDelivered[room.id] || []);
-    if (sentGuilds.has(config.id)) continue;
-    const mention = config.newGameDetect.mention || '';
-    try {
-      await channel.send({
-        content: mention,
-        allowedMentions: { parse: mention === '@here' || mention === '@everyone' ? ['everyone'] : [] },
-        embeds: [createEmbed({
-          title: 'New SK Game Detected',
-          description: 'A new live room is available on SK Server Radar.',
-          color: THEME.primary,
-          iconURL: runtime?.client?.user?.displayAvatarURL?.({ extension: 'png', size: 128 }),
-          footer: 'SK MODERATOR • LIVE RADAR',
-          fields: [
-            { name: 'GAME', value: String(room.name || room.roomId || room.id || 'Unknown') },
-            { name: 'MODE', value: '`' + String(room.mode || 'Unknown') + '`' },
-            { name: 'REGION', value: String(room.region || 'Unknown') },
-            { name: 'PLAYERS', value: '`' + String(room.count ?? 'Unknown') + '`' },
-            { name: 'GAME LINK', value: isVerifiedGameUrl(room.link) ? '[Open Game Room](' + room.link + ')' : 'Unavailable' },
-          ],
-        })],
-      });
-      sentGuilds.add(config.id);
-      state.newGameDelivered[room.id] = [...sentGuilds];
-    } catch (error) {
+  for (const config of Object.values(state.guilds || {})) {
+    const settings = config?.newGameDetect;
+    if (!settings?.enabled) continue;
+    const destination = String(settings.destination || 'channel').toLowerCase();
+    if (!['channel', 'dm', 'both'].includes(destination)) {
       completed = false;
-      console.error('[SK Tracker] New-game alert failed in guild ' + config.id + ':', error);
+      continue;
     }
+
+    const wantsChannel = destination === 'channel' || destination === 'both';
+    const wantsDM = destination === 'dm' || destination === 'both';
+    const delivered = new Set(state.newGameDelivered[room.id] || []);
+    const embedPayload = { embeds: [newGameAlertEmbed(room)], allowedMentions: { parse: [] } };
+
+    if (wantsChannel) {
+      const channelKey = String(config.id) + ':channel';
+      if (!delivered.has(channelKey) && !delivered.has(String(config.id))) {
+        const guild = client.guilds?.cache?.get(String(config.id));
+        const channel = channelFor(guild, settings.channelId);
+        if (!channel?.isTextBased()) {
+          completed = false;
+        } else {
+          const mention = String(settings.mention || '');
+          try {
+            await channel.send({
+              ...embedPayload,
+              content: mention,
+              allowedMentions: { parse: mention === '@here' || mention === '@everyone' ? ['everyone'] : [] },
+            });
+            delivered.add(channelKey);
+          } catch (error) {
+            completed = false;
+            console.error('[SK Tracker] New-game channel alert failed in guild ' + config.id + ':', error);
+          }
+        }
+      }
+    }
+
+    if (wantsDM) {
+      const recipientId = String(settings.recipientId || '');
+      const dmKey = String(config.id) + ':dm:' + recipientId;
+      if (!/^\d{17,20}$/u.test(recipientId)) {
+        completed = false;
+      } else if (!delivered.has(dmKey)) {
+        try {
+          const recipient = await client.users.fetch(recipientId);
+          if (!recipient || recipient.bot || typeof recipient.send !== 'function') throw new Error('Configured DM recipient is unavailable.');
+          await recipient.send(embedPayload);
+          delivered.add(dmKey);
+        } catch (error) {
+          completed = false;
+          console.error('[SK Tracker] New-game DM alert failed in guild ' + config.id + ':', error);
+        }
+      }
+    }
+
+    state.newGameDelivered[room.id] = [...delivered];
   }
   return completed;
 }
-
+async function detectNewGames(rooms, {
+  state = getState(),
+  previousRoomIds = new Set(),
+  initialized: wasInitialized = false,
+  client = runtime?.client,
+} = {}) {
+  const newRooms = wasInitialized
+    ? rooms.filter(room => !previousRoomIds.has(room.id))
+    : [];
+  state.pendingNewGames ||= [];
+  for (const room of newRooms) {
+    addLog({ type: 'new-game', roomId: room.id, mode: room.mode, region: room.region });
+    if (!state.pendingNewGames.some(item => item.id === room.id)) state.pendingNewGames.push(room);
+  }
+  for (const room of [...state.pendingNewGames]) {
+    if (await announceNewGame(room, { state, client })) {
+      state.pendingNewGames = state.pendingNewGames.filter(item => item.id !== room.id);
+    }
+  }
+  return newRooms;
+}
 async function poll() {
   if (polling) return;
   polling = true;
@@ -332,15 +393,8 @@ async function poll() {
     state.roomObservedAt ||= {};
     for (const room of rooms) if (!state.roomObservedAt[room.id]) state.roomObservedAt[room.id] = now.toISOString();
 
-    const newRooms = initialized ? rooms.filter(room => !previousRoomIds.has(room.id)) : [];
-    state.pendingNewGames ||= [];
-    for (const room of newRooms) {
-      addLog({ type: 'new-game', roomId: room.id, mode: room.mode, region: room.region });
-      if (!state.pendingNewGames.some(item => item.id === room.id)) state.pendingNewGames.push(room);
-    }
-    for (const room of [...state.pendingNewGames]) {
-      if (await announceNewGame(room)) state.pendingNewGames = state.pendingNewGames.filter(item => item.id !== room.id);
-    }
+    await detectNewGames(rooms, { state, previousRoomIds, initialized, client: runtime?.client });
+
 
     const presentSessions = new Set();
     const trackerSnapshot = [...state.trackers];
@@ -397,4 +451,4 @@ export function startTracker(context) {
   timer.unref?.();
   return timer;
 }
-export { poll, fetchRooms, trackerNotice };
+export { poll, fetchRooms, trackerNotice, announceNewGame, detectNewGames };
