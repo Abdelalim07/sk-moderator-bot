@@ -179,3 +179,64 @@ export async function verifyExecutedAction({ guild, item, result, db, publicChat
   }
   fail('This write has no post-action verifier; do not report it as successful.');
 }
+
+
+export async function reconcileUnknownActionRuns({
+  guild,
+  db,
+  publicChatChannelId,
+  fleetClientFactory = createFleetClient,
+  limit = 10
+} = {}) {
+  if (!guild?.id || typeof db?.listActionRuns !== 'function' || typeof db?.updateActionStep !== 'function') {
+    return { checked: 0, reconciled: 0, unresolved: 0 };
+  }
+  const runs = db.listActionRuns({ guildId: String(guild.id), status: 'outcome_unknown', limit: Math.min(20, Math.max(1, Number(limit) || 10)) });
+  let checked = 0;
+  let reconciled = 0;
+  let unresolved = 0;
+  for (const run of runs) {
+    for (const step of run.steps || []) {
+      if (step.status !== 'outcome_unknown') continue;
+      checked += 1;
+      const item = {
+        id: run.id,
+        runId: run.id,
+        stepIndex: step.index,
+        action: step.action,
+        args: step.args,
+        actorId: run.requesterId,
+        requesterId: run.requesterId
+      };
+      try {
+        // Reconciliation is deliberately read-only. A failed or inconclusive verifier
+        // leaves the record outcome_unknown; it never retries the original Discord/Fleet write.
+        const proof = await verifyExecutedAction({
+          guild,
+          item,
+          result: step.result || {},
+          db,
+          publicChatChannelId,
+          fleetClientFactory
+        });
+        if (proof?.verified !== true) {
+          unresolved += 1;
+          continue;
+        }
+        db.updateActionStep(run.id, step.index, 'succeeded', {
+          result: {
+            verified: true,
+            reconciled: true,
+            method: String(proof.method || 'live-read-after-restart').slice(0, 100),
+            reconciledAt: new Date().toISOString()
+          },
+          reconcile: true
+        });
+        reconciled += 1;
+      } catch {
+        unresolved += 1;
+      }
+    }
+  }
+  return { checked, reconciled, unresolved };
+}

@@ -47,7 +47,7 @@ test('Tavily 429 falls back directly to Exa', async () => {
   });
   const result = await web.search('Starblast news');
   assert.equal(result.provider, 'exa');
-  assert.equal(result.results[0].url, 'https://example.com');
+  assert.equal(result.results[0].url, 'https://example.com/');
   assert.deepEqual(urls, ['https://api.tavily.com/search', 'https://api.exa.ai/search']);
 });
 

@@ -13,7 +13,7 @@ import { confirmPendingAction, cancelPendingAction } from './actions.mjs';
 import { createFleetClient } from './fleet.mjs';
 import { inferRoleDMCampaignIntent } from './campaigns.mjs';
 import { buildIntentCatalog, classifyAssistantTask, extractSearchQuery, isLikelyAdminIntent, isSearchIntent, parseFastIntent, parseStructuredIntentText } from './intent-router.mjs';
-import { verifyExecutedAction } from './verification.mjs';
+import { verifyExecutedAction, reconcileUnknownActionRuns } from './verification.mjs';
 import { createSelfRepairService } from './self-repair.mjs';
 import { createSlidingWindowCounter, createRollingOutcomeMetrics } from './engineering.mjs';
 import { redactRuntimeText } from './error-store.mjs';
@@ -374,6 +374,28 @@ export async function createAIAssistant({ client, dataRoot, getGuildConfig, isAd
       throw new Error('SK AI is disabled or you are not on this server’s AI allowlist.');
     }
     if (!isGuildOwner && !rateAllowed(guild.id, actorId)) throw new Error('Rate limit: wait a minute before asking more questions.');
+
+    // Reconcile interrupted writes only from live read-after-restart evidence.
+    // This never replays an action and leaves uncertain outcomes untouched.
+    try {
+      const unknownRuns = typeof db.listActionRuns === 'function'
+        ? db.listActionRuns({ guildId: guild.id, status: 'outcome_unknown', limit: 10 })
+        : [];
+      if (unknownRuns.length && (isGuildOwner || await withinBudget(async () => {
+        const member = await guild.members.fetch({ user: actorId, force: true });
+        return isAdminMember(member, guild, getGuildConfig, isAdmin);
+      }, 'Action reconciliation authorization'))) {
+        await withinBudget(() => reconcileUnknownActionRuns({
+          guild,
+          db,
+          publicChatChannelId: config.publicChatChannelId,
+          fleetClientFactory: createFleetClient,
+          limit: 10
+        }), 'Action state reconciliation');
+      }
+    } catch (error) {
+      console.warn('[SK AI] Post-restart action reconciliation was inconclusive:', redactRuntimeText(error?.message || 'read verification failed', 180));
+    }
 
     const saveTurn = answer => saveHistory(
       historyKey,

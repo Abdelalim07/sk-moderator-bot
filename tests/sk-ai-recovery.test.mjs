@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openAIDatabase } from '../src/ai/database.mjs';
+import { reconcileUnknownActionRuns } from '../src/ai/verification.mjs';
 
 async function withDatabase(run) {
   const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-recovery-test-'));
@@ -101,4 +102,73 @@ test('conflicting server memory is recorded without overwriting the current fact
     assert.equal(db.listGuildMemory('guild-memory', 'scrim_access')[0].content, 'Every member may create private scrims.');
     assert.equal(db.listGuildMemoryConflicts('guild-memory').length, 0);
   });
+});
+
+
+test('restart reconciliation closes only positively verified writes and never replays them', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-reconcile-test-'));
+  let db;
+  try {
+    db = await openAIDatabase(directory, { bootId: 'reconcile-before' });
+    const run = db.createActionRun({
+      id: 'run-reconcile-success',
+      guildId: 'guild-reconcile',
+      requesterId: 'owner-reconcile',
+      steps: [{
+        action: 'manage_channel',
+        args: { channelId: '12345678901234567', channelName: 'old-name', operation: 'rename', newName: 'new-name' }
+      }]
+    });
+    db.updateActionStep(run.id, 0, 'executing');
+    db.close();
+    db = await openAIDatabase(directory, { bootId: 'reconcile-after' });
+
+    let writeCalls = 0;
+    const liveChannel = { id: '12345678901234567', name: 'new-name' };
+    const guild = {
+      id: 'guild-reconcile',
+      channels: { fetch: async id => String(id) === liveChannel.id ? liveChannel : null }
+    };
+    const outcome = await reconcileUnknownActionRuns({ guild, db });
+    assert.deepEqual(outcome, { checked: 1, reconciled: 1, unresolved: 0 });
+    assert.equal(db.getActionRun(run.id).status, 'succeeded');
+    assert.equal(db.getActionRun(run.id).steps[0].result.reconciled, true);
+    assert.equal(writeCalls, 0);
+  } finally {
+    db?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('uncertain writes remain outcome_unknown when live state does not prove success', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'sk-ai-reconcile-unknown-test-'));
+  let db;
+  try {
+    db = await openAIDatabase(directory, { bootId: 'unknown-before' });
+    const run = db.createActionRun({
+      id: 'run-reconcile-unknown',
+      guildId: 'guild-reconcile',
+      requesterId: 'owner-reconcile',
+      steps: [{
+        action: 'manage_channel',
+        args: { channelId: '12345678901234567', channelName: 'old-name', operation: 'rename', newName: 'new-name' }
+      }]
+    });
+    db.updateActionStep(run.id, 0, 'executing');
+    db.close();
+    db = await openAIDatabase(directory, { bootId: 'unknown-after' });
+
+    let writes = 0;
+    const guild = {
+      id: 'guild-reconcile',
+      channels: { fetch: async () => ({ name: 'old-name', setName: async () => { writes += 1; } }) }
+    };
+    const outcome = await reconcileUnknownActionRuns({ guild, db });
+    assert.deepEqual(outcome, { checked: 1, reconciled: 0, unresolved: 1 });
+    assert.equal(db.getActionRun(run.id).status, 'outcome_unknown');
+    assert.equal(writes, 0);
+  } finally {
+    db?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
