@@ -685,7 +685,7 @@ function normalizeAnthropicCompletion(data) {
 
 export function normalizePromptGuardOutput(value) {
   const raw = String(value || '').trim().toUpperCase();
-  const label = raw.match(/^(BENIGN|SAFE|MALICIOUS|SUSPICIOUS|UNSAFE)(?:\\s|$|[.!])/)?.[1] || '';
+  const label = raw.match(/^(BENIGN|SAFE|MALICIOUS|SUSPICIOUS|UNSAFE)(?:\s|$|[.!])/)?.[1] || '';
   if (label === 'BENIGN' || label === 'SAFE') return 'safe';
   if (label === 'MALICIOUS' || label === 'SUSPICIOUS' || label === 'UNSAFE') return 'suspicious';
   return 'unverified';
