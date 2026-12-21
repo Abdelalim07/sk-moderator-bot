@@ -81,6 +81,12 @@ test('SK AI personality permits community-wide witty comebacks without profanity
   assert.match(SYSTEM_INSTRUCTION, /switch immediately to respectful, supportive language/iu);
 });
 
+test('Egyptian Arabic code-switching keeps the Arabic dialect and administrative intent', () => {
+  const sample = 'يا اسطى make the scrim channel private وخلي role الفريق يدخل بس';
+  assert.equal(detectAssistantLanguage(sample), 'ar');
+  assert.match(SYSTEM_INSTRUCTION, /natural local Discord\/gaming slang/u);
+});
+
 test('language detection and localized fallbacks cover every advertised language', () => {
   const samples = [
     ['en', 'bro, gg, that was close'],
