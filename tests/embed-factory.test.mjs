@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createEmbed, statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, modActionEmbed, EMBED_LIMITS } from '../discord-bot/embed-factory.mjs';
+import { createEmbed, statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, modActionEmbed, shadowKingsTagEmbed, EMBED_LIMITS } from '../discord-bot/embed-factory.mjs';
 import { THEME } from '../discord-bot/embed-theme.mjs';
 
 function textLength(embed) {
@@ -81,6 +81,24 @@ test('help overview reflects the live prefix and dynamic command count', () => {
   assert.match(card.description, /Commands: \u006028\u0060/u);
   assert.ok(card.fields.some(field => field.name.includes('Members & Channels  ·  8  ·  Staff')));
   assert.ok(card.thumbnail.url.includes('/avatar.png'));
+});
+
+test('Shadow Kings tag embed presents the exact copy-paste tag with branded styling', () => {
+  const client = { user: { displayAvatarURL: () => 'https://cdn.example/avatar.png' } };
+  const card = shadowKingsTagEmbed(client).toJSON();
+
+  assert.equal(card.title, 'Official Shadow Kings Tag');
+  assert.equal(card.color, THEME.primary);
+  assert.match(card.description, /Shadow Kings identity/u);
+  assert.equal(card.author.name, 'SHADOW KINGS • CLAN IDENTITY');
+  assert.equal(card.author.icon_url, 'https://cdn.example/avatar.png');
+  assert.equal(card.footer.text, 'Ѕᴋ↝  •  ONE IDENTITY. ONE KINGDOM.');
+  assert.equal(card.thumbnail.url, 'https://cdn.example/avatar.png');
+
+  const copyField = card.fields.find(field => field.name === 'COPY & PASTE');
+  assert.ok(copyField, 'the embed includes a dedicated copy-and-paste field');
+  assert.equal(copyField.value, '```\nЅᴋ↝\n```');
+  assert.ok(textLength(card) <= EMBED_LIMITS.total);
 });
 
 test('category, command and moderation builders preserve structured detail sections', () => {
