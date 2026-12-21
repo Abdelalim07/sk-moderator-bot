@@ -9,9 +9,17 @@ import { openAIDatabase } from '../src/ai/database.mjs';
 function runWorker(directory,workerId){
  return new Promise((resolve,reject)=>{
   const worker=new Worker(new URL('./fixtures/sk-ai-quota-worker.mjs',import.meta.url),{workerData:{directory,workerId}});
-  worker.once('message',resolve);
-  worker.once('error',reject);
-  worker.once('exit',code=>{if(code!==0)reject(new Error('Quota worker exited with '+code));});
+  let result=null;
+  let settled=false;
+  worker.once('message',value=>{result=value;});
+  worker.once('error',error=>{if(!settled){settled=true;reject(error);}});
+  worker.once('exit',code=>{
+   if(settled)return;
+   settled=true;
+   if(code!==0)reject(new Error('Quota worker exited with '+code));
+   else if(!result)reject(new Error('Quota worker exited without a result.'));
+   else resolve(result);
+  });
  });
 }
 

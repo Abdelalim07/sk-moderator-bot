@@ -51,7 +51,8 @@ export async function openAIDatabase(dataRoot, { bootId = ACTION_RUN_BOOT_ID } =
   const dbPath = path.join(dataRoot, 'sk-moderator.sqlite');
   const legacyAiPath = path.join(dataRoot, 'sk-ai.sqlite');
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 10000;');
+  db.exec('PRAGMA busy_timeout = 10000;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
   db.exec('CREATE TABLE IF NOT EXISTS app_data_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL, rows_copied INTEGER NOT NULL DEFAULT 0);');
   db.exec(
     'CREATE TABLE IF NOT EXISTS ai_guild_settings (guild_id TEXT PRIMARY KEY, instructions TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);' +

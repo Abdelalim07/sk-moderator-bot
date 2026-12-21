@@ -109,7 +109,7 @@ test('owner development creates a repair/* PR to master, verifies CI, and never 
     const pathname = parsed.pathname.replace('/repos/Abdelalim07/sk-moderator-bot', '');
     const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
     if (pathname === '/pulls' && method === 'GET') return json([]);
-    if (pathname === '/git/ref/heads/feat%2Fai-agent-v2' && method === 'GET') return json({ object: { sha: baseSha } });
+    if (pathname === '/git/ref/heads/master' && method === 'GET') return json({ object: { sha: baseSha } });
     if (pathname === '/git/refs' && method === 'POST') {
       const body = JSON.parse(init.body);
       branchName = body.ref.replace('refs/heads/', '');

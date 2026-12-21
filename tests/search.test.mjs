@@ -9,6 +9,13 @@ function fakeDb() {
     incrementUsage(provider, metric, period, amount) {
       const key = [provider, metric, period].join(':');
       values.set(key, (values.get(key) || 0) + amount);
+    },
+    reserveUsageLimit(provider, metric, period, amount, limit) {
+      const key = [provider, metric, period].join(':');
+      const used = values.get(key) || 0;
+      if (used + amount > limit) return { allowed: false, used, limit };
+      values.set(key, used + amount);
+      return { allowed: true, used: used + amount, limit };
     }
   };
 }

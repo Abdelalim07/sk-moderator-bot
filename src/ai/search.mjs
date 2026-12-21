@@ -58,7 +58,7 @@ export function isPrivateOrReservedIp(address) {
   const globalUnicast = (ip >> 125n) === 1n; // 2000::/3
   const documentation = (ip >> 96n) === 0x20010db8n;
   const sixToFour = (ip >> 112n) === 0x2002n;
-  const protocolAssignments = (ip >> 105n) === (0x2001n >> 7n);
+  const protocolAssignments = (ip >> 105n) === 0x1000800n;
   return !globalUnicast || documentation || sixToFour || protocolAssignments;
 }
 
@@ -257,7 +257,7 @@ export function createWebResearch({
         for (const row of rows) if (!resultsByUrl.has(row.canonicalUrl)) resultsByUrl.set(row.canonicalUrl, row);
         if (signal?.aborted || (Number.isFinite(Number(deadline)) && Date.now() >= Number(deadline))) break;
       }
-      if (!resultsByUrl.size && failures.length && !queries.length) {
+      if (!resultsByUrl.size && failures.length) {
         fail(failures.map(error => String(error.message || 'search failed')).join(' | '), 'ERR_SEARCH_PROVIDER_FAILURE');
       }
       return { provider: usedProvider || (config.tavilyKey ? 'tavily' : 'exa'), results: [...resultsByUrl.values()].slice(0, 15) };
@@ -287,7 +287,7 @@ export function createWebResearch({
           read: false,
           readAt: null,
           retrievalStatus: 'prompt_guard_blocked',
-          trustStatus: label === 'SUSPICIOUS' ? 'suspicious' : 'unverified',
+          trustStatus: label === 'SUSPICIOUS' ? 'suspicious' : label === 'UNAVAILABLE' ? 'unavailable' : 'unverified',
           promptGuard: guard
         };
       }
