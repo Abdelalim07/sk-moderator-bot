@@ -1574,7 +1574,8 @@ async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig
     else if (operation === 'remove_timeout') await member.timeout(null, reason);
     else if (operation === 'nickname' || operation === 'reset_nickname') await member.setNickname(validated.args.nickname, reason);
     else throw new Error('Unsupported member moderation operation.');
-    return { message: operation + ' applied to ' + validated.args.memberLabel, memberId: validated.args.memberId };
+    const durationSuffix = operation === 'timeout' ? ' for ' + validated.args.durationSeconds + ' seconds' : '';
+    return { message: operation + ' applied to ' + validated.args.memberLabel + durationSuffix, memberId: validated.args.memberId };
   }
   if (item.action === 'fleet_host_duel') {
     const room = await fleetHostDuel({ preset: validated.args.preset, channelName: validated.args.channelName, guildId: guild.id, discordUserId: actorId, requestId: item.id });
