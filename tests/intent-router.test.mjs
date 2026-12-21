@@ -28,6 +28,10 @@ test('moderation fast path parses English targets and every supported timeout un
     intent: 'moderate_member',
     args: { member_name: 'madara', operation: 'timeout', reason: 'testing', duration_seconds: 180 }
   });
+  assert.deepEqual(parseFastIntent('bot timeout @NARTAX 2s testing bot'), {
+    intent: 'moderate_member',
+    args: { member_name: '@NARTAX', operation: 'timeout', reason: 'testing bot', duration_seconds: 2 }
+  });
   assert.deepEqual(parseFastIntent('timeout Ahmed for 3s'), {
     intent: 'moderate_member',
     args: { member_name: 'Ahmed', operation: 'timeout', reason: 'No reason provided', duration_seconds: 3 }
