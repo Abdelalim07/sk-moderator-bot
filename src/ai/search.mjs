@@ -276,20 +276,50 @@ export function createWebResearch({
       });
       if (!response.ok) fail('Jina Reader returned HTTP ' + response.status, 'ERR_JINA_HTTP_' + response.status, response.status);
       const text = String(await response.text()).slice(0, 9000);
-      let guard;
-      try { guard = await promptGuard(text); } catch { guard = { signal: 'unavailable' }; }
-      const label = String(guard?.label || guard?.signal || '').trim().toUpperCase();
-      if (label !== 'SAFE') {
+      if (!text.trim()) {
         return {
-          url: canonicalUrl,
-          canonicalUrl,
-          text: '',
-          read: false,
-          readAt: null,
-          retrievalStatus: 'prompt_guard_blocked',
-          trustStatus: label === 'SUSPICIOUS' ? 'suspicious' : label === 'UNAVAILABLE' ? 'unavailable' : 'unverified',
-          promptGuard: guard
+          url: canonicalUrl, canonicalUrl, text: '', read: false, readAt: null,
+          retrievalStatus: 'empty_page', trustStatus: 'unverified',
+          promptGuard: { signal: 'unverified', reason: 'empty_page' }
         };
+      }
+
+      // Prompt Guard 2 has a 512-token context window. Scan bounded, overlapping
+      // chunks so an injection later in the extracted page cannot bypass the check.
+      const chunkSize = 1200;
+      const chunkStep = 1040;
+      const chunksScanned = [];
+      for (let offset = 0; offset < text.length; offset += chunkStep) {
+        const chunk = text.slice(offset, offset + chunkSize);
+        let guard;
+        try { guard = await promptGuard(chunk); }
+        catch { guard = { signal: 'unavailable', reason: 'classifier_request_failed' }; }
+
+        const signal = String(guard?.signal || '').trim().toLowerCase();
+        const label = String(guard?.label || '').trim().toUpperCase();
+        const safe = signal === 'safe' || (!signal && ['SAFE', 'BENIGN'].includes(label)) ||
+          (signal === 'unverified' && ['SAFE', 'BENIGN'].includes(label));
+        if (!safe) {
+          const suspicious = signal === 'suspicious' || ['SUSPICIOUS', 'MALICIOUS', 'UNSAFE'].includes(label);
+          const unavailable = ['unavailable', 'quota-limited'].includes(signal) ||
+            ['UNAVAILABLE', 'QUOTA-LIMITED'].includes(label);
+          return {
+            url: canonicalUrl,
+            canonicalUrl,
+            text: '',
+            read: false,
+            readAt: null,
+            retrievalStatus: 'prompt_guard_blocked',
+            trustStatus: suspicious ? 'suspicious' : unavailable ? 'unavailable' : 'unverified',
+            promptGuard: {
+              signal: suspicious ? 'suspicious' : unavailable ? signal || 'unavailable' : 'unverified',
+              reason: String(guard?.reason || (suspicious ? 'malicious_content' : 'classifier_unverified')).slice(0, 48),
+              label: label.slice(0, 30),
+              chunksScanned: chunksScanned.length + 1
+            }
+          };
+        }
+        chunksScanned.push({ signal: 'safe', label: label.slice(0, 30) });
       }
       return {
         url: canonicalUrl,
@@ -299,7 +329,7 @@ export function createWebResearch({
         readAt: new Date().toISOString(),
         retrievalStatus: 'read',
         trustStatus: 'verified_untrusted_data',
-        promptGuard: guard
+        promptGuard: { signal: 'safe', label: chunksScanned.at(-1)?.label || 'BENIGN', chunksScanned: chunksScanned.length }
       };
     }
   };
