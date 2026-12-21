@@ -163,3 +163,10 @@ Web research uses bounded query expansion, URL deduplication, source ranking, DN
 ## Wispbyte persistence and migration safety
 
 The runtime uses the persistent directory configured by `BOT_DATA_DIR`; no Wispbyte mount path is assumed by the application. Before an additive schema release, create a SQLite-safe online backup while the database is open (for example, SQLite CLI `.backup` against the canonical database) and run `PRAGMA integrity_check` against the backup. Do not copy only the main `.sqlite` file while WAL writes may be active. Keep the previous database and legacy migration inputs until the release and restart checks have passed.
+
+
+### Task-aware provider tie-breaking and compact conversation recap
+
+The free provider router receives a deterministic task class (research, technical, administration, multilingual, or casual). Task affinity is a deliberately small score adjustment used only after provider eligibility; hard circuit states, measured success, latency, and remaining quota remain dominant. Unknown task classes use neutral affinity. This is a heuristic preference, not a claim of a measured model benchmark.
+
+Conversation storage keeps the newest complete dialogue turns and carries older turns into a bounded, extractive recap labelled as context rather than instructions. The recap is created locally without another model call, redacts common secrets and Discord identifiers, and remains scoped to the same guild, channel, requester, and existing TTL. The latest turns remain verbatim. This keeps useful older context without growing provider prompts indefinitely.

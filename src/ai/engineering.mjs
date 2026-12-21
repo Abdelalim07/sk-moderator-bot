@@ -466,7 +466,7 @@ export function createProviderHealth({
     return { allowed: true, state: state.circuit };
   }
 
-  function score(provider, { quotaHeadroom = 1, costEfficiency = 1 } = {}) {
+  function score(provider, { quotaHeadroom = 1, costEfficiency = 1, taskAffinity = 0.5 } = {}) {
     const state = stateFor(provider);
     if (state.hardBlockedReason || state.circuit === 'OPEN') return 0;
     const availability = state.requests ? state.successes / state.requests : 0.5;
@@ -475,10 +475,13 @@ export function createProviderHealth({
       ? 0.5
       : 1 - clamp(state.latencyEwmaMs / Math.max(1, latencyTargetMs), 0, 1);
     const quotaScore = clamp(quotaHeadroom, 0, 1) * clamp(costEfficiency, 0, 1);
-    return scoreWeights.availability * availability +
+    const healthScore = scoreWeights.availability * availability +
       scoreWeights.recentSuccess * recentSuccess +
       scoreWeights.latency * latencyScore +
       scoreWeights.quotaEfficiency * quotaScore;
+    // Task affinity is intentionally a small tie-breaker; circuit, reliability,
+    // latency and remaining quota remain the dominant routing signals.
+    return healthScore + (clamp(taskAffinity, 0, 1) - 0.5) * 0.06;
   }
 
   function rank(candidates, options = {}) {
