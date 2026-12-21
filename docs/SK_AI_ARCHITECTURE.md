@@ -148,3 +148,18 @@ The existing command, authorization, moderation, campaign, tracking, Fleet, dash
 ## Tool outcome telemetry
 
 Each AI tool execution records one outcome and its elapsed time in a 512-entry rolling ring. The administrator-only health snapshot exposes window success/failure counts, error rate, and P50/P95/P99 execution latency. Recording is O(1); snapshot calculation is O(W log W) for the bounded window W. This is deliberately scoped to AI tool execution; it is not represented as a complete metric for every Discord command or every external subsystem.
+
+ 
+## Production hardening: bounded plans and verified execution
+
+Administrative routing remains application-controlled. The model returns one validated JSON intent or an `execute_plan` containing at most three allowlisted channel/role steps. The application resolves current guild entities by name, preflights every step, records the complete plan and idempotency keys in SQLite, requires requester-bound confirmation, and executes sequentially. Each step is revalidated and read-after-write verified. A failure or uncertain result stops the plan; unattempted steps are reported explicitly. This is not a model-driven autonomous tool loop.
+
+The canonical `ai_action_runs` and `ai_action_steps` tables are additive. Each step transitions through `prepared`, `executing`, `succeeded`, `failed`, or `outcome_unknown`. Pending confirmation buttons remain process-local and are invalid after restart. On startup, old prepared steps are invalidated and old executing steps become `outcome_unknown`; the application never replays them automatically.
+
+Context is scoped by guild, channel, and requester, has a 30-minute TTL, and stores at most eight messages. Provider input budgeting uses a conservative multilingual token estimate. SQLite FTS5 remains the only retrieval index; ranking adds source weighting and bounded freshness decay, while incompatible writes to an existing memory key create an explicit conflict record instead of silently overwriting the current fact.
+
+Web research uses bounded query expansion, URL deduplication, source ranking, DNS and redirect checks, and Jina page extraction. Search snippets are not citations. A page is eligible for summarization/citation only after it was read and Prompt Guard returned an explicit SAFE signal. Retrieved page data remains untrusted and cannot authorize tools.
+
+## Wispbyte persistence and migration safety
+
+The runtime uses the persistent directory configured by `BOT_DATA_DIR`; no Wispbyte mount path is assumed by the application. Before an additive schema release, create a SQLite-safe online backup while the database is open (for example, SQLite CLI `.backup` against the canonical database) and run `PRAGMA integrity_check` against the backup. Do not copy only the main `.sqlite` file while WAL writes may be active. Keep the previous database and legacy migration inputs until the release and restart checks have passed.

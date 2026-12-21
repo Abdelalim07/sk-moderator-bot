@@ -80,3 +80,12 @@ Official references:
 ## Important shared-account limitation
 
 Local counters measure usage made by this bot only. Other applications using the same provider account can consume shared quotas. Provider headers are used where available; dashboard monitoring remains necessary.
+
+ 
+## Production hardening addendum
+
+The runtime default remains Groq `openai/gpt-oss-20b`, then Cloudflare `@cf/openai/gpt-oss-20b` using health, latency, and quota-headroom ranking. The local Groq daily admission fallback is now **90 requests/day** pending live account headers; this is a conservative application guard, not a vendor entitlement. Groq's actual organization limits must be read from response headers and the provider console. Groq remains disabled unless `SK_AI_GROQ_ZDR_CONFIRMED=true`.
+
+Anthropic Sonnet 5.5 is opt-in only. The router requires `SK_AI_ANTHROPIC_ENABLED=true`, a non-empty `ANTHROPIC_API_KEY`, and a positive `SK_AI_ANTHROPIC_MONTHLY_CAP_USD`. Missing or invalid caps mean zero spend. Keep the flag false and cap at zero for a no-paid-inference deployment. The API version remains `2026-10-21`; temperature and top_p are omitted from Anthropic Messages requests.
+
+Tavily, Exa Lite, and Jina use atomic SQLite quota admission. Search expansion is limited to the original query plus at most two variants. Tavily is primary; Exa is the fallback when the primary fails or returns no usable result. Jina reads selected public pages after redirect/DNS validation. Only pages with a successful read and explicit SAFE Prompt Guard result are passed to the summarizer. Search snippets alone are never cited.

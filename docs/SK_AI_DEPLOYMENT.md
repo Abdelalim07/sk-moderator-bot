@@ -71,3 +71,23 @@ Set `SK_GITHUB_TOKEN` only when enabling owner-approved code PR/Self-repair work
 7. Test write actions only in a private test channel and confirm that the requester-bound confirmation expires as expected.
 
 This setup guide does not authorize code merging, paid provider activation, or secrets disclosure.
+
+ 
+## SQLite-safe backup before schema-changing releases
+
+The canonical database is `$BOT_DATA_DIR/sk-moderator.sqlite`. Do not assume that copying this file alone while the service is running is safe: committed changes may still be in the WAL. Before an upgrade, use SQLite's online backup operation against the live database, for example with the SQLite CLI:
+
+```sh
+sqlite3 "$BOT_DATA_DIR/sk-moderator.sqlite" ".backup '$BOT_DATA_DIR/sk-moderator.pre-upgrade.sqlite'"
+sqlite3 "$BOT_DATA_DIR/sk-moderator.pre-upgrade.sqlite" "PRAGMA integrity_check;"
+```
+
+Require the integrity check to return `ok`. If the SQLite CLI is unavailable, use an online backup API compatible with the deployed Node.js 26.13.0 runtime, or stop the service cleanly, checkpoint the WAL, and copy the complete database state. Never remove the original database, its WAL/SHM files, or legacy migration sources as part of backup.
+
+## AI safety defaults and plan execution
+
+Keep `SK_AI_ANTHROPIC_ENABLED=false` and `SK_AI_ANTHROPIC_MONTHLY_CAP_USD=0` for zero-spend inference. A key by itself does not enable Anthropic. Groq remains gated by the explicit ZDR acknowledgement and uses a conservative 90 RPD local fallback until response headers establish account limits.
+
+Channel/role plans are limited to three validated steps. All steps are preflighted before execution and the full plan requires requester-bound confirmation. A restart invalidates outstanding confirmations. An interrupted executing step is recorded as `outcome_unknown`; never click a stale confirmation or blindly repeat an uncertain send/create. Reconcile the live Discord/Fleet state first.
+
+Wispbyte's live `BOT_DATA_DIR`, provider credentials, retention settings, and account-level quotas must be inspected in the host console by the operator. Values in `.env.example` are examples only, not a statement of production configuration.
