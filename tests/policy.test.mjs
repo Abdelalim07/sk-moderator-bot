@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { friendlyDiscordError, hasTimeoutPermission, isCommandAllowed, isModerator, sendSafeDM, targetSafetyError } from '../discord-bot/policy.mjs';
+import { friendlyDiscordError, hasTimeoutPermission, isCommandAllowed, isModerator, sendBanNoticeThenBan, sendSafeDM, targetSafetyError } from '../discord-bot/policy.mjs';
+import { banNoticeEmbed } from '../discord-bot/embed-factory.mjs';
 const member=(id,roleIds,position,permissions=[])=>({id,permissions:{has:value=>permissions.includes(value)},roles:{cache:new Map(roleIds.map(role=>[role,{}])),highest:{position}}});
 test('Moderate Members allows timeout without granting general moderator access', () => {
   const timeoutOnly = member('timeout-only', [], 1, ['ModerateMembers']);
@@ -44,4 +45,55 @@ test('DM sender reports closed DMs when the target is a GuildMember', async () =
   };
   const result = await sendSafeDM(guildMember, {}, { logger: { info() {} } });
   assert.equal(result.status, 'recipient-unavailable');
+});
+
+test('ban notice is a decorative embed that preserves the supplied custom message', () => {
+  const customMessage = 'You were banned for repeated spam.';
+  const notice = banNoticeEmbed({
+    serverName: 'Shadow Kings',
+    reason: 'Repeated spam',
+    customMessage
+  }).toJSON();
+  assert.equal(notice.description, customMessage);
+  assert.equal(notice.title, '╭── ✦ 𝐁𝐀𝐍 𝐍𝐎𝐓𝐈𝐂𝐄 ✦ ──╮');
+  assert.equal(notice.color, 0xef4444);
+  assert.deepEqual(notice.fields.map(field => field.name), ['✧ SERVER', '✧ REASON']);
+});
+
+test('ban DM is accepted before the ban operation is called', async () => {
+  const events = [];
+  const member = {
+    id: 'guild-member',
+    user: {
+      id: 'discord-user',
+      send: async payload => { events.push(['dm', payload]); }
+    }
+  };
+  const ban = async () => { events.push(['ban']); };
+  const payload = { embeds: [{ description: 'Custom ban notice' }] };
+
+  const result = await sendBanNoticeThenBan(member, payload, ban);
+
+  assert.equal(result.status, 'sent');
+  assert.deepEqual(events.map(event => event[0]), ['dm', 'ban']);
+  assert.equal(events[0][1], payload);
+});
+
+test('ban still proceeds after a blocked DM attempt, with the delivery failure reported', async () => {
+  const events = [];
+  const member = {
+    id: 'guild-member',
+    user: {
+      id: 'discord-user',
+      send: async () => { events.push('dm-attempt'); throw { code: 50007 }; }
+    }
+  };
+  const result = await sendBanNoticeThenBan(
+    member,
+    {},
+    async () => { events.push('ban'); },
+    { logger: { info() {} } }
+  );
+  assert.equal(result.status, 'recipient-unavailable');
+  assert.deepEqual(events, ['dm-attempt', 'ban']);
 });

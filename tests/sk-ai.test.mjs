@@ -2130,13 +2130,15 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
   };
   let appliedTimeout = null;
   let appliedBan = null;
+  let capturedBanDm = null;
+  const moderationOrder = [];
   const target = {
     id: '12345678901234567',
     displayName: 'Ace',
-    user: { username: 'aceone' },
+    user: { username: 'aceone', send: async payload => { capturedBanDm = payload; moderationOrder.push('dm'); } },
     roles: { highest: { position: 1 } },
     disableCommunicationUntil: async (expiry, reason) => { appliedTimeout = { expiry, reason }; },
-    ban: async options => { appliedBan = options; },
+    ban: async options => { appliedBan = options; moderationOrder.push('ban'); },
   };
   const guild = {
     id: 'guild-timeout-units',
@@ -2187,6 +2189,7 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
     operation: 'ban',
     duration_seconds: 3,
     durationSeconds: 6,
+    dm_message: 'You were banned for repeated spam.',
   }), context);
   assert.equal(ban.status, 'awaiting_confirmation');
   let confirmedBanArgs;
@@ -2203,6 +2206,10 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
   assert.equal(confirmedBan.ok, true);
   assert.equal(Object.hasOwn(confirmedBanArgs, 'durationSeconds'), false);
   assert.deepEqual(appliedBan, { reason: 'SK AI moderation action', deleteMessageSeconds: 0 });
+  assert.deepEqual(moderationOrder, ['dm', 'ban'], 'the AI path must send the DM before invoking the ban API');
+  assert.equal(capturedBanDm.embeds[0].toJSON().description, 'You were banned for repeated spam.');
+  assert.equal(capturedBanDm.embeds[0].toJSON().title.includes('𝐁𝐀𝐍 𝐍𝐎𝐓𝐈𝐂𝐄'), true);
+  assert.equal(confirmedBan.result.message, 'ban applied to Ace Custom DM sent before the ban.');
   assert.equal(appliedTimeout?.expiry instanceof Date, true, 'ban must not route through the timeout API');
 
   // A duration in the actual ban reason remains a timed-ban safeguard.

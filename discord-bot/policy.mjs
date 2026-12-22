@@ -50,6 +50,13 @@ export async function sendSafeDM(userOrMember,payload,{enabled=true,logger=conso
   try{await recipient.send(payload);return {sent:true,status:'sent'};}
   catch(error){const code=Number(error?.code??error?.rawError?.code);if(code===50007){logger.info?.(`[SK DM] Recipient ${recipient.id||'unknown'} has DMs disabled or unavailable.`);return {sent:false,status:'recipient-unavailable'};}logger.warn?.(`[SK DM] Could not deliver notice to ${recipient.id||'unknown'}.`,error);return {sent:false,status:'failed',code:Number.isFinite(code)?code:null};}
 }
+export async function sendBanNoticeThenBan(userOrMember,payload,banOperation,options={}) {
+  if(typeof banOperation!=='function')throw new TypeError('A ban operation is required.');
+  // Await Discord's DM acceptance before issuing the ban request; no artificial delay is added.
+  const dm=await sendSafeDM(userOrMember,payload,options);
+  await banOperation();
+  return dm;
+}
 export function friendlyDiscordError(error) {
   const code=Number(error?.code??error?.rawError?.code);
   if(code===50013||code===50001)return 'The bot is missing a required permission or channel access. Check its role and channel permissions.';

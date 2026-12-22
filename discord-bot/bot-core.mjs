@@ -5,7 +5,7 @@ import path from 'node:path';
 import { getState, guildConfig, persist, addLog, dataRoot, closeStateStore } from './storage.mjs';
 import { startTracker } from './tracker.mjs';
 import { normalizePlayerName, isValidTrackerName, extractVerifiedGameLink } from './tracker-core.mjs';
-import { isModerator, isAdmin, isCommandAllowed, hasTimeoutPermission, targetSafetyError, sendSafeDM, friendlyDiscordError } from './policy.mjs';
+import { isModerator, isAdmin, isCommandAllowed, hasTimeoutPermission, targetSafetyError, sendBanNoticeThenBan, sendSafeDM, friendlyDiscordError } from './policy.mjs';
 import { parseCommand, addCustomAlias, removeCustomAlias } from './command-parser.mjs';
 import { parseBanCommandArguments } from './ban-args.mjs';
 import { createCommunityManager, formatVoiceDuration } from './community.mjs';
@@ -24,7 +24,7 @@ import { getAIConfig } from '../src/ai/config.mjs';
 import { createBotOwnerAuthority } from './bot-owner.mjs';
 import { createDiscordClientOptions } from './client-options.mjs';
 import { THEME, statusTypeFromColor } from './embed-theme.mjs';
-import { statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, shadowKingsTagEmbed, truncateText } from './embed-factory.mjs';
+import { statusEmbed, overviewHelpEmbed, categoryHelpEmbed, commandHelpEmbed, shadowKingsTagEmbed, banNoticeEmbed, truncateText } from './embed-factory.mjs';
 import { isTagRequest, SHADOW_KINGS_TAG } from './tag-trigger.mjs';
 
 const aliases = {
@@ -506,14 +506,34 @@ async function punish(message, config, commandName, label, member, reason, opera
   if (safetyError) return reply(message, 'Action blocked', safetyError, 0xef4444);
   const safeReason = String(reason || 'No reason provided').trim().slice(0, 450) || 'No reason provided';
   try {
-    await operation();
-    const dmPayload = dmMessage
-      ? { content: dmMessage, allowedMentions: { parse: [], users: [], roles: [], repliedUser: false } }
-      : { embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, THEME.warning, message.client)] };
-    const dm = await sendSafeDM(member, dmPayload, { enabled: config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false });
-    const dmStatus = dm.status === 'sent' ? 'delivered'
-      : dm.status === 'disabled' ? 'disabled in server settings'
-      : dm.status === 'recipient-unavailable' ? 'not delivered (recipient DMs closed)'
+    const dmEnabled = config.dmPunishments !== false && config.commands?.[commandName]?.dm !== false;
+    const allowedMentions = { parse: [], users: [], roles: [], repliedUser: false };
+    const dmPayload = commandName === 'ban'
+      ? {
+          embeds: [banNoticeEmbed({
+            client: message.client,
+            serverName: message.guild.name,
+            reason: safeReason,
+            customMessage: dmMessage
+          })],
+          allowedMentions
+        }
+      : dmMessage
+        ? { content: dmMessage, allowedMentions }
+        : { embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, THEME.warning, message.client)] };
+    let dm;
+    if (commandName === 'ban') {
+      // Wait for Discord to accept the DM, then issue the ban immediately (no timer).
+      dm = await sendBanNoticeThenBan(member, dmPayload, operation, { enabled: dmEnabled });
+    } else {
+      await operation();
+      dm = await sendSafeDM(member, dmPayload, { enabled: dmEnabled });
+    }
+    const dmStatus = dm.status === 'sent' ? (commandName === 'ban' ? 'delivered before ban' : 'delivered')
+      : dm.status === 'disabled' ? 'disabled by server settings'
+      : dm.status === 'recipient-unavailable' ? 'not delivered (recipient DMs are closed)'
+      : dm.status === 'unavailable' ? 'not delivered (recipient user unavailable)'
+      : dm.status === 'failed' ? 'not delivered (Discord rejected the DM; check bot logs)'
       : 'not delivered';
     recordAudit(message.client, {
       type: 'moderation', guildId: message.guild.id, action: label, executorId: message.author.id,
@@ -530,7 +550,6 @@ async function punish(message, config, commandName, label, member, reason, opera
     return reply(message, 'Action failed', friendlyDiscordError(error), 0xef4444);
   }
 }
-
 async function interactionAsMessage(interaction, actorMember) {
   const options = interaction.options;
   const user = options.getUser('user');

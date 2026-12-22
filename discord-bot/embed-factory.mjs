@@ -175,6 +175,24 @@ export function modActionEmbed({ action, target, moderator, reason, duration, ca
     'The moderation action was recorded by SK Moderator.', { client, fields });
 }
 
+export function banNoticeEmbed({ client, serverName, reason, customMessage } = {}) {
+  const server = String(serverName || 'Shadow Kings').trim() || 'Shadow Kings';
+  const message = String(customMessage || '').trim();
+  return createEmbed({
+    title: '╭── ✦ 𝐁𝐀𝐍 𝐍𝐎𝐓𝐈𝐂𝐄 ✦ ──╮',
+    description: message || 'You have been banned from ' + server + '.',
+    color: THEME.danger,
+    authorName: '⚜ 𝐒𝐇𝐀𝐃𝐎𝐖 𝐊𝐈𝐍𝐆𝐒 • 𝐎𝐅𝐅𝐈𝐂𝐈𝐀𝐋 ⚜',
+    iconURL: avatarUrl(client),
+    footerIconURL: avatarUrl(client),
+    footer: 'Ѕᴋ↝  •  SHADOW KINGS MODERATION',
+    fields: [
+      { name: '✧ SERVER', value: server, inline: true },
+      { name: '✧ REASON', value: String(reason || 'No reason provided'), inline: true },
+    ],
+  });
+}
+
 export const EMBED_LIMITS = LIMITS;
 
 export const SHADOW_KINGS_ECP_IMAGE_URL = 'https://raw.githubusercontent.com/Abdelalim07/sk-moderator-bot/master/assets/shadow-kings-ecp.png';
