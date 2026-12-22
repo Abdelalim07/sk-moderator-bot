@@ -520,7 +520,7 @@ async function punish(message, config, commandName, label, member, reason, opera
         }
       : dmMessage
         ? { content: dmMessage, allowedMentions }
-        : { embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\\nReason: ${safeReason}`, THEME.warning, message.client)] };
+        : { embeds: [embed(`You were ${label}`, `Server: **${message.guild.name}**\nReason: ${safeReason}`, THEME.warning, message.client)] };
     let dm;
     if (commandName === 'ban') {
       // Wait for Discord to accept the DM, then issue the ban immediately (no timer).
@@ -540,11 +540,11 @@ async function punish(message, config, commandName, label, member, reason, opera
       targetId: member.id, reason: safeReason, dmStatus: dm.status,
     }, {
       kind: 'all', title: `${label} action`,
-      description: `<@${member.id}> was ${label}.\\n**Reason:** ${safeReason}\\n**DM:** ${dmStatus}`,
+      description: `<@${member.id}> was ${label}.\n**Reason:** ${safeReason}\n**DM:** ${dmStatus}`,
       color: 0xf59e0b,
     });
     return reply(message, `${label} complete`,
-      `${member.user.tag || member.user.username} was ${label}.\\n**Reason:** ${safeReason}\\n**DM notice:** ${dmStatus}.`,
+      `${member.user.tag || member.user.username} was ${label}.\n**Reason:** ${safeReason}\n**DM notice:** ${dmStatus}.`,
       0x23a55a);
   } catch (error) {
     return reply(message, 'Action failed', friendlyDiscordError(error), 0xef4444);
