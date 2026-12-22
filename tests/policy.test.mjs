@@ -16,3 +16,32 @@ test('DM sender reports delivered, disabled, blocked and failed cases',async()=>
 test('Discord permission errors return actionable guidance',()=>assert.match(friendlyDiscordError({code:50013}),/missing a required permission/));
 
 test('delegated bot owner may pass actor role hierarchy but cannot target the real Discord owner or outrank the bot',()=>{const delegated=member('delegate',['junior'],1),bot=member('bot',['bot'],10),high=member('high',[],8);assert.equal(targetSafetyError({actor:delegated,target:high,botMember:bot,guildOwnerId:'owner',actorIsBotOwner:true}),null);assert.match(targetSafetyError({actor:delegated,target:member('owner',[],0),botMember:bot,guildOwnerId:'owner',actorIsBotOwner:true}),/actual Discord server owner is protected/);assert.match(targetSafetyError({actor:delegated,target:member('above-bot',[],11),botMember:bot,guildOwnerId:'owner',actorIsBotOwner:true}),/SK Moderator role above/);});
+
+test('DM sender accepts a Discord GuildMember and sends through its User', async () => {
+  const payload = { content: 'You were banned for repeated spam.' };
+  const delivered = [];
+  const guildMember = {
+    id: 'guild-member-id',
+    user: {
+      id: 'discord-user-id',
+      send: async message => delivered.push(message)
+    }
+  };
+
+  const result = await sendSafeDM(guildMember, payload);
+
+  assert.deepEqual(result, { sent: true, status: 'sent' });
+  assert.deepEqual(delivered, [payload]);
+});
+
+test('DM sender reports closed DMs when the target is a GuildMember', async () => {
+  const guildMember = {
+    id: 'guild-member-id',
+    user: {
+      id: 'discord-user-id',
+      send: async () => { throw { code: 50007 }; }
+    }
+  };
+  const result = await sendSafeDM(guildMember, {}, { logger: { info() {} } });
+  assert.equal(result.status, 'recipient-unavailable');
+});

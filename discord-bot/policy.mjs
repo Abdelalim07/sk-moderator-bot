@@ -41,11 +41,14 @@ export function targetSafetyError({actor,target,botMember,guildOwnerId,actorIsBo
   if(requireBotHierarchy){if(!botMember)return 'Could not resolve the bot member in this server.';if(rolePosition(target)>=rolePosition(botMember))return 'Move the SK Moderator role above the target member before using this action.';}
   return null;
 }
-export async function sendSafeDM(user,payload,{enabled=true,logger=console}={}) {
+export async function sendSafeDM(userOrMember,payload,{enabled=true,logger=console}={}) {
   if(!enabled)return {sent:false,status:'disabled'};
-  if(!user?.send)return {sent:false,status:'unavailable'};
-  try{await user.send(payload);return {sent:true,status:'sent'};}
-  catch(error){const code=Number(error?.code??error?.rawError?.code);if(code===50007){logger.info?.(`[SK DM] Recipient ${user.id||'unknown'} has DMs disabled or unavailable.`);return {sent:false,status:'recipient-unavailable'};}logger.warn?.(`[SK DM] Could not deliver notice to ${user.id||'unknown'}.`,error);return {sent:false,status:'failed',code:Number.isFinite(code)?code:null};}
+  // Discord.js GuildMember does not expose User#send; resolve its User first.
+  // Accepting either shape prevents moderation notices from silently being skipped.
+  const recipient = userOrMember?.user ?? userOrMember;
+  if(typeof recipient?.send !== 'function')return {sent:false,status:'unavailable'};
+  try{await recipient.send(payload);return {sent:true,status:'sent'};}
+  catch(error){const code=Number(error?.code??error?.rawError?.code);if(code===50007){logger.info?.(`[SK DM] Recipient ${recipient.id||'unknown'} has DMs disabled or unavailable.`);return {sent:false,status:'recipient-unavailable'};}logger.warn?.(`[SK DM] Could not deliver notice to ${recipient.id||'unknown'}.`,error);return {sent:false,status:'failed',code:Number.isFinite(code)?code:null};}
 }
 export function friendlyDiscordError(error) {
   const code=Number(error?.code??error?.rawError?.code);
