@@ -1619,7 +1619,7 @@ async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig
     else if (operation === 'ban') await member.ban({ reason, deleteMessageSeconds: 0 });
     else if (operation === 'timeout') await member.disableCommunicationUntil(new Date(timeoutExpiryTimestamp(validated.args.durationSeconds * 1000)), reason);
     else if (operation === 'remove_timeout') await member.timeout(null, reason);
-    else if (operation === 'nickname' || operation === 'reset_nickname') await member.setNickname(validated.args.nickname);
+    else if (operation === 'nickname' || operation === 'reset_nickname') await member.setNickname(validated.args.nickname, reason);
     else throw new Error('Unsupported member moderation operation.');
     const durationSuffix = operation === 'timeout' ? ' for ' + validated.args.durationSeconds + ' seconds' : '';
     const dmSuffix = dmStatus === 'sent' ? ' Custom DM sent before the ban.'
