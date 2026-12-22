@@ -10,6 +10,7 @@ const MEMBER_ID = '33333333333333333';
 function makeBanFixture(config = {}) {
   const sent = [];
   const banCalls = [];
+  const events = [];
   const member = {
     id: MEMBER_ID,
     displayName: 'Gucci',
@@ -19,10 +20,11 @@ function makeBanFixture(config = {}) {
       username: 'Gucci',
       send: async payload => {
         sent.push(payload);
+        events.push('dm');
         return { id: 'dm-message-1' };
       }
     },
-    ban: async options => { banCalls.push(options); }
+    ban: async options => { banCalls.push(options); events.push('ban'); }
   };
   const actor = {
     id: OWNER_ID,
@@ -38,6 +40,7 @@ function makeBanFixture(config = {}) {
   const memberMap = new Map([[OWNER_ID, actor], [BOT_ID, botMember], [MEMBER_ID, member]]);
   const guild = {
     id: '44444444444444444',
+    name: 'Shadow Kings',
     ownerId: OWNER_ID,
     members: {
       cache: memberMap,
@@ -51,7 +54,7 @@ function makeBanFixture(config = {}) {
     }
   };
   return {
-    guild, member, sent, banCalls,
+    guild, member, sent, banCalls, events,
     getGuildConfig: () => config
   };
 }
@@ -83,10 +86,13 @@ test('confirmed AI ban sends the requested custom DM without enabling mentions',
   assert.equal(fixture.banCalls.length, 1);
   assert.equal(fixture.banCalls[0].reason, 'Repeated spam');
   assert.equal(fixture.sent.length, 1);
-  assert.equal(fixture.sent[0].content, 'You were banned from Shadow Kings.');
+  const notice = fixture.sent[0].embeds[0].toJSON();
+  assert.equal(notice.description, 'You were banned from Shadow Kings.');
+  assert.match(notice.title, /𝐁𝐀𝐍 𝐍𝐎𝐓𝐈𝐂𝐄/u);
   assert.deepEqual(fixture.sent[0].allowedMentions, { parse: [], users: [], roles: [], repliedUser: false });
+  assert.deepEqual(fixture.events, ['dm', 'ban'], 'the custom embed must be sent before the ban API is called');
   assert.equal(result.dmStatus, 'sent');
-  assert.match(result.message, /Custom DM sent/u);
+  assert.match(result.message, /Custom DM sent before the ban/u);
 });
 
 test('AI ban succeeds but does not send the custom DM when server ban DMs are disabled', async () => {
