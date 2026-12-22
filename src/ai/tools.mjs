@@ -10,6 +10,8 @@ import { validateCodeChangeProposal, createCodeChangePullRequest, createCodeChan
 import { verifyExecutedAction } from './verification.mjs';
 import { extractDuration, timeoutExpiryTimestamp } from '../../discord-bot/duration.mjs';
 import { purgeMessages } from '../../discord-bot/purge.mjs';
+import { sendBanNoticeThenBan } from '../../discord-bot/policy.mjs';
+import { banNoticeEmbed } from '../../discord-bot/embed-factory.mjs';
 const PLAN_ACTIONS=new Set(['create_channel','create_text_channel','manage_channel','delete_channel','delete_text_channel','set_channel_access','create_role','edit_role','delete_role','manage_member_role']);
 
 const hasPermission = (member, permission) => Boolean(member?.permissions?.has?.(permission));
@@ -1599,35 +1601,33 @@ async function executeConfirmedActionCore({ guild, actorId, item, getGuildConfig
       return { message: 'Unbanned ' + validated.args.memberLabel, memberId: validated.args.memberId };
     }
     const member = await guild.members.fetch({ user: validated.args.memberId, force: true });
-    if (operation === 'kick') await member.kick(reason);
+    let dmStatus;
+    if (operation === 'ban' && validated.args.dmMessage) {
+      const dm = await sendBanNoticeThenBan(member, {
+        embeds: [banNoticeEmbed({
+          client: guild.client,
+          serverName: guild.name,
+          reason,
+          customMessage: validated.args.dmMessage
+        })],
+        allowedMentions: { parse: [], users: [], roles: [], repliedUser: false }
+      }, () => member.ban({ reason, deleteMessageSeconds: 0 }), {
+        enabled: validated.config?.dmPunishments !== false && validated.config?.commands?.ban?.dm !== false
+      });
+      dmStatus = dm.status;
+    } else if (operation === 'kick') await member.kick(reason);
     else if (operation === 'ban') await member.ban({ reason, deleteMessageSeconds: 0 });
     else if (operation === 'timeout') await member.disableCommunicationUntil(new Date(timeoutExpiryTimestamp(validated.args.durationSeconds * 1000)), reason);
     else if (operation === 'remove_timeout') await member.timeout(null, reason);
-    else if (operation === 'nickname' || operation === 'reset_nickname') await member.setNickname(validated.args.nickname, reason);
+    else if (operation === 'nickname' || operation === 'reset_nickname') await member.setNickname(validated.args.nickname);
     else throw new Error('Unsupported member moderation operation.');
-    let dmStatus;
-    if (operation === 'ban' && validated.args.dmMessage) {
-      if (validated.config?.dmPunishments === false || validated.config?.commands?.ban?.dm === false) {
-        dmStatus = 'disabled';
-      } else if (typeof member.user?.send !== 'function') {
-        dmStatus = 'unavailable';
-      } else {
-        try {
-          await member.user.send({
-            content: validated.args.dmMessage,
-            allowedMentions: { parse: [], users: [], roles: [], repliedUser: false }
-          });
-          dmStatus = 'sent';
-        } catch (error) {
-          dmStatus = Number(error?.code ?? error?.rawError?.code) === 50007 ? 'recipient-unavailable' : 'failed';
-        }
-      }
-    }
     const durationSuffix = operation === 'timeout' ? ' for ' + validated.args.durationSeconds + ' seconds' : '';
-    const dmSuffix = dmStatus === 'sent' ? ' Custom DM sent.'
+    const dmSuffix = dmStatus === 'sent' ? ' Custom DM sent before the ban.'
       : dmStatus === 'disabled' ? ' Custom DM disabled by server settings.'
-      : dmStatus === 'recipient-unavailable' ? ' Custom DM not delivered (recipient DMs closed).'
-      : dmStatus === 'unavailable' || dmStatus === 'failed' ? ' Custom DM was not delivered.' : '';
+      : dmStatus === 'recipient-unavailable' ? ' Custom DM not sent (recipient DMs are closed).'
+      : dmStatus === 'unavailable' ? ' Custom DM not sent (recipient user unavailable).'
+      : dmStatus === 'failed' ? ' Custom DM not sent (Discord rejected it; check bot logs).'
+      : '';
     return {
       message: operation + ' applied to ' + validated.args.memberLabel + durationSuffix + dmSuffix,
       memberId: validated.args.memberId,
