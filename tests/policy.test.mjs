@@ -55,7 +55,7 @@ test('ban notice is a decorative embed that preserves the supplied custom messag
     customMessage
   }).toJSON();
   assert.equal(notice.description, customMessage);
-  assert.match(notice.title, /BAN NOTICE/u);
+  assert.equal(notice.title, '╭── ✦ 𝐁𝐀𝐍 𝐍𝐎𝐓𝐈𝐂𝐄 ✦ ──╮');
   assert.equal(notice.color, 0xef4444);
   assert.deepEqual(notice.fields.map(field => field.name), ['✧ SERVER', '✧ REASON']);
 });
