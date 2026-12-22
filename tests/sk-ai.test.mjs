@@ -2208,7 +2208,7 @@ test('AI timeouts preserve exact second values and timed-ban requests fail close
   assert.deepEqual(appliedBan, { reason: 'SK AI moderation action', deleteMessageSeconds: 0 });
   assert.deepEqual(moderationOrder, ['dm', 'ban'], 'the AI path must send the DM before invoking the ban API');
   assert.equal(capturedBanDm.embeds[0].description, 'You were banned for repeated spam.');
-  assert.equal(capturedBanDm.embeds[0].title.includes('BAN NOTICE'), true);
+  assert.equal(capturedBanDm.embeds[0].title.includes('𝐁𝐀𝐍 𝐍𝐎𝐓𝐈𝐂𝐄'), true);
   assert.equal(confirmedBan.result.message, 'ban applied to Ace Custom DM sent before the ban.');
   assert.equal(appliedTimeout?.expiry instanceof Date, true, 'ban must not route through the timeout API');
 
